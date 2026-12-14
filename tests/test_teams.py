@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from app import create_app
-from bounty import discover, progress, teams, titles, unlocks
+from bounty import discover, home, progress, teams, titles, unlocks
 from bounty.db import connect, initialize
 from bounty.service import InvalidAction, act, clap, create_task
 
@@ -93,7 +93,7 @@ class TeamTaskTest(unittest.TestCase):
         act(self.path, task, 2, 'submit', '比赛办完了')
         with self.assertRaises(InvalidAction):          # 交上去之后不能再拆
             teams.split(self.path, task, 1, dict(title='晚了', tag='数据', kind='light-normal'))
-        self.assertIn('class="share-list"', self.clients[0].get(f'/tasks/{task}').text)
+        self.assertIn('id="pieces"', self.clients[0].get(f'/tasks/{task}').text)
 
     def test_the_publisher_accepts_and_chooses_who_gets_the_medal(self):
         task = create_task(self.path, 1, {**self.data, 'join_self': '1'})
@@ -143,23 +143,24 @@ class TeamTaskTest(unittest.TestCase):
         task = 1
         self.assertIn('kind-switch', owner.get('/tasks/new?kind=team').text)
         self.assertEqual(owner.get('/big/new').status_code, 302)
-        home = ann.get('/').text
-        self.assertIn('lane-team', home)
-        self.assertIn('crew-art', home)
-        self.assertIn('办好周六模拟赛', home)
+        front = ann.get('/').text
+        self.assertIn('大家在推进', front)
+        self.assertIn('办好周六模拟赛', front)
         self.assertIn('加入，一起做', ann.get(f'/tasks/{task}').text)
         self.post(ann, f'/tasks/{task}/join', {})
         page = ann.get(f'/tasks/{task}').text
         self.assertIn('提交成果', page)
-        self.assertIn('拆出一份分工', page)
+        self.assertIn('拆出分工', page)
         self.post(ann, f'/tasks/{task}/split', {'title': '造数据', 'tag': '数据', 'kind': 'standard-normal'})
-        self.assertNotIn('/tasks/2"', bob.get('/').text)         # 分工不出现在发现里，只在大任务里面
+        self.assertIn('data-task="2"', bob.get('/').text)       # 没人接的分工也在「缺人手」里
         self.assertIn('/tasks/2"', bob.get(f'/tasks/{task}').text)
-        self.assertIn('class="big-crumb"', bob.get('/tasks/2').text)
+        self.assertIn('href="/tasks/1"', bob.get('/tasks/2').text)   # 分工页能回到大任务
         self.assertIn('你们 2 人在做', ann.get('/mine').text)
         self.post(bob, '/tasks/2/join', {})
-        self.assertIn('class="mrow sub"', bob.get('/mine').text)  # 我的任务里挂在大任务下面
-        self.assertNotIn('/tasks/2"', bob.get('/').text)         # 主页「手上的」也不列分工
+        self.assertIn('一起推进的大任务', bob.get('/mine').text)  # 要做的分工在「手上的事」，大任务另放一组
+        with connect(self.path) as db:
+            self.assertEqual([(t['id'], t['verb']) for t in home.turn(db, 3, timezone.utc)], [(2, 'doing')])
+            self.assertNotIn(2, [t['id'] for t in home.needs(db, 1)['tasks']])
         self.post(bob, '/tasks/2/leave', {})                     # 分工在做时大任务交不了，先退出
         self.post(ann, f'/tasks/{task}/submit', {'body': '办完了'})
         accept = owner.get(f'/tasks/{task}').text
@@ -172,19 +173,22 @@ class TeamTaskTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM honors WHERE task_id=?', (task,)).fetchone()[0], 2)
         self.assertIn('一起完成的', ann.get('/big').text)
 
-    def test_recommendations_show_team_tasks_but_not_their_shares(self):
+    def test_recommendations_show_shares_that_still_need_someone(self):
         task = create_task(self.path, 1, self.data)
         with connect(self.path) as db:
-            picks = {pick['task']['id']: pick['ranked'] for pick in discover.recommend(db, 2, limit=10)}
-        self.assertIn('team', [kind for kind, _ in picks[task]])
+            picks = {pick['task']['id'] for pick in discover.recommend(db, 2, limit=10)}
+        self.assertIn(task, picks)
         act(self.path, task, 2, 'join')
         piece = teams.split(self.path, task, 1, dict(title='造数据', tag='数据', kind='standard-normal'))
         with connect(self.path) as db:
-            picks = {pick['task']['id']: pick['ranked'] for pick in discover.recommend(db, 2, limit=10, lane='past')}
+            picks = {pick['task']['id'] for pick in discover.recommend(db, 2, limit=10)}
             self.assertNotIn(task, picks)               # 已经在里面了，不再推荐
-            self.assertNotIn(piece, picks)              # 分工在大任务里面接，不进推荐
-            self.assertNotIn(piece, [pick['task']['id'] for pick in discover.recommend(db, 3, limit=10)])
+            self.assertIn(piece, picks)                 # 没人接的分工，谁都能看到
+            self.assertIn(piece, [pick['task']['id'] for pick in discover.recommend(db, 3, limit=10)])
             self.assertNotIn(piece, [row['task_id'] for row in discover.team_feed(db, 3, limit=20)])
+        act(self.path, piece, 4, 'join')
+        with connect(self.path) as db:                  # 有人接了就不再招人
+            self.assertNotIn(piece, [pick['task']['id'] for pick in discover.recommend(db, 3, limit=10)])
 
 
 class TeamMigrationTest(unittest.TestCase):

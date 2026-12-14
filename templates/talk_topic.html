@@ -11,7 +11,7 @@
     <div class="chips">
       <span class="chip">{{ topic.user_name }} 开的 · {{ topic.created_at|md }}</span>
       <span class="chip">{{ posts|length }} 条</span>
-      {% if topic.task_id %}<a class="chip task-chip" href="{{ url_for('detail', task_id=topic.task_id) }}">任务 #{{ topic.task_id }} · {{ topic.task_title }}{{ icon('arrow') }}</a>{% endif %}
+      {% if topic.task_id %}<a class="chip task-chip" href="{{ url_for('detail', task_id=topic.task_id) }}">{% if topic.task_private %}{{ icon('lock') }}{% endif %}任务 #{{ topic.task_id }} · {{ topic.task_title }}{{ icon('arrow') }}</a>{% endif %}
     </div>
   </header>
 

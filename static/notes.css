@@ -223,12 +223,6 @@ button.tick:active{transform:scale(.85)}
 .at-list{grid-area:auto;padding-top:10px}
 
 /* ---------- 任务页里的「进展」 ---------- */
-.tprog{padding:22px 26px 10px}
-.tprog .sec{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
-.tprog-add{display:inline-flex;align-items:center;gap:4px;margin-left:auto;font-size:12.5px;font-weight:800;color:var(--blue-text)}
-.tprog-add svg{width:14px;height:14px}
-.tprog .ents{margin-top:6px}
-
 
 /* ---------- 有人 @ 你：右上角弹一张卡，菜单上的「手帳」挂红点 ---------- */
 .pings{position:fixed;bottom:24px;right:max(20px,calc((100vw - var(--wrap)) / 2 + var(--gutter)));z-index:60;display:grid;gap:10px;width:360px;pointer-events:none}
@@ -311,7 +305,6 @@ button.tick:active{transform:scale(.85)}
   .stuck li{grid-template-columns:32px minmax(0,1fr)}
   .stuck li .mini{grid-column:2;justify-self:start}
   .pgrid{grid-template-columns:minmax(0,1fr)}
-  .tprog{padding:18px 16px 8px}
   .pings{left:12px;right:12px;width:auto;bottom:calc(84px + env(safe-area-inset-bottom,0px))}
   .ping{grid-template-columns:40px minmax(0,1fr);gap:12px;padding:14px 16px 14px 14px}
   .ping-ava,.ping-ava .ava{width:40px;height:40px}

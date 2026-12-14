@@ -3,8 +3,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app import MY_TURN, create_app
-from bounty import alerts, extend, talk
+from app import create_app
+from bounty import alerts, extend, home, talk
 from bounty.db import connect
 from bounty.service import act, create_task
 
@@ -47,7 +47,7 @@ class AlertsTest(unittest.TestCase):
     def test_task_steps_that_need_someone(self):
         act(self.path, self.task, 2, 'join')
         with connect(self.path) as db:              # 在做的任务还在「轮到你」里，但不算提醒
-            self.assertEqual(db.execute(f'SELECT COUNT(*) FROM tasks t WHERE {MY_TURN}', {'me': 2}).fetchone()[0], 1)
+            self.assertEqual(len(home.turn(db, 2, timezone.utc)), 1)
         self.assertEqual(self.alerts(2)['count'], 0)
         self.assertNotIn('件事等你', self.web[2].get('/').text)
 

@@ -3,6 +3,7 @@
 from flask import Blueprint, flash, g, jsonify, redirect, render_template, request, url_for
 
 from .db import connect
+from .private import see
 from .service import InvalidAction, now
 
 REASON_LIMIT = 200
@@ -130,10 +131,10 @@ def lift(path, pin_id, actor_id, note=''):
         return row['task_id'], row['target_name']
 
 
-def lash(path, pin_id):
+def lash(path, pin_id, viewer_id=None):
     with connect(path, write=True) as db:
-        row = db.execute('''SELECT s.id,s.status FROM shame_pins s JOIN tasks t ON t.id=s.task_id
-            WHERE s.id=? AND t.deleted_at IS NULL''', (pin_id,)).fetchone()
+        row = db.execute(f'''SELECT s.id,s.status FROM shame_pins s JOIN tasks t ON t.id=s.task_id
+            WHERE s.id=? AND t.deleted_at IS NULL AND {see(db, viewer_id)}''', (pin_id,)).fetchone()
         if not row or row['status'] != 'active':
             raise InvalidAction('这条记录已经不在耻辱柱上了。')
         db.execute("UPDATE shame_pins SET lashes=lashes+1 WHERE id=? AND status='active'", (pin_id,))
@@ -180,12 +181,12 @@ def active_for_task(db, task_id, viewer_id=None):
 
 
 def active_all(db, viewer_id=None):
-    rows = db.execute(_PIN_SELECT + " WHERE s.status='active' AND t.deleted_at IS NULL ORDER BY s.id DESC").fetchall()
+    rows = db.execute(_PIN_SELECT + f" WHERE s.status='active' AND t.deleted_at IS NULL AND {see(db, viewer_id)} ORDER BY s.id DESC").fetchall()
     return _decorate(rows, viewer_id)
 
 
-def recent_lifted(db, limit=20):
-    rows = db.execute(_PIN_SELECT + " WHERE s.status='lifted' AND t.deleted_at IS NULL ORDER BY s.lifted_at DESC,s.id DESC LIMIT ?",
+def recent_lifted(db, limit=20, viewer_id=None):
+    rows = db.execute(_PIN_SELECT + f" WHERE s.status='lifted' AND t.deleted_at IS NULL AND {see(db, viewer_id)} ORDER BY s.lifted_at DESC,s.id DESC LIMIT ?",
                       (limit,)).fetchall()
     return _decorate(rows)
 
@@ -195,10 +196,10 @@ def active_count(db):
         WHERE s.status='active' AND t.deleted_at IS NULL''').fetchone()[0]
 
 
-def latest_active(db):
+def latest_active(db, viewer_id=None):
     """最新一个还在柱上的编号。「大家」的小点只在有人新上柱、这台设备还没看过耻辱柱页时亮，不是有人在柱上就一直亮。"""
-    return db.execute('''SELECT COALESCE(MAX(s.id),0) FROM shame_pins s JOIN tasks t ON t.id=s.task_id
-        WHERE s.status='active' AND t.deleted_at IS NULL''').fetchone()[0]
+    return db.execute(f'''SELECT COALESCE(MAX(s.id),0) FROM shame_pins s JOIN tasks t ON t.id=s.task_id
+        WHERE s.status='active' AND t.deleted_at IS NULL AND {see(db, viewer_id)}''').fetchone()[0]
 
 
 def _safe_next(raw, fallback):
@@ -216,7 +217,7 @@ def install(app):
         if not g.get('user'):
             return dict(shame_latest=0, shame_kinds=SHAME_KINDS)
         with connect(path) as db:
-            return dict(shame_latest=latest_active(db), shame_kinds=SHAME_KINDS)
+            return dict(shame_latest=latest_active(db, g.user['id']), shame_kinds=SHAME_KINDS)
 
     @page.before_request
     def signed_in():
@@ -229,7 +230,7 @@ def install(app):
     def board():
         with connect(path) as db:
             active = active_all(db, g.user['id'])
-            lifted = recent_lifted(db, 20)
+            lifted = recent_lifted(db, 20, g.user['id'])
         return render_template('shame.html', active=active, lifted=lifted)
 
     @page.post('/tasks/<int:task_id>/shame/pin')
@@ -237,7 +238,7 @@ def install(app):
         try:
             pin(path, task_id, g.user['id'], request.form.get('user_id', ''),
                 request.form.get('reason', ''), request.form.get('kind', 'overdue'))
-            flash('已经钉上耻辱柱，所有人进这个任务页都能看到。', 'success')
+            flash('已经钉上耻辱柱，能看到这个任务的人都看得到。', 'success')
         except InvalidAction as error:
             flash(str(error), 'error')
         return redirect(url_for('detail', task_id=task_id) + '#shame')
@@ -257,7 +258,7 @@ def install(app):
     def lash_pin(pin_id):
         wants_json = request.accept_mimetypes.best == 'application/json' or request.headers.get('X-Requested-With') == 'fetch'
         try:
-            count = lash(path, pin_id)
+            count = lash(path, pin_id, g.user['id'])
         except InvalidAction as error:
             if wants_json:
                 return jsonify(error=str(error)), 400

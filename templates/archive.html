@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
-{% from 'components/ui.html' import task_card %}
+{% from 'components/plain.html' import need_card %}
 {% block title %}归档任务 · 結 YUI{% endblock %}
 {% block body_class %}page-archive{% endblock %}
 {% block content %}
@@ -10,7 +10,7 @@
     <div>
       <span class="label">归档任务</span>
       <h1>已过期的任务 <span class="count">{{ total }}</span></h1>
-      <p>过了截止时间还没完成的任务都会自动收进这里，不再散在主页和列表里。点进任务后，发布者仍可以延期重新激活，或删掉不需要的测试任务。</p>
+      <p>过了截止还没做完的任务都收在这里。发布者点进去可以延期重新开始，或者删掉。</p>
     </div>
     <div class="archive-actions">
       <a class="btn btn-line btn-sm" href="{{ url_for('archive.trash') }}">{{ icon('trash') }}回收站{% if my_trash %} ({{ my_trash }}){% endif %}</a>
@@ -37,8 +37,8 @@
   </div>
 
   {% if tasks %}
-  <div class="cards archive-cards">
-    {% for task in tasks %}{{ task_card(task, tags_of[task.id], earned_keys, loop.index0) }}{% endfor %}
+  <div class="need">
+    {% for task in tasks %}{{ need_card(task) }}{% endfor %}
   </div>
   {% else %}
   <div class="empty panel">

@@ -14,10 +14,6 @@
   <div><b>「{{ medals[key].name }}」碎片 <span class="num">{{ state.have }} / {{ state.size }}</span></b><small>再交 {{ state.left }} 次拼成一枚，+{{ task_xp(key) }} 经验</small></div></div>
 {%- endmacro %}
 
-{% macro work_tab(task_id, key, label, count, view) -%}
-<a href="{{ url_for('detail', task_id=task_id, view=key) }}#work" data-open-pane="{{ key }}"{% if key == view %} aria-current="true"{% endif %}>{{ label }}{% if count %}<span class="num">{{ count }}</span>{% endif %}</a>
-{%- endmacro %}
-
 {# 成果一条：一次交付，或者一次验收 / 退回 #}
 {% macro result_item(item) -%}
 {% if item.type == 'verdict' %}

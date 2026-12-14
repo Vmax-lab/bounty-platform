@@ -2,6 +2,10 @@
 -- Columns that bounty/db.py adds to older databases on startup:
 --   tasks.project TEXT, tasks.cold INTEGER NOT NULL DEFAULT 0, tasks.kind TEXT NOT NULL DEFAULT 'solo',
 --   tasks.team_size INTEGER, tasks.parent_id INTEGER REFERENCES tasks(id) (plus the index tasks_by_parent ON tasks(parent_id))
+--   tasks.brief TEXT NOT NULL DEFAULT '' (one plain sentence for people), tasks.place TEXT NOT NULL DEFAULT '' ('', 'onsite' or 'desk')
+--   tasks.private INTEGER NOT NULL DEFAULT 0 (1: only the publisher, the people in task_viewers and whoever is doing it can see it; shares copy the big task)
+--   topics.only_for TEXT (member ids like ',1,2,' who could see its private task when that was purged; empty: everyone)
+--   events.via TEXT NOT NULL DEFAULT '' ('web' or 'cli' for comments; '' for rows from before the upgrade and other kinds)
 --   tasks.deleted_at TEXT, tasks.deleted_by INTEGER REFERENCES users(id) (plus the index tasks_by_deleted ON tasks(deleted_at))
 --   honors.bonus INTEGER NOT NULL DEFAULT 0
 --   honors.stage INTEGER NOT NULL DEFAULT 0 (0: the finished-task medal, 1+: medals for stage results; the primary key becomes task_id,user_id,stage)
@@ -132,6 +136,12 @@ CREATE TABLE IF NOT EXISTS task_members (
  PRIMARY KEY(task_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS task_members_by_user ON task_members(user_id);
+CREATE TABLE IF NOT EXISTS task_viewers (
+ task_id INTEGER NOT NULL REFERENCES tasks(id),
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ PRIMARY KEY(task_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS task_viewers_by_user ON task_viewers(user_id);
 CREATE TABLE IF NOT EXISTS lines_tally (
  user_id INTEGER NOT NULL REFERENCES users(id),
  term TEXT NOT NULL,

@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from app import create_app
 from bounty.db import connect, initialize
-from bounty import blocks, discover, games, progress, tags, titles, unlocks
+from bounty import blocks, discover, games, progress, tags, teams, titles, unlocks
 from bounty.service import InvalidAction, act, clap, create_task, dismiss, parse_tags, set_interests
 from bounty.honors import MEDALS, medal_key
 
@@ -60,7 +60,8 @@ class WorkflowTest(unittest.TestCase):
         self.post(owner, base + '/accept', {})
         self.assertIn('class="tile" data-collection-key="standard-normal"', worker.get('/honors').text)
         self.assertIn('入门文档', worker.get('/honors').text)
-        self.assertNotIn('入门文档', other.get('/honors').text)
+        # 「刚刚」里大家都看得到是谁做完的；别人的勋章柜里没有
+        self.assertIn('class="tile locked" data-collection-key="standard-normal"', other.get('/honors').text)
         with connect(self.path) as db:
             award = db.execute('SELECT * FROM honors').fetchone()
             self.assertEqual((award['user_id'], award['medal_key']), (2, 'standard-normal'))
@@ -261,16 +262,15 @@ class WorkflowTest(unittest.TestCase):
         client = app.test_client()
         self.post(client, '/auth/login', {'name': '认领人', 'password': 'demo12345'})
         response = client.get('/')
-        # 发现页默认只列能接手的任务（没人做的，和还能加入的），一页 12 个；大任务拆出来的分工不在这里列
-        self.assertEqual(response.text.count('data-task='), 18)
-        self.assertEqual(response.text.count('class="wall-zone"'), 2)
-        # 演示账号「认领人」选过方向：两排推荐各三张，互不重复
-        picks = response.text.split('data-lane-body="want"')[1]
-        want, past = picks.split('data-lane-body="past"')
-        self.assertEqual(want.count('data-pick='), 3)
-        self.assertEqual(past.count('data-pick='), 3)
-        ids = lambda html: {part.split('"')[0] for part in html.split('data-pick="')[1:]}
-        self.assertFalse(ids(want) & ids(past.split('class="wall"')[0]))
+        # 首页只摆最合适的 6 张；「找任务」列出全部能接的，一页 12 个，两页不重复
+        ids = lambda html: {part.split('"')[0] for part in html.split('data-task="')[1:]}
+        self.assertEqual(len(ids(response.text)), 6)
+        first, second = (ids(client.get(f'/?status=open&page={n}').text) for n in (1, 2))
+        with connect(path) as db:
+            can_take = {str(row['id']) for row in db.execute(f'SELECT t.id FROM tasks t WHERE {teams.CAN_TAKE} AND {teams.NOT_IN}', (2,))}
+        self.assertEqual(len(first), 12)
+        self.assertFalse(first & second)
+        self.assertTrue(first | second <= can_take)
 
     def test_auth_csrf_and_persistence(self):
         client = self.app.test_client()
@@ -305,7 +305,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn(card, owner.get('/?tag=图论').text)
         self.assertNotIn(card, owner.get('/?tag=文档').text)
         self.assertIn(card, owner.get('/?project=校赛 2026').text)
-        self.assertIn('#图论', owner.get('/').text)
+        self.assertIn('#图论', owner.get('/?status=open').text)
 
     def test_recommendations_follow_history_interests_and_dismissals(self):
         data_task = create_task(self.path, 1, {**self.data, 'title': '清洗比赛提交记录', 'description': '去掉重复提交和测试账号', 'tags': '数据'})
@@ -403,23 +403,18 @@ class WorkflowTest(unittest.TestCase):
         page = self.clients[1].get('/mine').text
         self.assertIn('被退回，等你改', page)
 
-    def test_two_lanes_keep_picked_directions_apart_from_history(self):
+    def test_picked_directions_come_before_history(self):
         data_task = create_task(self.path, 1, {**self.data, 'title': '清洗比赛提交记录', 'description': '去掉重复提交', 'tags': '数据'})
         self.finish(data_task)
         more_data = create_task(self.path, 1, {**self.data, 'title': '清洗题目标签', 'description': '去掉重复标签', 'tags': '数据'})
         graph = create_task(self.path, 1, {**self.data, 'title': '讲一次图论', 'tags': '图论'})
         set_interests(self.path, 2, '图论')
         with connect(self.path) as db:
-            want = discover.recommend(db, 2, limit=10, lane='want')
-            past = discover.recommend(db, 2, limit=10, lane='past', exclude={pick['task']['id'] for pick in want})
-            self.assertEqual([pick['task']['id'] for pick in want], [graph])
-            self.assertEqual(want[0]['reasons'][0], ('interest', '你选了「图论」'))
-            self.assertNotIn(graph, [pick['task']['id'] for pick in past])
-            # 第二排先放和你经历有关的任务，理由里不出现"你选了"
-            self.assertEqual(past[0]['task']['id'], more_data)
-            self.assertEqual(past[0]['reasons'][0][0], 'skill')
-            self.assertFalse(any(kind == 'interest' for pick in past for kind, _ in pick['reasons']))
-            self.assertEqual(discover.past_tags(db, 2), [('数据', 1)])
+            # 一份排序：先是选过的方向，再是和做过的相近的
+            picks = discover.recommend(db, 2, limit=10)
+            self.assertEqual([pick['task']['id'] for pick in picks][:2], [graph, more_data])
+            self.assertEqual(picks[0]['reasons'][0], ('interest', '你选了「图论」'))
+            self.assertEqual(picks[1]['reasons'][0][0], 'skill')
             # 方向条就是团队的标签表：起步标签带说明，发布者新写的「图论」排在最后
             options = discover.directions(db, ['图论'])
             self.assertEqual([option['tag'] for option in options][:6], ['实验', '数据', '论文', '代码', '讲解', '杂务'])
@@ -428,13 +423,9 @@ class WorkflowTest(unittest.TestCase):
             self.assertTrue(graph_option['chosen'])
             self.assertEqual((graph_option['example'], graph_option['count']), ('讲一次图论', 1))
         worker = self.clients[1]
-        home = worker.get('/').text
-        self.assertIn('按你选的方向', home)
-        self.assertIn('你常做', home)
-        self.assertIn('data-lane-body="want"', worker.get('/picks/want').text)
-        self.assertIn('讲一次图论', worker.get('/picks/want').text)
-        self.assertNotIn('讲一次图论', worker.get('/picks/past').text)
-        self.assertEqual(worker.get('/picks/other').status_code, 404)
+        page = worker.get('/').text
+        self.assertIn('value="图论" checked', page)
+        self.assertLess(page.index('讲一次图论'), page.index('清洗题目标签'))
 
     def test_directions_can_be_repicked_any_time(self):
         worker = self.clients[1]
@@ -446,7 +437,6 @@ class WorkflowTest(unittest.TestCase):
         # 只能从团队的标签表里选，不能自己写
         made_up = worker.post('/me/interests', data={'csrf': csrf, 'tags': ['我编的方向']}, headers={'Accept': 'application/json'})
         self.assertIn('标签表', made_up.json['error'])
-        self.assertNotIn('自己写一个', worker.get('/').text)
         saved = worker.post('/me/interests', data={'csrf': csrf, 'tags': ['论文']}, headers={'Accept': 'application/json'})
         self.assertEqual(saved.json, {'interests': ['论文']})
         cleared = worker.post('/me/interests', data={'csrf': csrf}, headers={'Accept': 'application/json'})
@@ -455,8 +445,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(too_many.status_code, 400)
         self.assertIn('最多 8 个方向', too_many.json['error'])
         # 方向条一直都在，不只给新人看
-        self.post(worker, '/me/interests', {'tags': '数据'})
         self.assertIn('今天想往哪儿使劲', worker.get('/').text)
+        self.post(worker, '/me/interests', {'tags': '数据'})
+        self.assertIn('value="数据" checked', worker.get('/').text)
 
     def test_times_follow_each_viewers_own_time_zone(self):
         moment = datetime.now(timezone.utc) + timedelta(days=3)

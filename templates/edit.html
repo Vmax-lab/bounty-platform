@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
 {% from 'components/ui.html' import csrf %}
+{% from 'components/plain.html' import who_sees %}
 {% block title %}改任务 · 結 YUI{% endblock %}
 {% block body_class %}page-edit{% endblock %}
 {% block content %}
@@ -9,13 +10,17 @@
   <form class="editor panel" method="post" action="{{ url_for('stages.edit', task_id=task.id) }}">
     {{ csrf() }}
     <h1>改任务</h1>
-    <p class="intro">改动会记在「动态」里，原来的文字也留着。分量、紧急程度和奖励有关，不能改；截止时间用「延期」。</p>
+    <p class="intro">改动会记在「工作记录」里，原来的文字也留着。分量、紧急程度和奖励有关，不能改；截止时间用「延期」。</p>
     <label class="field"><span>标题</span>
       <input name="title" required maxlength="120" value="{{ values.title }}"></label>
-    <label class="field"><span>任务说明</span>
-      <textarea class="tall" name="description" {% if not task.parent_id %}required{% endif %} maxlength="10000">{{ values.description }}</textarea></label>
-    <label class="field"><span>交付要求{% if task.parent_id %}<small>空着就按大任务的要求来</small>{% endif %}</span>
+    <label class="field plain-field"><span>{{ '这件事是干嘛的' if task.kind == 'team' else '给人看的一句话' }}<small>{{ '一两句，80 字以内' if task.kind == 'team' else '40 字以内，不带编号和代码名；空着就显示标题' }}</small></span>
+      <input name="brief" maxlength="{{ 80 if task.kind == 'team' else 40 }}" value="{{ values.brief }}"></label>
+    <label class="field"><span>做到这样就算完<small>{{ '一行一条；空着就按大任务的要求来' if task.parent_id else '一行一条，最好不超过三条' }}</small></span>
       <textarea name="requirements" {% if not task.parent_id %}required{% endif %} maxlength="10000">{{ values.requirements }}</textarea></label>
+    <div class="field"><span>在哪做</span>
+      <div class="place-pick">{% for key, label in {'': '都行', 'desk': '在电脑前', 'onsite': '要到现场'}.items() %}<label class="chip"><input type="radio" name="place" value="{{ key }}"{% if values.place == key %} checked{% endif %}>{{ label }}</label>{% endfor %}</div></div>
+    <label class="field"><span>完整说明<small>给做的人和各自的 AI 看</small></span>
+      <textarea class="tall" name="description" maxlength="10000">{{ values.description }}</textarea></label>
     <div class="two">
       <div class="field"><span>标签<small>最多 5 个</small></span>
         <div class="tag-pick">
@@ -28,6 +33,7 @@
         <input name="project" maxlength="30" value="{{ values.project }}" list="known-projects" autocomplete="off">
         <datalist id="known-projects">{% for name in projects %}<option value="{{ name }}">{% endfor %}</datalist></label>
     </div>
+    {% if not task.parent_id %}{{ who_sees(members, viewers, closed, fixed, task.private) }}{% endif %}
     <div class="submit-row"><a class="btn btn-line" href="{{ url_for('detail', task_id=task.id) }}">不改了</a><button class="btn btn-big primary" type="submit">保存</button></div>
   </form>
 </div>

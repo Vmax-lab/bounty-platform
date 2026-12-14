@@ -7,8 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from app import MY_TURN, create_app
-from bounty import discover, extend, progress, teams
+from app import create_app
+from bounty import discover, extend, home, progress, teams
 from bounty.db import connect, initialize
 from bounty.service import InvalidAction, act, create_task
 
@@ -90,7 +90,8 @@ class ExtendAssignTest(unittest.TestCase):
         self.assertEqual([(e['kind'], e['user_id'], e['body']) for e in self.events(task)], [('assign', 1, '指定 worker 来做。')])
         with connect(self.path) as db:
             self.assertIn(task, [row['id'] for row in discover.open_tasks(db, 3)])   # 小任务不限人数，别人还能加入
-        self.assertIn(f'data-task="{task}"', self.clients[2].get('/').text)
+        self.assertIn(f'data-task="{task}"', self.clients[2].get('/?status=open').text)
+        self.assertNotIn(f'data-task="{task}"', self.clients[2].get('/').text)   # 首页「缺人手」只摆还没人做的
         act(self.path, task, 3, 'claim')
         with self.assertRaises(InvalidAction):           # 同一个人不能加入两次
             act(self.path, task, 3, 'join')
@@ -181,7 +182,7 @@ class ExtendAssignTest(unittest.TestCase):
         self.assertIn('申请了延期，等 owner 回复', self.clients[1].get('/mine').text)
         with connect(self.path) as db:
             self.assertEqual([t['id'] for t in discover.my_tasks(db, 1)['yours']], [self.task_id])
-            self.assertEqual(db.execute(f'SELECT COUNT(*) FROM tasks t WHERE {MY_TURN}', {'me': 1}).fetchone()[0], 1)
+            self.assertEqual([t['verb'] for t in home.turn(db, 1, timezone.utc)], ['reply'])
         page = self.post(self.clients[0], self.base + '/extend/yes', {'body': '好，多检查一遍'})
         record = self.records()[0]
         self.assertEqual((record['status'], record['decided_by']), ('approved', 1))
@@ -191,7 +192,7 @@ class ExtendAssignTest(unittest.TestCase):
                          ('extend', 1, '好，多检查一遍'))
         self.assertIn('已同意，截止时间延后了。', page.text)
         self.assertIn('延期过 1 次', page.text)
-        self.assertIn('· 原定 ', page.text)
+        self.assertIn('，原定 ', page.text)
         self.assertNotIn('申请延期，等你回复', self.clients[0].get('/mine').text)
 
     def test_rejection_keeps_deadline_and_allows_another_request(self):
@@ -229,7 +230,7 @@ class ExtendAssignTest(unittest.TestCase):
             self.assertTrue(extend.checker(db, self.row(piece), 2))
             self.assertFalse(extend.checker(db, self.row(piece), 3))
             self.assertIn(piece, [t['id'] for t in discover.my_tasks(db, 1)['yours']])
-            self.assertIn(piece, [t['id'] for t in db.execute(f'SELECT t.id FROM tasks t WHERE {MY_TURN}', {'me': 1})])
+            self.assertIn((piece, 'reply'), [(t['id'], t['verb']) for t in home.turn(db, 1, timezone.utc)])
         self.assertIn('申请延期，等你回复', self.clients[0].get('/mine').text)
         self.assertIn('other 申请延期', self.clients[0].get(f'/tasks/{piece}').text)
         extend.decide(self.path, piece, 1, True)
@@ -316,7 +317,7 @@ class ExtendAssignTest(unittest.TestCase):
         self.assertIn('不同意', page)
         page = worker.get(self.base).text
         self.assertIn('已申请延到', page)
-        self.assertIn('等 owner 回复。', page)
+        self.assertIn('等 owner 回复', page)
         self.assertNotIn(self.base + '/extend/ask', page)
         self.assertEqual(Forms(page).max_depth, 1)
         self.assertNotIn(self.base + '/extend/', other.get(self.base).text)
@@ -326,7 +327,7 @@ class ExtendAssignTest(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response.location.endswith('#extend'))
         page = worker.get(self.base).text
-        self.assertIn('来不及？申请延期', page)
+        self.assertIn(self.base + '/extend/ask', page)
         self.assertEqual(Forms(page).max_depth, 1)
         self.assertEqual(worker.post(self.base + '/extend/ask').status_code, 400)
         self.assertEqual(self.post(owner, self.base + '/extend/unknown', {}).status_code, 404)
@@ -372,7 +373,7 @@ class ExtendAssignTest(unittest.TestCase):
         with self.assertRaises(InvalidAction):
             extend.decide(self.path, task, 2, True)
         self.assertIn('申请延期，等你回复', self.clients[0].get('/mine').text)
-        self.assertIn('等 owner 回复。', self.clients[1].get(f'/tasks/{task}').text)
+        self.assertIn('等 owner 回复', self.clients[1].get(f'/tasks/{task}').text)
         extend.push(self.path, task, 1, self.future(5), '', timezone.utc)
         self.assertEqual(self.row(piece)['deadline'], self.data['deadline'])
 

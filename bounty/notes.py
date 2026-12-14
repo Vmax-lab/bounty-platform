@@ -9,6 +9,7 @@ from flask import Blueprint, abort, flash, g, jsonify, redirect, render_template
 from markupsafe import Markup, escape
 
 from .db import connect
+from .private import can_see, see
 from .honors import medal_key
 from .service import InvalidAction, now, zone
 from .richtext import render
@@ -39,8 +40,9 @@ def _text(value, label, limit):
     return value
 
 
-def _task_ok(db, task_id):
-    if task_id is not None and not db.execute('SELECT 1 FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone():
+def _task_ok(db, task_id, user_id):
+    if task_id is not None and not (can_see(db, user_id, task_id) and db.execute(
+            'SELECT 1 FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()):
         raise InvalidAction('关联的任务不存在。')
 
 
@@ -54,7 +56,8 @@ def _own(db, table, item_id, user_id, label):
 
 
 def _mention(db, note_id, body, author):
-    named = _named(db, body, [], author)
+    task_id = db.execute('SELECT task_id FROM notes WHERE id=?', (note_id,)).fetchone()[0]
+    named = _named(db, body, [], author, task_id)
     db.executemany('INSERT OR IGNORE INTO note_mentions (note_id,user_id) VALUES (?,?)', [(note_id, uid) for uid in named])
     return named
 
@@ -66,7 +69,7 @@ def write(path, user_id, body, kind='progress', task_id=None, private=False, via
     if kind not in KINDS:
         raise InvalidAction('记录只分「进展」和「问题」。')
     with connect(path, write=True) as db:
-        _task_ok(db, task_id)
+        _task_ok(db, task_id, user_id)
         note_id = db.execute('''INSERT INTO notes (user_id,kind,body,task_id,private,via,tz,created_at,updated_at)
             VALUES (?,?,?,?,?,?,?,?,?)''', (user_id, kind, body, task_id, int(bool(private)), via, tz or None, now(), now())).lastrowid
         return note_id, ([] if private else _mention(db, note_id, body, user_id))
@@ -97,8 +100,8 @@ def solve(path, user_id, note_id, how=''):
     if len(how) > HOW_LIMIT:
         raise InvalidAction(f'怎么解决的，不超过 {HOW_LIMIT} 字。')
     with connect(path, write=True) as db:
-        note = db.execute('SELECT * FROM notes WHERE id=?', (note_id,)).fetchone()
-        if not note or (note['private'] and note['user_id'] != user_id):
+        note = db.execute(f'SELECT * FROM notes n WHERE n.id=:id AND {visible(db, user_id)}', dict(id=note_id, viewer=user_id)).fetchone()
+        if not note:
             raise InvalidAction('记录不存在。')
         if note['kind'] != 'problem':
             raise InvalidAction('只有「问题」能标成解决了。')
@@ -119,7 +122,7 @@ def link_spawn(path, user_id, note_id, task_id):
 def add_todo(path, user_id, title, task_id=None, private=False, via='web'):
     title = _text(title, '待办', TODO_LIMIT)
     with connect(path, write=True) as db:
-        _task_ok(db, task_id)
+        _task_ok(db, task_id, user_id)
         return db.execute('''INSERT INTO todos (user_id,title,task_id,private,via,created_at,updated_at)
             VALUES (?,?,?,?,?,?,?)''', (user_id, title, task_id, int(bool(private)), via, now(), now())).lastrowid
 
@@ -140,10 +143,12 @@ def set_todo(path, user_id, todo_id, state=None, private=None, title=None):
 
 
 # ---------------- 读 ----------------
-NOTE_SELECT = '''SELECT n.*,u.name user_name,t.title task_title,s.title spawned_title,s.status spawned_status,
-        v.name solved_name
+def note_select(db, viewer):
+    """记录连同它挂的任务、发成的任务；看不到的私密任务不带标题。"""
+    return f'''SELECT n.*,u.name user_name,t.title task_title,
+        CASE WHEN {see(db, viewer, 's.id')} THEN s.title END spawned_title,s.status spawned_status,v.name solved_name
     FROM notes n JOIN users u ON u.id=n.user_id
-    LEFT JOIN tasks t ON t.id=n.task_id AND t.deleted_at IS NULL
+    LEFT JOIN tasks t ON t.id=n.task_id AND t.deleted_at IS NULL AND {see(db, viewer)}
     LEFT JOIN tasks s ON s.id=n.spawned_task_id AND s.deleted_at IS NULL
     LEFT JOIN users v ON v.id=n.solved_by'''
 
@@ -169,31 +174,37 @@ def _decorate(db, rows, viewer):
         note.update(head=head.strip(), more=more.strip(), named=named[note['id']], ai=note['via'] == 'cli',
                     mine=note['user_id'] == viewer)
         note['solved'] = bool(note['solved_at']) or note['spawned_status'] == 'done'
-        if not note['solved_at'] and note['spawned_status'] == 'done':
+        # 任务在回收站里，或者没有开放给这个人：不留一个点不开的编号
+        if note['task_title'] is None:
+            note['task_id'] = None
+        if note['spawned_title'] is None:
+            note['spawned_task_id'] = None
+        if not note['solved_at'] and note['spawned_status'] == 'done' and note['spawned_task_id']:
             note['solved_name'] = '、'.join(doers[note['spawned_task_id']]) or None
             note['solution'] = f'做完了 #{note["spawned_task_id"]} {note["spawned_title"]}'
     return notes
 
 
-def _visible(alias='n'):
-    return f'({alias}.private=0 OR {alias}.user_id=:viewer)'
+def visible(db, viewer):
+    """别名 n 的记录这个人看不看得到：自己的都行；别人的要公开，挂在私密任务上的还要看得到那个任务。"""
+    return f"(n.user_id=:viewer OR (n.private=0 AND {see(db, viewer, 'n.task_id')}))"
 
 
-def _synced(db, user_id, since, until):
+def _synced(db, user_id, since, until, viewer):
     """What the site already knows this person did on tasks, as small timeline items."""
-    items = []
-    for row in db.execute('''SELECT t.id,t.title,t.created_at FROM tasks t
-            WHERE t.owner_id=? AND t.deleted_at IS NULL AND t.parent_id IS NULL AND t.created_at>? AND t.created_at<=?''', (user_id, since, until)):
+    items, seen = [], see(db, viewer)
+    for row in db.execute(f'''SELECT t.id,t.title,t.created_at FROM tasks t
+            WHERE {seen} AND t.owner_id=? AND t.deleted_at IS NULL AND t.parent_id IS NULL AND t.created_at>? AND t.created_at<=?''', (user_id, since, until)):
         items.append(dict(at=row['created_at'], verb='发布了', task_id=row['id'], title=row['title']))
     for row in db.execute(f'''SELECT e.kind,e.body,e.created_at,t.id,t.title FROM events e JOIN tasks t ON t.id=e.task_id
-            WHERE e.user_id=? AND t.deleted_at IS NULL AND e.kind IN ({','.join('?' * len(SYNCED))}) AND e.created_at>? AND e.created_at<=?''',
+            WHERE {seen} AND e.user_id=? AND t.deleted_at IS NULL AND e.kind IN ({','.join('?' * len(SYNCED))}) AND e.created_at>? AND e.created_at<=?''',
                           (user_id, *SYNCED, since, until)):
         if row['kind'] == 'split':
             items.append(dict(at=row['created_at'], verb='在', task_id=row['id'], title=row['title'], tail=f'里拆出分工「{row["body"]}」'))
         else:
             items.append(dict(at=row['created_at'], verb=SYNCED[row['kind']], task_id=row['id'], title=row['title']))
-    for row in db.execute('''SELECT h.awarded_at,h.stage,t.id,t.title,t.importance,t.urgency FROM honors h JOIN tasks t ON t.id=h.task_id
-            WHERE h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at>? AND h.awarded_at<=?''', (user_id, since, until)):
+    for row in db.execute(f'''SELECT h.awarded_at,h.stage,t.id,t.title,t.importance,t.urgency FROM honors h JOIN tasks t ON t.id=h.task_id
+            WHERE {seen} AND h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at>? AND h.awarded_at<=?''', (user_id, since, until)):
         items.append(dict(at=row['awarded_at'], verb='', task_id=row['id'], title=row['title'], tail='碎片拼成一枚勋章' if row['stage'] else '验收通过',
                           medal=medal_key(row)))
     return items
@@ -203,7 +214,7 @@ def timeline(db, owner, viewer, tz, before=None, limit=PAGE):
     """Days with something in them, newest first: the notes this viewer may see, and one quiet line per day for the
     task events. Days with nothing simply do not appear."""
     until = before or '9999'
-    rows = db.execute(f'''{NOTE_SELECT} WHERE n.user_id=:owner AND {_visible()} AND n.created_at<:until
+    rows = db.execute(f'''{note_select(db, viewer)} WHERE n.user_id=:owner AND {visible(db, viewer)} AND n.created_at<:until
         ORDER BY n.created_at DESC,n.id DESC LIMIT :limit''', dict(owner=owner, viewer=viewer, until=until, limit=limit + 1)).fetchall()
     more = len(rows) > limit
     notes = _decorate(db, rows[:limit], viewer)
@@ -213,7 +224,7 @@ def timeline(db, owner, viewer, tz, before=None, limit=PAGE):
     days = defaultdict(lambda: dict(notes=[], synced=[]))
     for note in notes:
         days[_parse(note['created_at']).astimezone(tz).date()]['notes'].append(note)
-    for item in _synced(db, owner, since, until):
+    for item in _synced(db, owner, since, until, viewer):
         days[_parse(item['at']).astimezone(tz).date()]['synced'].append(item)
     today = datetime.now(tz).date()
     out = []
@@ -242,13 +253,14 @@ def day_label(day, today):
 def todos(db, owner, viewer):
     """Open to-dos grouped under the tasks this person is doing (those groups appear even when empty), then the rest;
     what was finished in the last day stays visible, struck through."""
-    tasks = db.execute('''SELECT t.id,t.title,t.importance,t.urgency FROM tasks t JOIN task_members m ON m.task_id=t.id
-        WHERE m.user_id=? AND t.deleted_at IS NULL AND t.status IN ('open','active','review') AND t.deadline>?
+    seen = see(db, viewer)
+    tasks = db.execute(f'''SELECT t.id,t.title,t.importance,t.urgency FROM tasks t JOIN task_members m ON m.task_id=t.id
+        WHERE {seen} AND m.user_id=? AND t.deleted_at IS NULL AND t.status IN ('open','active','review') AND t.deadline>?
           AND t.parent_id IS NULL ORDER BY t.deadline''', (owner, now())).fetchall()
     recent = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    rows = db.execute('''SELECT d.*,t.title task_title,t.importance,t.urgency FROM todos d
-        LEFT JOIN tasks t ON t.id=d.task_id AND t.deleted_at IS NULL
-        WHERE d.user_id=:owner AND (d.private=0 OR d.user_id=:viewer)
+    rows = db.execute(f'''SELECT d.*,t.title task_title,t.importance,t.urgency FROM todos d
+        LEFT JOIN tasks t ON t.id=d.task_id AND t.deleted_at IS NULL AND {seen}
+        WHERE d.user_id=:owner AND (d.user_id=:viewer OR (d.private=0 AND {see(db, viewer, 'd.task_id')}))
           AND (d.state IN ('todo','doing') OR (d.state='done' AND d.done_at>:recent))
         ORDER BY d.state='done',d.state<>'doing',d.id''', dict(owner=owner, viewer=viewer, recent=recent)).fetchall()
     groups, order = {}, []
@@ -279,20 +291,21 @@ def ago(value):
 def team(db, viewer, tz, crew_only=False):
     """The 大家 page: open problems waiting for help, then one card per person (most recently active first), then the
     people who have been quiet for a week, shown only by what they are doing."""
-    stuck = [note for note in _decorate(db, db.execute(f'''{NOTE_SELECT} WHERE n.kind='problem' AND n.private=0
+    select, seen, can = note_select(db, viewer), see(db, viewer), visible(db, viewer)
+    stuck = [note for note in _decorate(db, db.execute(f'''{select} WHERE n.kind='problem' AND {can}
         AND n.solved_at IS NULL AND n.user_id<>:viewer AND COALESCE(s.status,'')<>'done'
         ORDER BY n.created_at DESC LIMIT 12''', dict(viewer=viewer)).fetchall(), viewer)]
     crew = {row[0] for row in db.execute('''SELECT DISTINCT b.user_id FROM task_members a JOIN task_members b ON b.task_id=a.task_id
         JOIN tasks t ON t.id=a.task_id WHERE a.user_id=? AND t.deleted_at IS NULL AND t.status IN ('open','active','review')
           AND t.deadline>?''', (viewer, now()))}
     doing = defaultdict(list)
-    for row in db.execute('''SELECT m.user_id,t.id,t.title,
+    for row in db.execute(f'''SELECT m.user_id,t.id,t.title,
             (SELECT d.title FROM todos d WHERE d.user_id=m.user_id AND d.task_id=t.id AND d.state='doing' AND d.private=0
              ORDER BY d.updated_at DESC LIMIT 1) now_doing,
             (SELECT p.title FROM tasks p JOIN task_members q ON q.task_id=p.id
              WHERE p.parent_id=t.id AND p.deleted_at IS NULL AND q.user_id=m.user_id AND p.status='active' LIMIT 1) piece
         FROM task_members m JOIN tasks t ON t.id=m.task_id
-        WHERE t.deleted_at IS NULL AND t.status IN ('active','review') AND t.deadline>? AND t.parent_id IS NULL
+        WHERE t.deleted_at IS NULL AND t.status IN ('active','review') AND t.deadline>? AND t.parent_id IS NULL AND {seen}
         ORDER BY t.deadline''', (now(),)):
         doing[row['user_id']].append(dict(id=row['id'], title=row['title'], now=row['now_doing'] or row['piece']))
     quiet_since = (datetime.now(timezone.utc) - timedelta(days=QUIET_DAYS)).isoformat()
@@ -311,8 +324,8 @@ def team(db, viewer, tz, crew_only=False):
             if card['doing']:
                 quiet.append(card)
             continue
-        last = db.execute(f'''{NOTE_SELECT} WHERE n.user_id=? AND n.private=0 AND n.kind='progress'
-            ORDER BY n.created_at DESC LIMIT 1''', (user['id'],)).fetchone()
+        last = db.execute(f'''{select} WHERE n.user_id=:owner AND {can} AND n.kind='progress'
+            ORDER BY n.created_at DESC LIMIT 1''', dict(owner=user['id'], viewer=viewer)).fetchone()
         card['last'] = _decorate(db, [last], viewer)[0] if last else None
         people.append(card)
     people.sort(key=lambda card: card['last_at'], reverse=True)
@@ -334,15 +347,15 @@ def _away(name, viewer_tz):
 
 def for_task(db, task_id, viewer, limit=8):
     """Notes people wrote about a task: problems still open first, then newest."""
-    rows = db.execute(f'''{NOTE_SELECT} WHERE n.task_id=:task AND {_visible()}
+    rows = db.execute(f'''{note_select(db, viewer)} WHERE n.task_id=:task AND {visible(db, viewer)}
         ORDER BY (n.kind='problem' AND n.solved_at IS NULL AND COALESCE(s.status,'')<>'done') DESC,n.created_at DESC
         LIMIT :limit''', dict(task=task_id, viewer=viewer, limit=limit + 1)).fetchall()
     return _decorate(db, rows[:limit], viewer), len(rows) > limit
 
 
 def mentions(db, user_id, limit=50):
-    rows = db.execute(f'''{NOTE_SELECT} JOIN note_mentions m ON m.note_id=n.id
-        WHERE m.user_id=? AND n.private=0 ORDER BY n.created_at DESC LIMIT ?''', (user_id, limit)).fetchall()
+    rows = db.execute(f'''{note_select(db, user_id)} JOIN note_mentions m ON m.note_id=n.id
+        WHERE m.user_id=:viewer AND {visible(db, user_id)} ORDER BY n.created_at DESC LIMIT :limit''', dict(viewer=user_id, limit=limit)).fetchall()
     notes = _decorate(db, rows, user_id)
     unseen = {row[0] for row in db.execute('SELECT note_id FROM note_mentions WHERE user_id=? AND seen_at IS NULL', (user_id,))}
     for note in notes:
@@ -351,14 +364,15 @@ def mentions(db, user_id, limit=50):
 
 
 def unseen_count(db, user_id):
-    return db.execute('''SELECT COUNT(*) FROM note_mentions m JOIN notes n ON n.id=m.note_id
-        WHERE m.user_id=? AND m.seen_at IS NULL AND n.private=0''', (user_id,)).fetchone()[0]
+    return db.execute(f'''SELECT COUNT(*) FROM note_mentions m JOIN notes n ON n.id=m.note_id
+        WHERE m.user_id=:viewer AND m.seen_at IS NULL AND {visible(db, user_id)}''', dict(viewer=user_id)).fetchone()[0]
 
 
 def unseen(db, user_id, limit=20):
     """Mentions not read yet, newest first; they stay until the note or 提到我 is opened."""
-    rows = db.execute(f'''{NOTE_SELECT} JOIN note_mentions m ON m.note_id=n.id
-        WHERE m.user_id=? AND m.seen_at IS NULL AND n.private=0 ORDER BY n.created_at DESC LIMIT ?''', (user_id, limit)).fetchall()
+    rows = db.execute(f'''{note_select(db, user_id)} JOIN note_mentions m ON m.note_id=n.id
+        WHERE m.user_id=:viewer AND m.seen_at IS NULL AND {visible(db, user_id)} ORDER BY n.created_at DESC LIMIT :limit''',
+                      dict(viewer=user_id, limit=limit)).fetchall()
     return _decorate(db, rows, user_id)
 
 
@@ -467,8 +481,9 @@ def install(app):
     @page.get('/n/<int:note_id>')
     def go(note_id):
         with connect(path) as db:
-            note = db.execute('SELECT user_id,private FROM notes WHERE id=?', (note_id,)).fetchone()
-        if not note or (note['private'] and note['user_id'] != g.user['id']):
+            note = db.execute(f"SELECT n.user_id FROM notes n WHERE n.id=:id AND {visible(db, g.user['id'])}",
+                              dict(id=note_id, viewer=g.user['id'])).fetchone()
+        if not note:
             abort(404)
         mark_seen(path, g.user['id'], [note_id])
         target = url_for('notes.mine') if note['user_id'] == g.user['id'] else url_for('notes.person', user_id=note['user_id'])

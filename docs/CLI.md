@@ -69,11 +69,14 @@ mission task create --input task.json --kind team --member 2 --member 3 --team-s
 mission task create --input task.json --member 2 --member 3      # 小任务，指定两个人一起做
 mission task join 15
 mission task leave 15
-mission task split 15 --title '准备例题' --tag 讲解 --kind standard-normal --body '三道图论题'
+mission task split 15 --title '准备例题' --tag 讲解 --kind standard-normal --place desk --body '三道图论题'
 mission task accept 15 --credit 2 --credit 3
 mission task phase 15 --deadline '2027-02-20T18:00:00+08:00' --body '第一期辛苦了'
 mission task clap 15
 mission task edit 15 --title '准备第二场例题' --tag 讲解
+mission task edit 15 --brief '挑三道图论题，写好讲解稿' --place desk   # 页面上先显示的那一句，和在哪做
+mission task create --input task.json --viewer 3 --viewer 5     # 私密任务：只有自己、3、5 和来做的人看得到
+mission task edit 15 --viewer 3                                 # 换成只有 3 看得到；改成所有人可见用 --public
 mission task delete 15                                          # 移入回收站，7 天内可在网页恢复
 ```
 
@@ -82,6 +85,8 @@ mission task delete 15                                          # 移入回收�
 ```json
 {
   "title": "准备组会例题",
+  "brief": "挑三道图论题，写好讲解稿",
+  "place": "desk",
   "description": "整理三道图论题",
   "requirements": "文档链接与题解",
   "tags": ["讲解", "代码"],
@@ -93,7 +98,11 @@ mission task delete 15                                          # 移入回收�
 
 默认发布小任务，分量 `standard`、紧急程度 `normal`；分量还可选 `light`、`major`，紧急程度还可选 `urgent`。`--input -` 从标准输入读取 JSON，显式命令参数覆盖文件中同名字段。截止时间必须包含时区，避免 AI 将本地时间当成服务器时间；支持 `Z`。示例日期按实际任务调整。
 
-小任务不限人数：`claim` 和 `join` 都是加入，有人在做也能加入；在做的人都能提交、`leave` 退出；验收时可用 `--credit` 选发给谁，未传时发给所有在做的人。`--team-size` 只对大任务有效。发布时用 `--member` 指定一个或几个人（旧的 `--assignee` 也当作指定一个人），不能指定自己；发布者想参与用 `--join-self`。`--assignee-id` 查询某人在做的任务。分工的 `--kind` 为勋章类型，例如 `light-normal`、`major-urgent`；不是任务类型。`phase` 给大任务收一期：现在就发勋章，并开出下一期，成员和没做完的分工转过去；返回的是下一期任务。`edit` 只改标题、说明、交付要求、项目和标签，`--tag` 会换掉原来的标签。修改和删除只有发布者能做。没有转派或管理员操作。
+`brief` 是给人看的一句话，页面上先显示它：小任务和分工 40 字以内，说要做什么、做完是什么样；大任务 80 字以内，说这件事是干嘛的、现在缺什么。不带编号、代码名和路径。标题不超过 30 字时可以不写，超过就必须写。`place` 可选 `onsite`（要到现场）或 `desk`（在电脑前）。`description` 可以不填，背景、链接和细节放在这里。用命令行发的评论收在任务页的「工作记录」里，和大家在网页上的讨论分开。
+
+`private` 为 `true` 时是私密任务：只有发布者、`viewers` 里的成员编号和在做的人看得到，其他人的列表、搜索、寄合、手帳和命令行里都没有它。只写 `viewers` 也算私密；都不写就是所有人可见。分工跟着大任务走，不能单独设。修改时 `viewers` 会换掉原来的名单；改成公开后，之前的讨论和成果也会公开。查询看不到的任务，和任务不存在一样返回 404。和私密任务有关的话题、手帳和待办，用 `--task` 挂到它上面，就会一起隐藏。
+
+小任务不限人数：`claim` 和 `join` 都是加入，有人在做也能加入；在做的人都能提交、`leave` 退出；验收时可用 `--credit` 选发给谁，未传时发给所有在做的人。`--team-size` 只对大任务有效。发布时用 `--member` 指定一个或几个人（旧的 `--assignee` 也当作指定一个人），不能指定自己；发布者想参与用 `--join-self`。`--assignee-id` 查询某人在做的任务。分工的 `--kind` 为勋章类型，例如 `light-normal`、`major-urgent`；不是任务类型。`phase` 给大任务收一期：现在就发勋章，并开出下一期，成员和没做完的分工转过去；返回的是下一期任务。`edit` 只改标题、那一句话、在哪做、说明、交付要求、项目、标签和谁能看到，`--tag` 会换掉原来的标签。修改和删除只有发布者能做。没有转派或管理员操作。
 
 ## 延期
 
@@ -184,13 +193,13 @@ mission task create --input - --json < task.json
 | `GET /team` | 卡住的问题和每个人在做的事（scope=crew 只看一起做任务的人） |
 | `GET/POST /todos`、`POST /todos/{id}` | 自己的待办：列、加（title、task_id、private）、改状态（todo、doing、done、dropped） |
 | `GET /tasks/{id}`、`/tasks/{id}/events` | 详情和交付历史 |
-| `POST /tasks` | 发布；字段见上面的 JSON，支持 assignee、members、team_size、join_self |
-| `PATCH /tasks/{id}` | 发布者修改 title、description、requirements、project、tags，只传要改的 |
+| `POST /tasks` | 发布；字段见上面的 JSON，支持 assignee、members、team_size、join_self、private、viewers |
+| `PATCH /tasks/{id}` | 发布者修改 title、brief、place、description、requirements、project、tags、private、viewers，只传要改的 |
 | `POST /tasks/{id}/actions` | `action` 为 claim/join/leave/submit/accept/return/comment，正文为 body，发奖名单为 credit，submit 可带一起做的人 people |
 | `POST /tasks/{id}/deliveries` | 交阶段成果：body，可选 people；返回任务和 reward |
 | `POST /tasks/{id}/phase` | 大任务收一期：deadline，可选 body、credit；返回下一期任务 |
 | `POST /tasks/{id}/extensions/{move}` | move 为 ask/approve/reject/push，字段 deadline、body |
-| `POST /tasks/{id}/pieces` | 拆分工：title、note、tag、kind，可选 deadline |
+| `POST /tasks/{id}/pieces` | 拆分工：title、note、tag、kind，可选 brief、place、deadline |
 | `POST /tasks/{id}/clap` | 鼓掌 |
 | `GET /inbox` | 寄合未读；`after` 填上次的 `cursor`，返回 items 和新的 cursor |
 | `GET /talk`、`POST /talk` | 话题列表（q、task_id、mine、limit、offset）；开话题：title、body，可选 task_id、to |

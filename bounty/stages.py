@@ -9,9 +9,10 @@ import re
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, session, url_for
 
+from . import private
 from .db import connect
 from .honors import MEDALS, medal_key
-from .service import InvalidAction, act, edit_task, finish, insert_task, members_of, now, on_own, parse_deadline
+from .service import LONG_TALK, InvalidAction, act, edit_task, finish, insert_task, members_of, now, on_own, parse_deadline
 
 PIECES = 5       # 几块碎片拼成一枚勋章
 PHASE = re.compile(r'\s*（第 (\d+) 期）$')
@@ -134,7 +135,8 @@ def settle(path, task_id, user_id, body, raw_deadline, credit=None, tz=None):
         tags = [row['tag'] for row in db.execute('SELECT tag FROM task_tags WHERE task_id=? ORDER BY rowid', (task_id,))]
         follow = insert_task(db, user_id, next_title(task['title']), task['description'], task['requirements'],
                              tags or [task['category']], task['project'], task['importance'], task['urgency'], deadline,
-                             'team', task['team_size'])
+                             'team', task['team_size'], brief=task['brief'], place=task['place'], private=task['private'])
+        db.execute('INSERT INTO task_viewers (task_id,user_id) SELECT ?,user_id FROM task_viewers WHERE task_id=?', (follow, task_id))
         db.executemany('INSERT INTO task_members (task_id,user_id,joined_at) VALUES (?,?,?)', [(follow, uid, now()) for uid in members])
         db.execute("UPDATE tasks SET status='active' WHERE id=?", (follow,))
         moved = db.execute("SELECT COUNT(*) FROM tasks WHERE parent_id=? AND status<>'done' AND deleted_at IS NULL", (task_id,)).fetchone()[0]
@@ -155,6 +157,12 @@ def settled_work(db, task_id):
 
 
 # ---------------- 读 ----------------
+def projects(db, viewer):
+    """已有的项目名，发布和改任务时可以直接选。"""
+    return [row[0] for row in db.execute(f'''SELECT DISTINCT project FROM tasks t
+        WHERE project IS NOT NULL AND deleted_at IS NULL AND {private.see(db, viewer)} ORDER BY project''')]
+
+
 def listing(db, task_id):
     """这个任务交过的成果，新的在前，带上每次得到碎片的人（升级前交的没有）。"""
     rows = [dict(row, people=[]) for row in db.execute('''SELECT d.*,u.name FROM deliveries d
@@ -167,14 +175,20 @@ def listing(db, task_id):
 
 
 def board(db, task, events, user_id):
-    """任务页的几栏：成果（连同验收和退回，新的在前）、讨论、动态，各看各的。"""
+    """任务页的几栏：成果（连同验收和退回）、大家说的话、工作记录（AI 写的和长篇的，连同动态），都是新的在前。"""
     results = [dict(row, type='delivery') for row in listing(db, task['id'])]
     results += [dict(row, type='verdict') for row in events if row['kind'] in ('accept', 'return')]
     results.sort(key=lambda row: (row['created_at'], row['type'] == 'verdict', row['id']), reverse=True)
-    comments = [row for row in events if row['kind'] == 'comment'][::-1]
-    log = [dict(row, body=headline(row['body'], 160)) if row['kind'] in ('submit', 'return', 'accept') else row
-           for row in events if row['kind'] != 'comment'][::-1]
+    comments, log = [], []
+    for row in reversed(events):
+        if row['kind'] != 'comment':
+            log.append(dict(row, body=headline(row['body'], 160)) if row['kind'] in ('submit', 'return', 'accept') else row)
+        elif row['via'] == 'cli' or not row['via'] and len(row['body']) > LONG_TALK:
+            log.append(row)
+        else:
+            comments.append(row)
     return dict(results=results, handed=sum(row['type'] == 'delivery' for row in results), comments=comments, log=log,
+                records=sum(row['kind'] == 'comment' for row in log),
                 mine=pieces(db, user_id, medal_key(task)),
                 ready=bool(settled_work(db, task['id'])) if task['kind'] == 'team' else False)
 
@@ -190,9 +204,6 @@ def install(app):
         if not g.get('user'):
             return redirect(url_for('auth', mode='login'))
 
-    def to_task(task_id, view='results'):
-        return redirect(url_for('detail', task_id=task_id, view=view) + '#work')
-
     @page.post('/tasks/<int:task_id>/deliver')
     def hand_in(task_id):
         """页面上的「交成果」：做出一段就交一段，或者全部做完交给发布者验收。"""
@@ -206,11 +217,11 @@ def install(app):
                 action = 'deliver'
         except InvalidAction as error:
             flash(str(error), 'error')
-            return to_task(task_id)
+            return redirect(url_for('detail', task_id=task_id) + '#hand')
         with connect(path) as db:
             got = receipt(db, task_id, g.user['id'])
         session['task_feedback'] = dict(got, task_id=task_id, action=action)
-        return to_task(task_id)
+        return redirect(url_for('detail', task_id=task_id, view='results') + '#receipt')
 
     @page.post('/tasks/<int:task_id>/phase')
     def phase(task_id):
@@ -234,19 +245,26 @@ def install(app):
                 return redirect(url_for('detail', task_id=task_id))
             team_tags = db.execute('SELECT name,note FROM org_tags ORDER BY position,name').fetchall()
             picked = [row[0] for row in db.execute('SELECT tag FROM task_tags WHERE task_id=? ORDER BY rowid', (task_id,))]
-            projects = [row[0] for row in db.execute('SELECT DISTINCT project FROM tasks WHERE project IS NOT NULL AND deleted_at IS NULL ORDER BY project')]
-        values = {key: task[key] or '' for key in ('title', 'description', 'requirements', 'project')}
+            known = projects(db, g.user['id'])
+            chosen = private.people(db, task_id) or []
+            members = db.execute('SELECT id,name FROM users WHERE id<>? ORDER BY name', (task['owner_id'],)).fetchall()
+        viewers, closed = [str(person['id']) for person in chosen], bool(task['private'])
+        values = {key: task[key] or '' for key in ('title', 'brief', 'place', 'description', 'requirements', 'project')}
         if request.method == 'POST':
             values = {key: request.form.get(key, '') for key in values}
-            picked = request.form.getlist('tags')
+            picked, viewers = request.form.getlist('tags'), request.form.getlist('viewers')
+            closed = request.form.get('private') == '1'
+            # 分工没有这一栏，谁能看跟着大任务走
+            who = dict(private=closed, viewers=viewers if closed else []) if 'private' in request.form and not task['parent_id'] else {}
             try:
                 changed = edit_task(path, task_id, g.user['id'],
-                                    dict(values, tags=' '.join(picked + [request.form.get('new_tags', '')])))
+                                    dict(values, tags=' '.join(picked + [request.form.get('new_tags', '')]), **who))
                 flash('改好了。' if changed else '没有改动。', 'success')
                 return redirect(url_for('detail', task_id=task_id))
             except InvalidAction as error:
                 flash(str(error), 'error')
-        return render_template('edit.html', task=task, values=values, picked=picked, team_tags=team_tags, projects=projects,
+        return render_template('edit.html', task=task, values=values, picked=picked, team_tags=team_tags, projects=known,
+                               closed=closed, members=members, viewers=viewers, fixed=[person['id'] for person in chosen if person['fixed']],
                                extra=[tag for tag in picked if tag not in {row['name'] for row in team_tags}])
 
     app.register_blueprint(page)

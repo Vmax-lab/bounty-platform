@@ -2,6 +2,7 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from . import private as privacy
 from .db import connect
 from .honors import COLD_DAYS, IMPORTANCE, URGENCY, cold_bonus, medal_key
 
@@ -13,6 +14,12 @@ MAX_INTERESTS = 8
 # 以及全队共用的「本周」从哪天零点算起（每周收集包）。默认北京时间，可用 BOUNTY_TZ_OFFSET 改。
 TEAM_TZ = timezone(timedelta(hours=float(os.environ.get('BOUNTY_TZ_OFFSET', '8'))))
 STATUSES = {'open': '待认领', 'active': '进行中', 'review': '待验收', 'done': '已完成'}
+# 在哪做：要到现场动手，还是在电脑前就能做；不写就不显示
+PLACES = {'onsite': '要到现场', 'desk': '在电脑前'}
+LONG_TALK = 200   # 以前的讨论没记是谁写的：超过这么多字的当工作记录，和大家说的话分开放
+# 一条动态是不是工作记录（AI 写的，或以前的长篇），SQL 里表名固定用 e
+WORK_LOG = f"(e.kind='comment' AND (e.via='cli' OR (e.via='' AND LENGTH(e.body)>{LONG_TALK})))"
+BRIEF = {'solo': 40, 'team': 80}   # 给人看的那一句话最多多少字：小任务说要做什么，大任务说这件事是干嘛的
 KINDS = {'claim': '认领任务', 'submit': '提交成果', 'accept': '验收通过', 'return': '退回修改', 'comment': '讨论', 'settle': '历史结算记录',
          'join': '加入', 'leave': '退出', 'split': '拆出分工', 'extend_ask': '申请延期', 'extend': '延期',
          'extend_no': '没同意延期', 'assign': '指定', 'shame_pin': '钉上耻辱柱', 'shame_unpin': '拔出耻辱柱',
@@ -73,6 +80,37 @@ def parse_tags(raw, limit=MAX_TAGS, noun='标签'):
     return tags
 
 
+def short_title(title):
+    """标题去掉开头的【标签】和结尾的括号备注（「第 N 期」留着），页面上读起来短一点。"""
+    text = re.sub(r'^(\s*【[^】]*】)+\s*', '', title)
+    return re.sub(r'\s*（(?!第 \d+ 期)[^（）]*）\s*$', '', text) or text or title
+
+
+def crumb(title):
+    """大任务的名字当出处写在小字里时，只留冒号前面的那一截。"""
+    title = short_title(title)
+    head = re.split(r'[：:]', title, maxsplit=1)[0].strip()
+    return short_title(head) if len(head) > 3 else title
+
+
+def plain_title(task):
+    """页面上说的那一句：小任务写了给人看的一句话就用它，没写就用标题。"""
+    return task['brief'] if task['brief'] and task['kind'] != 'team' else short_title(task['title'])
+
+
+def parse_brief(raw, kind):
+    text = ' '.join((raw or '').split())
+    if len(text) > BRIEF[kind]:
+        raise InvalidAction(f'一句话不超过 {BRIEF[kind]} 字，细节写进说明。')
+    return text
+
+
+def parse_place(raw):
+    if (raw or '') not in ('', *PLACES):
+        raise InvalidAction('在哪做请选「要到现场」或「在电脑前」。')
+    return raw or ''
+
+
 def parse_deadline(raw, tz=None):
     """A future moment as a UTC string; a value typed without an offset is wall-clock time in tz (the team zone by default)."""
     try:
@@ -88,28 +126,50 @@ def parse_deadline(raw, tz=None):
 
 
 def insert_task(db, user_id, title, description, requirements, tags, project, importance, urgency, deadline,
-                kind='solo', team_size=None, parent_id=None):
+                kind='solo', team_size=None, parent_id=None, brief='', place='', private=0):
     cursor = db.execute('''INSERT INTO tasks
-        (title,description,category,project,importance,urgency,deadline,requirements,owner_id,created_at,kind,team_size,parent_id)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+        (title,description,category,project,importance,urgency,deadline,requirements,owner_id,created_at,kind,team_size,parent_id,brief,place,private)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
         (title, description, tags[0], project or None, importance, urgency, deadline, requirements, user_id, now(),
-         kind, team_size, parent_id))
-    tag_task(db, cursor.lastrowid, user_id, tags)
+         kind, team_size, parent_id, brief, place, int(private)))
+    tag_task(db, cursor.lastrowid, user_id, tags, listed=not private)
     return cursor.lastrowid
 
 
-def tag_task(db, task_id, user_id, tags):
+def tag_task(db, task_id, user_id, tags, listed=True):
     db.executemany('INSERT INTO task_tags (task_id,tag) VALUES (?,?)', [(task_id, tag) for tag in tags])
-    # 发布者写了表里没有的标签：加进团队的标签表末尾，之后团队成员可以写说明、合并或删掉
+    if listed:   # 私密任务的新标签不进团队的标签表，那张表谁都能看
+        list_tags(db, user_id, tags)
+
+
+def list_tags(db, user_id, tags):
+    """发布者写了表里没有的标签：加进团队的标签表末尾，之后团队成员可以写说明、合并或删掉。"""
     for tag in tags:
         db.execute('''INSERT OR IGNORE INTO org_tags (name,position,created_by,created_at)
             SELECT ?,COALESCE(MAX(position),0)+1,?,? FROM org_tags''', (tag, user_id, now()))
 
 
+def pick_people(db, picked):
+    """一串成员编号 → 这些人，去掉重复的。"""
+    people = {}
+    for raw in picked:
+        try:
+            uid = int(raw)
+        except (TypeError, ValueError):
+            raise InvalidAction('选的人不存在。')
+        person = db.execute('SELECT id,name FROM users WHERE id=?', (uid,)).fetchone() if 0 < uid < 2 ** 63 else None
+        if not person:
+            raise InvalidAction('选的人不存在。')
+        people[uid] = person
+    return list(people.values())
+
+
 def create_task(path, user_id, data, tz=None):
     """tz: the publisher's zone; a deadline typed without an offset means their own wall-clock time."""
     title = required(data, 'title', '标题', 120)
-    description = required(data, 'description', '任务说明')
+    description = (data.get('description') or '').strip()
+    if len(description) > 10000:
+        raise InvalidAction('任务说明不能超过 10000 字。')
     requirements = required(data, 'requirements', '交付要求')
     # Older forms and scripts send a single "category"; it simply becomes the first tag.
     tags = parse_tags(data.get('tags') or data.get('category', ''))
@@ -126,6 +186,8 @@ def create_task(path, user_id, data, tz=None):
     kind = data.get('kind') or 'solo'
     if kind not in ('solo', 'team'):
         raise InvalidAction('请选择小任务或大任务。')
+    brief, place = parse_brief(data.get('brief'), kind), parse_place(data.get('place'))
+    private = bool(data.get('private'))
     team_size = None
     raw = str(data.get('team_size') or '').strip()
     if kind == 'team' and raw:   # 小任务不限人数，传了也不用
@@ -137,25 +199,13 @@ def create_task(path, user_id, data, tz=None):
         picked = list(data.get('members') or [])
         if kind == 'solo' and data.get('assignee'):
             picked.append(data['assignee'])
-        people = []
-        for raw in picked:
-            try:
-                uid = int(raw)
-            except (TypeError, ValueError):
-                raise InvalidAction('指定的人不存在。')
-            if not 0 < uid < 2 ** 63:
-                raise InvalidAction('指定的人不存在。')
-            if uid == user_id:
-                raise InvalidAction('不能指定自己，想一起做就勾「我也一起做」。')
-            person = db.execute('SELECT id,name FROM users WHERE id=?', (uid,)).fetchone()
-            if not person:
-                raise InvalidAction('指定的人不存在。')
-            if uid not in [person['id'] for person in people]:
-                people.append(person)
+        people = pick_people(db, picked)
+        if any(person['id'] == user_id for person in people):
+            raise InvalidAction('不能指定自己，想一起做就勾「我也一起做」。')
         if team_size and len(people) + bool(data.get('join_self')) > team_size:
             raise InvalidAction('指定的人比想要的人数还多。')
         task_id = insert_task(db, user_id, title, description, requirements, tags, project, importance, urgency, deadline,
-                              kind, team_size)
+                              kind, team_size, brief=brief, place=place, private=private)
         if data.get('join_self'):   # 发布者自己也一起做
             _join(db, db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone(), user_id)
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
@@ -169,6 +219,8 @@ def create_task(path, user_id, data, tz=None):
                 body = '指定 ' + '、'.join(person['name'] for person in people) + ' 一起做。'
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                        (task_id, user_id, 'assign', body, now()))
+        if private:
+            privacy.choose(db, task_id, True, [person['id'] for person in pick_people(db, data.get('viewers') or [])])
         return task_id
 
 
@@ -285,11 +337,11 @@ def act(path, task_id, user_id, action, body='', credit=None, people=(), via='we
                 raise InvalidAction('讨论内容不能为空。')
         else:
             raise InvalidAction('未知操作。')
-        db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                   (task_id, user_id, action, body, now()))
+        db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at,via) VALUES (?,?,?,?,?,?)',
+                   (task_id, user_id, action, body, now(), via if action == 'comment' else ''))
 
 
-EDITABLE = {'title': '标题', 'description': '说明', 'requirements': '交付要求', 'project': '项目', 'tags': '标签'}
+EDITABLE = {'title': '标题', 'brief': '一句话', 'place': '在哪做', 'description': '说明', 'requirements': '交付要求', 'project': '项目', 'tags': '标签', 'private': '谁能看到'}
 
 
 def edit_task(path, task_id, user_id, data):
@@ -309,15 +361,22 @@ def edit_task(path, task_id, user_id, data):
             if data.get(field) is None:
                 continue
             value = data[field].replace('\r\n', '\n').strip()
-            # 拆出来的分工本来就可以不写说明和要求
-            if field != 'project' and not (task['parent_id'] and field != 'title'):
+            # 说明本来就可以不写；拆出来的分工，要求也可以不写
+            if field == 'title' or field == 'requirements' and not task['parent_id']:
                 required({field: value}, field, EDITABLE[field], limit)
             if len(value) > limit:
                 raise InvalidAction(f'{EDITABLE[field]}不能超过 {limit} 字。')
-            if value != (task[field] or ''):
+            if value != (task[field] or '').replace('\r\n', '\n').strip():   # 网页发布时换行存的是 \r\n，别当成改过
                 changed[field] = value or (None if field == 'project' else '')
                 if task[field]:
                     before.append(f'原来的{EDITABLE[field]}：{task[field]}')
+        for field, value in (('brief', data.get('brief')), ('place', data.get('place'))):
+            if value is not None:
+                value = parse_brief(value, task['kind']) if field == 'brief' else parse_place(value)
+                if value != task[field]:
+                    changed[field] = value
+                    if task[field]:
+                        before.append(f'原来的{EDITABLE[field]}：{PLACES.get(task[field], task[field])}')
         if data.get('tags') is not None:
             tags = parse_tags(data['tags'])
             if not tags:
@@ -327,9 +386,14 @@ def edit_task(path, task_id, user_id, data):
                 changed['tags'] = tags
                 before.append('原来的标签：' + '、'.join(old))
                 db.execute('DELETE FROM task_tags WHERE task_id=?', (task_id,))
-                tag_task(db, task_id, user_id, tags)
+                tag_task(db, task_id, user_id, tags, listed=not task['private'])
                 db.execute('UPDATE tasks SET category=? WHERE id=?', (tags[0], task_id))
         fields = [field for field in changed if field != 'tags']
+        if data.get('private') is not None:
+            was = choose_viewers(db, task, user_id, bool(data['private']), data.get('viewers') or [])
+            if was:
+                changed['private'] = data['private']
+                before.append(was)
         if fields:
             db.execute(f"UPDATE tasks SET {','.join(field + '=?' for field in fields)} WHERE id=?",
                        [*(changed[field] for field in fields), task_id])
@@ -337,6 +401,21 @@ def edit_task(path, task_id, user_id, data):
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                        (task_id, user_id, 'edit', '\n\n'.join(['改了' + '、'.join(EDITABLE[field] for field in changed) + '。', *before]), now()))
         return list(changed)
+
+
+def choose_viewers(db, task, user_id, private, viewers):
+    """改谁能看到这个任务；返回原来谁能看到，没有变化时返回空。"""
+    if task['parent_id']:
+        raise InvalidAction('谁能看到分工，跟着所属的大任务走，去大任务里改。')
+    old = privacy.people(db, task['id'])
+    privacy.choose(db, task['id'], private, [person['id'] for person in pick_people(db, viewers)])
+    new = privacy.people(db, task['id'])
+    if [person['id'] for person in old or ()] == [person['id'] for person in new or ()] and bool(old) == bool(new):
+        return ''
+    if not new:   # 公开以后，它用的标签也进团队的标签表
+        list_tags(db, user_id, [row[0] for row in db.execute(
+            'SELECT DISTINCT tag FROM task_tags WHERE task_id IN (SELECT id FROM tasks WHERE id=? OR parent_id=?)', (task['id'], task['id']))])
+    return '原来能看到的人：' + ('、'.join(person['name'] for person in old) if old else '所有人')
 
 
 def clap(path, task_id, user_id):

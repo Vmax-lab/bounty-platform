@@ -5,6 +5,7 @@ from flask import current_app, g, has_request_context, url_for
 from markupsafe import Markup, escape
 
 from .db import connect
+from .private import see
 
 FENCE = re.compile(r'^```[^\n`]*\n(.*?)(?:^```[ \t]*$|\Z)', re.M | re.S)
 HEADING = re.compile(r'^(#{1,6})[ \t]+(.+?)[ \t#]*$')
@@ -19,6 +20,7 @@ INLINE = re.compile(
     r'|(?<![A-Za-z0-9_&#.\-])#(?P<task>\d{1,6})(?![A-Za-z0-9_])')
 CITED = re.compile(r'(?<![A-Za-z0-9])(?:PR|MR|issue|pull|commit)s?[ \t]*(?:#\d+[ \t]*[、,，/和及～~\-–]*[ \t]*)*$', re.I)
 FOLD_CHARS, FOLD_LINES = 420, 12
+POINT_CHARS = 56
 
 
 def _titles():
@@ -27,7 +29,8 @@ def _titles():
         return {}
     if 'task_titles' not in g:
         with connect(current_app.config['DATABASE']) as db:
-            g.task_titles = {row[0]: row[1] for row in db.execute('SELECT id,title FROM tasks WHERE deleted_at IS NULL')}
+            g.task_titles = {row[0]: row[1] for row in db.execute(
+                f"SELECT id,title FROM tasks t WHERE deleted_at IS NULL AND {see(db, g.user['id'] if g.get('user') else None)}")}
     return g.task_titles
 
 
@@ -168,10 +171,21 @@ def plain(body):
     return re.sub(r'\*\*|`', '', text.replace('|', ' ')).strip()
 
 
+def points(body, limit=3):
+    """交付要求拣出头几条短句，做事的人一眼看完；返回 (短句, 是不是还有没列出来的)。"""
+    lines = [line.strip() for line in plain(body).split('\n')]
+    lines = [re.sub(r'^(?:\d{1,3}[.)、]|[•·])\s*', '', line) for line in lines if line and not line.endswith(('：', ':'))]
+    if len(lines) == 1:   # 写成一段的，按句子拆
+        lines = [part.strip() for part in re.split(r'(?<=[。；！])', lines[0]) if part.strip()]
+    lines = [line.rstrip('。；;，,') for line in lines]
+    short = [line if len(line) <= POINT_CHARS else line[:POINT_CHARS - 1] + '…' for line in lines[:limit]]
+    return short, len(lines) > limit or short != lines[:limit]
+
+
 def is_long(body):
     return len(body or '') > FOLD_CHARS or (body or '').count('\n') >= FOLD_LINES
 
 
 def install(app):
-    app.jinja_env.filters.update(rich=render, plain=plain)
+    app.jinja_env.filters.update(rich=render, plain=plain, points=points)
     app.jinja_env.tests['long_text'] = is_long
