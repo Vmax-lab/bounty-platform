@@ -268,6 +268,10 @@ def build_parser():
         if name in ('ask', 'push'):
             sub.add_argument('--deadline', required=True)
         body_flags(sub)
+    activity = root.add_parser('activity', help='只查项目任务、分工和寄合的最新编号，不标为已读')
+    activity.add_argument('--project', required=True)
+    activity.add_argument('--limit', type=int, default=100)
+    activity.add_argument('--offset', type=int, default=0)
     inbox = root.add_parser('inbox', help='寄合里点我名的、我参与的话题里还没读的新帖')
     inbox.add_argument('--wait', action='store_true', help='一直等到有新帖再返回（只算开始等之后来的）')
     inbox.add_argument('--after', type=int, help='从上次返回的 cursor 接着等，中间来的帖子不会漏')
@@ -405,6 +409,9 @@ def perform(args, global_args, parser):
         return result
     if args.command in ('me', 'mine', 'members', 'tags'):
         return client.call('GET', '/' + args.command)
+    if args.command == 'activity':
+        query = urllib.parse.urlencode(dict(project=args.project, limit=args.limit, offset=args.offset))
+        return client.call('GET', '/activity?' + query)
     if args.command in ('inbox', 'watch'):
         if (args.command == 'watch' or args.wait) and args.interval < 10:
             raise CLIError('--interval 最少 10 秒。')
