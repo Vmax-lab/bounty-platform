@@ -60,10 +60,18 @@ class Updates(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][-1], f'git+{updates.SOURCE}@{commit}')
 
     @patch('mission_update.subprocess.run')
-    def test_no_downgrade_or_unmanaged_install(self, run):
+    @patch('mission_update.changed', return_value=False)
+    def test_no_downgrade_or_unmanaged_install(self, changed, run):
         with patch.object(updates, 'latest', return_value=('0.2.0', 'a' * 40)):
             updates.update('0.2.0', 'uv')
             updates.update('0.3.0', 'pipx')
         with patch.object(updates, 'manager', return_value=None), self.assertRaises(ValueError):
             updates.configure('on', '0.2.0')
         run.assert_not_called()
+
+    @patch('mission_update.subprocess.run')
+    def test_same_version_changed_client(self, run):
+        with patch.object(updates, 'latest', return_value=('0.2.0', 'b' * 40)), \
+                patch.object(updates, 'changed', return_value=True):
+            updates.update('0.2.0', 'pipx')
+        self.assertIn('--force-reinstall', run.call_args.args[0])

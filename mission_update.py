@@ -62,12 +62,26 @@ def environment():
     return env
 
 
+def changed(revision):
+    package = importlib.metadata.distribution('mission-team-cli')
+    origin = json.loads(package.read_text('direct_url.json') or '{}')
+    if origin.get('vcs_info', {}).get('commit_id') == revision:
+        return False
+    for name in ('mission_cli.py', 'mission_update.py'):
+        local = Path(__file__).with_name(name).read_text(encoding='utf-8')
+        if fetch(f'https://raw.githubusercontent.com/{REPO}/{revision}/{name}').replace('\r\n', '\n') != local:
+            return True
+    return False
+
+
 def update(current, tool):
     target = latest()
     if not target:
         return '尚未确认最新正式部署成功，保留当前版本。'
     version, revision = target
-    if tuple(map(int, version.split('.'))) <= tuple(map(int, current.split('.'))):
+    if tuple(map(int, version.split('.'))) < tuple(map(int, current.split('.'))):
+        return '线上版本更早，保留本机版本。'
+    if version == current and not changed(revision):
         return '当前版本无需更新。'
     source = f'git+{SOURCE}@{revision}'
     # Install only into the running tool's own virtual environment. Never invoke a shell.
@@ -78,10 +92,12 @@ def update(current, tool):
         args = [uv, 'pip', 'install', '--python', sys.executable]
     else:
         args = [sys.executable, '-I', '-m', 'pip', '--isolated', 'install']
+    if version == current:
+        args.append('--force-reinstall')
     subprocess.run([*args, '--no-deps', source], cwd=sys.prefix, env=environment(),
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    check=True, timeout=120)
-    return f'已更新到 {version}，下次运行生效。'
+    return f'已更新到 {version}（{revision[:7]}），下次运行生效。'
 
 
 def state_dir():
