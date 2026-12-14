@@ -57,6 +57,7 @@ class Updates(unittest.TestCase):
         run.assert_not_called()
         with patch.object(updates, 'fetch', side_effect=[rows, '[{"state":"success"}]', 'version = "0.2.0"']):
             updates.update('0.1.0', 'pipx')
+        self.assertEqual(run.call_args.args[0][:4], ['pipx', 'runpip', 'mission-team-cli', 'install'])
         self.assertEqual(run.call_args.args[0][-1], f'git+{updates.SOURCE}@{commit}')
 
     @patch('mission_update.subprocess.run')

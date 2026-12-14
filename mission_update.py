@@ -91,7 +91,7 @@ def update(current, tool):
             raise FileNotFoundError('uv')
         args = [uv, 'pip', 'install', '--python', sys.executable]
     else:
-        args = [sys.executable, '-I', '-m', 'pip', '--isolated', 'install']
+        args = ['pipx', 'runpip', 'mission-team-cli', 'install']
     if version == current:
         args.append('--force-reinstall')
     subprocess.run([*args, '--no-deps', source], cwd=sys.prefix, env=environment(),
