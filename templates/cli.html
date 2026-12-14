@@ -13,7 +13,9 @@
     <h2>1. 安装</h2>
     <pre><code>pipx install git+{{ repo }}.git
 mission --version</code></pre>
-    <p>需要 Python 3.10 或更新版本。没有 pipx 时，也可以在虚拟环境里 <code>pip install git+{{ repo }}.git</code>。网站更新后，用 <code>pipx install --force git+{{ repo }}.git</code> 装新版，才有新增的命令。</p>
+    <p>需要 Python 3.10 或更新版本。没有 pipx 时，也可以在虚拟环境里 <code>pip install git+{{ repo }}.git</code>。普通虚拟环境需自行更新。</p>
+    <p>用 pipx 安装的旧版先运行一次 <code>pipx install --force git+{{ repo }}.git</code>。用 uv tool 安装的把开头的 pipx 换成 uv tool。</p>
+    <p>需要自动更新时运行 <code>mission update --auto on</code>。每天首次成功使用后在后台检查已上线版本，下一次运行生效。用 <code>mission update</code> 立即更新，用 <code>mission update --auto off</code> 关闭。</p>
   </section>
   <section class="panel" id="login">
     <h2>2. 登录命令行</h2>

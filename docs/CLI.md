@@ -13,6 +13,30 @@ mission --version
 
 也可在克隆的仓库里用虚拟环境执行 `python -m pip install .`，或直接运行 `python mission_cli.py`。Windows 使用对应虚拟环境的 `Scripts\python.exe`；下列命令除 shell 的多行语法外相同。
 
+## 自动更新
+
+旧版 0.1.0 没有更新器。按原安装方式执行一次升级，以下两条安装命令只选一条。
+
+```bash
+pipx install --force git+https://github.com/halashaor/bounty-platform.git
+uv tool install --force git+https://github.com/halashaor/bounty-platform.git
+```
+
+```bash
+mission update --auto on   # 开启自动更新
+mission update             # 立即检查和更新
+mission update --auto off  # 关闭自动更新
+```
+
+自动更新默认关闭。开启后，每 24 小时首次成功执行业务命令会在后台检查一次。只从官方仓库
+最近一次成功的 production 部署获取 main 提交，版本更高或同版本的 CLI 文件有改动才安装，下一次启动生效。正在发布、
+发布失败、网络不通时不影响本次命令。更新不使用站点配置中的凭据，也不会重新提交业务请求。
+可用 `mission --version` 查看版本。`schema`、帮助、版本和退出登录不会触发后台更新。
+
+仅支持官方仓库的 pipx 或 uv tool 独立安装，需要 Git 和 GitHub 网络。开发源码、普通 pip
+环境和自定义安装继续由使用者维护。给 CLI 发布新版本时，同步增加 pyproject.toml 的 version
+和 mission_cli.py 的 VERSION。仅改网页时无需增加 CLI 版本。
+
 ## 登录与撤销
 
 ```bash

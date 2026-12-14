@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.1.0'
+VERSION = '0.2.0'
 
 
 class CLIError(Exception):
@@ -192,6 +192,8 @@ def build_parser():
     parser = Parser(prog='mission', parents=[common], description='結 YUI 团队任务命令行')
     parser.add_argument('--version', action='version', version='mission ' + VERSION)
     root = parser.add_subparsers(dest='command', required=True)
+    update = root.add_parser('update', help='更新到已上线版本，或开启、关闭每日自动更新')
+    update.add_argument('--auto', choices=['on', 'off'], help='每日首次成功使用后检查更新')
     login = root.add_parser('login', help='网页生成独立命令行会话后登录')
     login.add_argument('--token-stdin', action='store_true', help='从标准输入读取访问凭据，避免出现在命令参数中')
     login.add_argument('--no-browser', action='store_true', help='只显示授权页地址，不自动打开浏览器')
@@ -360,6 +362,14 @@ def schema(parser):
 
 
 def perform(args, global_args, parser):
+    if args.command == 'update':
+        import mission_update
+        try:
+            message = mission_update.configure(args.auto or 'now', VERSION)
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError,
+                subprocess.SubprocessError, http.client.HTTPException) as exc:
+            raise CLIError('更新失败，请检查 GitHub 连接及 pipx 或 uv tool 安装方式。', 'update_failed', 5) from exc
+        return dict(ok=True, data={'message': message})
     if args.command == 'schema':
         return dict(ok=True, data=schema(parser))
     path = config_path(global_args.config)
@@ -612,6 +622,7 @@ def display(result, machine):
 
 
 def main(argv=None):
+    argv_from_shell = argv is None
     argv = list(sys.argv[1:] if argv is None else argv)
     machine = '--json' in argv
     try:
@@ -620,6 +631,13 @@ def main(argv=None):
         args = parser.parse_args(remaining)
         result = perform(args, global_args, parser)
         display(result, machine)
+        if argv_from_shell and args.command not in ('schema', 'update', 'logout'):
+            try:
+                import mission_update
+                mission_update.schedule()
+            except Exception:
+                # A completed write must not appear to fail or get retried due to an updater.
+                pass
         return 0
     except CLIError as error:
         result = dict(ok=False, error=dict(code=error.code, message=str(error)))
