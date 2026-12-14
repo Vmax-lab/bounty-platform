@@ -1,0 +1,76 @@
+{% from 'components/icon.html' import icon %}
+{% from 'components/medal.html' import medal, medal_pieces %}
+{% from 'components/ui.html' import csrf %}
+
+{# 一道小浪：虚线缺人，浪纹在做，黄的等验收，实心做完。和大任务那片海一个画法 #}
+{% macro wave(status) -%}
+<svg class="wv {{ status }}" viewBox="0 0 24 13" aria-hidden="true"><path class="b" d="M1 13A11 11 0 0 1 23 13Z"/><path class="r" d="M5.2 13A6.8 6.8 0 0 1 18.8 13M9.4 13A2.6 2.6 0 0 1 14.6 13"/></svg>
+{%- endmacro %}
+
+{% macro wave_key() -%}
+<span>{{ wave('open') }}缺人</span><span>{{ wave('active') }}在做</span><span>{{ wave('review') }}等验收</span><span>{{ wave('done') }}做完</span>
+{%- endmacro %}
+
+{# 大任务的海：一份分工一道浪；还没拆分工时，一个人一道浪。link 时点一道浪就到那份分工 #}
+{% macro big_sea(task, shares, members, width=560, height=104, biggest=46, link=false, cls='') -%}
+{%- set count = {'open': 0, 'active': 0, 'review': 0, 'done': 0} -%}
+{%- set waves = [] -%}
+{%- for share in shares -%}{%- set _ = count.update({share.status: count[share.status] + 1}) -%}{%- set _ = waves.append((share.status, plain_title(share) if link else '', url_for('detail', task_id=share.id) if link else none)) -%}{%- endfor -%}
+{%- if not shares -%}{%- for person in members -%}{%- set _ = waves.append(({'done': 'done', 'review': 'review'}.get(task.status, 'active'), person.name if link else '', none)) -%}{%- endfor -%}
+{%- if task.status in ('open', 'active') -%}{%- set _ = waves.append(('open', '还能加入' if link else '', none)) -%}{%- endif -%}{%- endif -%}
+{%- set pile = sea(waves or [('open', '', none)], width, height, biggest) -%}
+{%- set up = 1 if task.status == 'done' else (count.done / shares|length if shares else 0) -%}
+<div class="sea{{ ' ' ~ cls if cls }}" style="--up:{{ '%.3f'|format(up) }};--w:{{ pile.w }};--h:{{ pile.h }}"{% if shares %} role="{{ 'group' if link else 'img' }}" aria-label="{{ shares|length }} 份分工：做完 {{ count.done }}，等验收 {{ count.review }}，在做 {{ count.active }}，缺人 {{ count.open }}"{% else %} aria-hidden="true"{% endif %}><i class="sea-sun"></i><i class="sea-far"></i>{{ pile.rows }}</div>
+{%- endmacro %}
+
+{# 海报上的小贴纸 #}
+{% macro sticker(text, tone='#E54465', title='') -%}
+<span class="sticker" style="--sticker:{{ tone }}"{% if title %} title="{{ title }}"{% endif %}><i></i>{{ text }}</span>
+{%- endmacro %}
+
+{# 等级和六种勋章，一眼看到攒了什么、还差什么 #}
+{% macro level_card() -%}
+<a class="level-card" href="{{ url_for('honors') }}#case" aria-label="Lv.{{ me.level }} {{ me.name }}，勋章柜里 {{ me.total }} 枚勋章">
+  <span class="lv">Lv.{{ me.level }}</span><span class="level-text"><b>{{ me.name }}</b><small>再 {{ me.to_next }} 经验升级</small></span>
+  <span class="bar" aria-hidden="true"><i style="--p:{{ me.percent / 100 }}"></i></span>
+  <span class="mini-case" aria-hidden="true">{% for key in medals %}{% set n = me.counts[key] %}<span class="mc{{ ' got' if n }}" style="--i:{{ loop.index0 }}">{{ medal(key, ghost=not n) }}{% if n > 1 %}<b class="num">{{ n }}</b>{% endif %}</span>{% endfor %}</span>
+</a>
+{%- endmacro %}
+
+{# 方向格上的小图：六种点线面，颜色和构图由标签文字算出（见 app.tag_look） #}
+{% macro emblem_shapes(variant) -%}
+{%- if variant == 0 -%}
+<circle class="e1 d-a" style="--i:0" cx="38" cy="28" r="20"/><circle class="e2 d-a" style="--i:1" cx="14" cy="50" r="7"/>
+{%- elif variant == 1 -%}
+<circle class="e2 d-a" style="--i:0" cx="10" cy="32" r="6"/><circle class="e1 d-a" style="--i:1" cx="23" cy="32" r="3.6"/><circle class="e1 d-a" style="--i:2" cx="33" cy="32" r="3.6"/><rect class="e1 d-a d-grow" style="--i:3" x="40" y="28" width="20" height="8" rx="4"/>
+{%- elif variant == 2 -%}
+<path class="e1 d-a" style="--i:0" d="M6 58A44 44 0 0 1 50 14V58Z"/><rect class="e2 d-a" style="--i:1" x="54" y="6" width="5" height="52" rx="2.5"/>
+{%- elif variant == 3 -%}
+<path class="e1s d-a" style="--i:0" d="M12 54 42 10" stroke-width="10" stroke-linecap="round"/>{% for x, y in ((48, 42), (58, 42), (48, 52), (58, 52)) %}<circle class="e2 d-a" style="--i:{{ loop.index }}" cx="{{ x }}" cy="{{ y }}" r="3.6"/>{% endfor %}
+{%- elif variant == 4 -%}
+<path class="e1 d-a" style="--i:0" d="M4 60A28 28 0 0 1 60 60Z"/><circle class="e1 d-a" style="--i:1" cx="30" cy="14" r="4"/><circle class="e2 d-a" style="--i:2" cx="48" cy="14" r="7"/>
+{%- else -%}
+<rect class="e1 d-a" style="--i:0" x="6" y="22" width="32" height="32"/><circle class="e2 d-a" style="--i:1" cx="46" cy="22" r="12"/>
+{%- endif -%}
+{%- endmacro %}
+
+{# 方向：点一格，颜色从手指按下的地方铺开，下面的任务马上重排。没有脚本时就是一张普通表单 #}
+{% macro direction_bar(options, chosen, shown=8) -%}
+<form class="dirs{{ ' more' if options[shown:]|selectattr('chosen')|list }}" id="dirs" method="post" action="{{ url_for('interests') }}" data-dirs data-max="{{ max_interests }}">{{ csrf() }}
+  <div class="dirs-head"><b>今天想往哪儿使劲？</b><small>点几个，合适的排前面</small>
+    <button type="button" class="m-act" data-dirs-clear{% if not chosen %} hidden{% endif %}>清空</button><button class="btn btn-sm" data-dirs-save>就按这些排</button></div>
+  <div class="dir-grid">{% for option in options %}{% set look = tag_look(option.tag) %}
+    <label class="dir{{ ' dir-extra' if loop.index0 >= shown }}" style="--tone:{{ look.hue }};--on:{{ look.on }};--i:{{ loop.index0 }}"{% if option.note %} title="{{ option.note }}"{% endif %}>
+      <input type="checkbox" name="tags" value="{{ option.tag }}"{% if option.chosen %} checked{% endif %}>
+      <span class="dir-fill" aria-hidden="true"></span><svg class="dir-art" viewBox="0 0 64 64" aria-hidden="true">{{ emblem_shapes(look.variant) }}</svg>
+      <b>{{ option.tag }}</b><small>{{ option.count ~ ' 件能接' if option.count else '暂时没有' }}</small></label>{% endfor %}</div>
+  {% if options|length > shown %}<button type="button" class="m-more dirs-more" data-dirs-more hidden><span>还有 {{ options|length - shown }} 个方向</span>{{ icon('down') }}</button>{% endif %}
+</form>
+{%- endmacro %}
+
+{# 小任务走到哪一步：四个点一条线 #}
+{% macro flow(status) -%}
+{%- set steps = (('open', '等人接'), ('active', '在做'), ('review', '等验收'), ('done', '做完')) -%}
+{%- set at = {'open': 0, 'active': 1, 'review': 2, 'done': 3}[status] -%}
+<ol class="flow2" style="--at:{{ at }}" aria-label="进度：{{ steps[at][1] }}">{% for key, label in steps %}<li class="{{ 'past' if loop.index0 < at or status == 'done' else 'now' if loop.index0 == at }}" style="--i:{{ loop.index0 }}"><i>{% if loop.index0 < at or status == 'done' %}{{ icon('check') }}{% endif %}</i>{{ label }}</li>{% endfor %}</ol>
+{%- endmacro %}

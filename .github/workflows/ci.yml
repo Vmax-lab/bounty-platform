@@ -6,6 +6,8 @@ jobs:
   test-and-build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      artifact_id: ${{ steps.bundle.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,6 +30,7 @@ jobs:
           printf '%s\n' '${{ github.sha }}' > release/revision
           cp -R deploy release/deploy
       - uses: actions/upload-artifact@v4
+        id: bundle
         if: github.ref == 'refs/heads/main'
         with:
           name: mission-${{ github.sha }}
@@ -36,6 +39,9 @@ jobs:
 
   deploy:
     needs: test-and-build
+    permissions:
+      contents: read
+      actions: read
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.repository == 'halashaor/bounty-platform' &&
@@ -54,6 +60,7 @@ jobs:
       - name: Release tested Mission image
         shell: bash
         env:
+          ARTIFACT_ID: ${{ needs.test-and-build.outputs.artifact_id }}
           GH_TOKEN: ${{ github.token }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
@@ -71,9 +78,21 @@ jobs:
           trap 'rm -f "$dir/key" "$dir/hosts"; rmdir "$dir"' EXIT
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$dir/key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$dir/hosts"
-          unset DEPLOY_SSH_KEY GH_TOKEN
+          unset DEPLOY_SSH_KEY
           size=$(stat -c %s release/image.tar.gz)
-          ssh -T -F /dev/null -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" \
-            -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=6 \
-            "root@$DEPLOY_HOST" "$GITHUB_SHA $size" < release/image.tar.gz
+          remote=(ssh -T -F /dev/null -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts"
+            -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=6
+            "root@$DEPLOY_HOST")
+          # Send the short-lived download location on stdin, never the GitHub token.
+          url=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -q -fsS --config - --max-time 20 -o /dev/null -w '%{redirect_url}' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip") || url=''
+          unset GH_TOKEN
+          if [[ -n "$url" ]]; then
+            result=0
+            printf '%s' "$url" | "${remote[@]}" "$GITHUB_SHA $size fetch" || result=$?
+            if [[ $result != 75 ]]; then exit "$result"; fi
+          fi
+          echo 'Using SSH image stream'
+          "${remote[@]}" "$GITHUB_SHA $size" < release/image.tar.gz

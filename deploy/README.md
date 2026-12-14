@@ -10,7 +10,10 @@
 
 `mission-ci` 在 PR 和 push 上运行测试、差异检查与离线镜像构建。只有本仓库 main 的 push 在
 `test-and-build` 成功后才能进入 `production`。部署任务下载同一次运行的 `mission-<完整提交号>`
-（保留 14 天），核对 revision 与 main 当前提交，通过专用 SSH 强制命令只传 `image.tar.gz`。
+（保留 14 天），核对 revision 与 main 当前提交，优先通过专用 SSH 强制命令的标准输入发送本次制品的短期下载地址。
+主机只访问允许的 GitHub 制品存储地址，不跟随重定向，只取 revision 与镜像。
+不会在 VPS 保存下载地址或 GitHub token。下载超时或不可用时回退到 SSH 直传镜像。
+提交不符、镜像不符、数据库或服务检查失败均不会触发第二次切换。
 不在 VPS 构建，不传应用源码、Compose 配置或待执行脚本。合并提交消息含「【手动】」时跳过上线。
 GitHub 串行运行部署，不中断正在切换的实例。只重跑失败的部署任务可复用未过期的同一制品。
 如果已有更新的 main，旧任务跳过，不用重跑旧任务做降级。
@@ -27,7 +30,7 @@ restrict,command="/usr/bin/python3 -I -B /opt/bounty-platform/release.py" ssh-ed
 
 GitHub 的 production 环境只允许 main 分支，不允许同名标签。环境 secrets 使用
 `DEPLOY_HOST`、`DEPLOY_KNOWN_HOSTS` 和 `DEPLOY_SSH_KEY`，主机记录从已验证运维通路取得。
-不复用运维身份或其它应用的密钥。SSH 命令参数为提交号和镜像压缩字节数，接收上限 256 MiB。
+不复用运维身份或其它应用的密钥。SSH 命令参数为提交号和镜像压缩字节数，直取制品时追加 fetch。接收上限 256 MiB。
 入口使用 `.mission-release.lock`，无交互 shell 和转发。运行日志和备份仅保存在服务器的
 `releases/<UTC时间>-<提交前12位>/`。GitHub 显示部署结果，排错到对应目录查看 `deployment.log`。
 

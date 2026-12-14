@@ -4,27 +4,50 @@
 做的过程中随时可以拆出「分工」：分工就是普通小任务（tasks.parent_id 指向大任务），谁想做谁加入、拿自己的勋章；
 接下分工也就加入了大任务。分工不用一开始就拆好，想到再拆，不拆也行。"""
 from markupsafe import Markup
+from . import art
 from .db import connect
 from .honors import MEDALS
-from .service import InvalidAction, insert_task, now, parse_deadline
+from .private import see
+from .service import InvalidAction, insert_task, now, parse_brief, parse_deadline, parse_place
 
-NOTE_LIMIT = 200
 SQL_NOW = "strftime('%Y-%m-%dT%H:%M:%S+00:00','now')"
 # 「发现」里还能接手的任务（表别名 t）：未删除、未过截止时间、没人做的，或者在做且人还没满的（小任务不限人数，大任务可能限）。
-# 大任务拆出来的分工不算：它们只在大任务里面接。
 JOINABLE = f'''(t.deleted_at IS NULL AND t.parent_id IS NULL AND t.deadline>{SQL_NOW}
     AND (t.status='open' OR (t.status='active' AND (t.team_size IS NULL
     OR (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) < t.team_size))))'''
+
+# 大任务拆出来、还没人接的分工：大任务还在做，分工自己也没过期
+OPEN_SHARE = f'''(t.deleted_at IS NULL AND t.parent_id IS NOT NULL AND t.status='open' AND t.deadline>{SQL_NOW}
+    AND t.parent_id IN (SELECT id FROM tasks WHERE deleted_at IS NULL AND status IN ('open','active')))'''
+# 发布者在讨论里说过「请勿认领」的（多半是重复发的），就不再往外推
+CALLED_OFF = '''EXISTS(SELECT 1 FROM events x WHERE x.task_id=t.id AND x.user_id=t.owner_id AND x.kind='comment'
+    AND x.body LIKE '%请勿认领%')'''
+CAN_TAKE = f'(({JOINABLE} OR {OPEN_SHARE}) AND NOT {CALLED_OFF})'
+NOT_IN = 'NOT EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=?)'   # 我还没加入的
+# 大任务的底色：同一个大任务在首页、列表和自己的页面上都是这个颜色。第二项是压在上面的字色
+FIELDS = (('#2866B1', '#fff'), ('#E54465', '#fff'), ('#00A27A', '#fff'), ('#1B1D2A', '#fff'), ('#F39800', '#1B1D2A'))
+POSTER_FIELDS = (('#E54465', '#fff'), ('#2866B1', '#fff'), ('#F39800', '#1B1D2A'), ('#00A27A', '#fff'), ('#00AEE0', '#1B1D2A'))   # 海报上有墨色图形，不用墨底
+
+
+def field(task):
+    fields = FIELDS if task['kind'] == 'team' else POSTER_FIELDS
+    return art.look(*fields[(task['id'] + task['id'] // 100) % len(fields)])
 
 
 def split(path, task_id, user_id, row, tz=None):
     """Split a share off a team task: anyone in it (or its publisher) can, any time before it is handed in.
     Whoever splits it off publishes it, so they accept it; the team task's publisher can accept it too."""
-    title, note = (row.get('title') or '').strip(), (row.get('note') or '').strip()
-    if not title or len(title) > 120:
+    return split_many(path, task_id, user_id, [row.get('title') or ''], row, tz)[0]
+
+
+def split_many(path, task_id, user_id, titles, row, tz=None):
+    """Split off several shares at once, all with the same size, tag, place and deadline. All or nothing."""
+    titles, note = [title.strip() for title in titles], (row.get('note') or '').strip()
+    if not titles or any(not title or len(title) > 120 for title in titles):
         raise InvalidAction('分工要有标题，且不超过 120 字。')
-    if len(note) > NOTE_LIMIT:
-        raise InvalidAction(f'分工的说明不能超过 {NOTE_LIMIT} 字。')
+    if len(note) > 10000:
+        raise InvalidAction('分工的说明不能超过 10000 字。')
+    brief, place = parse_brief(row.get('brief'), 'solo'), parse_place(row.get('place'))
     if row.get('kind') not in MEDALS:
         raise InvalidAction('给分工选一个分量。')
     importance, urgency = row['kind'].split('-')
@@ -46,10 +69,13 @@ def split(path, task_id, user_id, row, tz=None):
             deadline = task['deadline']
         else:
             raise InvalidAction('大任务已经过了截止时间，给这份分工定一个新的截止时间。')
-        piece = insert_task(db, user_id, title, note, '', [tag], task['project'], importance, urgency, deadline, parent_id=task_id)
-        db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                   (task_id, user_id, 'split', title, now()))
-        return piece
+        pieces = []
+        for title in titles:
+            pieces.append(insert_task(db, user_id, title, note, '', [tag], task['project'], importance, urgency, deadline,
+                                      parent_id=task_id, brief=brief, place=place, private=task['private']))
+            db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+                       (task_id, user_id, 'split', title, now()))
+        return pieces
 
 
 # ---------------- 读 ----------------
@@ -74,6 +100,21 @@ def share_counts(db, task_ids):
     return counts
 
 
+def shares(db, task_ids):
+    """Every share of these team tasks, in the order a row of dots shows them: finished, waiting for acceptance,
+    being done, waiting for someone."""
+    found = {task_id: [] for task_id in task_ids}
+    if task_ids:
+        for row in db.execute(f'''SELECT t.*,u.name owner_name,
+                (SELECT MAX(created_at) FROM events e WHERE e.task_id=t.id AND e.kind='submit') handed_at
+                FROM tasks t JOIN users u ON u.id=t.owner_id
+                WHERE t.parent_id IN ({','.join('?' * len(task_ids))}) AND t.deleted_at IS NULL
+                ORDER BY CASE t.status WHEN 'done' THEN 0 WHEN 'review' THEN 1 WHEN 'active' THEN 2 ELSE 3 END,t.deadline,t.id''',
+                              list(task_ids)):
+            found[row['parent_id']].append(row)
+    return found
+
+
 def listing(db, viewer_id, statuses=('open', 'active', 'review')):
     """Team tasks with who is in them and their shares. Ones you are in or published come first, then ones you
     can still join, then by deadline; finished ones newest first."""
@@ -86,17 +127,18 @@ def listing(db, viewer_id, statuses=('open', 'active', 'review')):
             EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=?) joined,
             (SELECT MAX(e.created_at) FROM events e WHERE e.task_id=t.id AND e.kind='accept') done_at
         FROM tasks t JOIN users u ON u.id=t.owner_id
-        WHERE t.deleted_at IS NULL AND t.kind='team' AND t.status IN ({marks}){extra}''',
+        WHERE t.deleted_at IS NULL AND t.kind='team' AND t.status IN ({marks}) AND {see(db, viewer_id)}{extra}''',
                       params).fetchall()
     ids = [row['id'] for row in rows]
-    members, shares = members_by_task(db, ids), share_counts(db, ids)
+    members, counts, split_off = members_by_task(db, ids), share_counts(db, ids), shares(db, ids)
     items = []
     for row in rows:
         people = members[row['id']]
         left = None if row['team_size'] is None else max(row['team_size'] - len(people), 0)
         items.append(dict(row, members=people, mine=row['owner_id'] == viewer_id, left=left,
                           open_seat=row['status'] in ('open', 'active') and left != 0 and row['deadline'] > now(),
-                          pieces_done=shares[row['id']][0], pieces=shares[row['id']][1], pieces_waiting=shares[row['id']][2]))
+                          pieces_done=counts[row['id']][0], pieces=counts[row['id']][1], pieces_waiting=counts[row['id']][2],
+                          shares=split_off[row['id']]))
     if statuses == ('done',):
         return sorted(items, key=lambda item: item['done_at'] or '', reverse=True)
     return sorted(items, key=lambda item: (not (item['joined'] or item['mine']), not item['open_seat'], item['deadline']))

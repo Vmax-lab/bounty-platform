@@ -44,25 +44,10 @@
 </div>
 {%- endmacro %}
 
-{# 任务卡：点整张卡进详情；能补上勋章柜空格的任务会轻轻跳一下，贴「新勋章」 #}
-{% macro task_card(task, tags, earned, i=0) -%}
-{%- set key = medal_key(task) -%}
-{%- set wants = task.status == 'open' and key not in earned -%}
-<article class="card{{ ' done' if task.status == 'done' }}{{ ' wants' if wants }}{{ ' team-task' if task.kind == 'team' }}" data-task="{{ task.id }}" style="--i:{{ i }};--hue:{{ medals[key].hue }}">
-  <a class="cover" href="{{ url_for('detail', task_id=task.id) }}" aria-label="{{ task.title }}"></a>
-  {% if task.kind == 'team' %}<div class="card-art">{{ wave_art(task.status, task.people or 0, task.team_size, '', 'xMaxYMax slice', true, 220, 220) }}{{ team_emblem('card-emblem', label='大任务') }}</div>{% endif %}
-  <div class="card-top">{{ medal(key) }}{% if wants %}<span class="newtag">新勋章</span>{% endif %}{% set waited = cold_days(task) %}{% if waited %}<span class="coldtag" title="等了 {{ waited }} 天没人接，完成后经验 +20%">冷门 +20%</span>{% endif %}{{ due(task) }}</div>
-  <h3>{% if task.kind == 'team' %}{{ big_tag('大任务 · ' ~ ('想要 ' ~ task.team_size ~ ' 人' if task.team_size else '人数不限')) }}{% elif task.big_title %}{{ big_tag(task.big_title) }}{% endif %}{{ task.title }}</h3>
-  <p class="goal">{{ task.description|plain or '大任务「' ~ task.big_title ~ '」拆出来的一份分工' }}</p>
-  {% if tags %}<div class="tags">{% for tag in tags[:3] %}<span class="tag">{{ tag }}</span>{% endfor %}</div>{% endif %}
-  <div class="card-foot"><span class="eff">{{ effort_labels[task.importance] }}</span><span class="xp">{{ '每人 ' if task.kind == 'team' or (task.people or 0) > 1 }}+{{ offer_xp(task) }}</span>{% if (task.kind == 'team' or task.people) and task.status in ('open', 'active') %}<span class="team-count">{{ task.people or 0 }}{{ ' / ' ~ task.team_size if task.team_size }} 人</span>{% endif %}<span class="who">{{ ava(task.owner_name, task.owner_id) }}{{ task.owner_name }}</span></div>
-</article>
-{%- endmacro %}
-
 {# 大任务的标志：墨色的天，一轮黄日从三排青海波后面升起来。外圈是白边，靠 CSS 的 clip-path 裁成圆。
    mini 是小尺寸用的简化版（波里不画细圈） #}
 {% macro team_emblem(cls='', label=none, mini=false) -%}
-<svg class="team-emblem{{ ' mini' if mini }}{{ ' ' ~ cls if cls }}" viewBox="0 0 100 100" {% if label %}role="img" aria-label="{{ label }}"{% else %}aria-hidden="true"{% endif %}>
+<svg class="team-emblem{{ ' ' ~ cls if cls }}" viewBox="0 0 100 100" {% if label %}role="img" aria-label="{{ label }}"{% else %}aria-hidden="true"{% endif %}>
 <rect width="100" height="100" fill="#1B1D2A"/><circle cx="50" cy="{{ 40 if mini else 41 }}" r="{{ 19 if mini else 17 }}" fill="#F2B700"/>
 {%- for y, xs in ((64, (12, 50, 88)), (78, (31, 69)), (92, (12, 50, 88))) %}{% for x in xs -%}
 <circle cx="{{ x }}" cy="{{ y }}" r="19" fill="#fff" stroke="#1B1D2A" stroke-width="{{ 4.4 if mini else 2.8 }}"/>

@@ -1,52 +1,71 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
 {% from 'components/medal.html' import medal, medal_pieces %}
-{% from 'components/ui.html' import ava, csrf, team_emblem %}
-{% from 'components/team.html' import seats, crew_text, crew_art %}
+{% from 'components/ui.html' import ava, csrf %}
+{% from 'components/team.html' import seats, crew_text %}
 {% from 'components/notes.html' import entry %}
 {% from 'components/shame.html' import shame_stage %}
-{% from 'components/work.html' import rich_body, piece_row, work_tab, result_item %}
-{% block title %}{{ task.title }} · 結 YUI{% endblock %}
+{% from 'components/work.html' import rich_body, piece_row, result_item %}
+{% from 'components/plain.html' import faces, lock %}
+{% from 'components/art.html' import wave, big_sea, flow %}
+{% block title %}{{ plain_title(task) }} · 結 YUI{% endblock %}
 {% block body_class %}page-detail{% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='work.js') }}" defer></script>{% if shame_active or (shame_can_manage and shame_candidates) %}<script src="{{ url_for('static', filename='shame.js') }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 {% set key = medal_key(task) %}
-{% set hue = medals[key].hue %}
 {% set owner = task.owner_id == g.user.id %}
 {% set lead = big and big.owner_id == g.user.id %}
 {# 验收人：发布者，或者它所属大任务的发布者 #}
 {% set checker = owner or lead %}
 {% set many = team or members|length > 1 %}
 {% set left = due_label(task.deadline) %}
-{% set order = ['open', 'active', 'review', 'done'] %}
-{% set step = order.index(task.status) %}
-{% set returns = events|selectattr('kind', 'equalto', 'return')|list %}
-{% set flow_names = {'open': '招人', 'active': '一起做', 'review': '待验收', 'done': '已完成'} if team else statuses %}
 {% set credited_ids = credited|map(attribute='id')|list %}
 {% set expired = is_expired(task) %}
-{# 任务内容分几栏看；没指定看哪栏时，等验收先看成果，大任务先看分工，没人交过成果也没你的份就先看讨论 #}
-{% set views = (['pieces'] if team else []) + ['results', 'talk', 'log'] %}
-{% set view = view if view in views else ('results' if task.status == 'review' else 'pieces' if team else 'results' if work.handed or member else 'talk') %}
 {% set can_hand = member and task.status == 'active' and not trashed %}
-{# 交成果之后的回执放在成果栏最上面，手机上也能马上看到；其余的在侧栏 #}
-{% set in_results = feedback and feedback.action in ('deliver', 'submit', 'finish') and view == 'results' %}
+{% set running = task.status in ('open', 'active') %}
+{% set full = task.team_size and members|length >= task.team_size %}
+{% set look = big_field(task) %}
+{% set states = {'open': '缺人', 'active': members|length ~ ' 人在做', 'review': '等验收', 'done': '做完了'} %}
+{% set by = {'open': [], 'review': [], 'active': [], 'done': []} %}
+{% for piece in pieces %}{% set _ = by[piece.status].append(piece) %}{% endfor %}
+
+{% macro fold(name, title, count=none, peek='', open=false) -%}
+<details class="fold" id="{{ name }}"{% if open or view == name %} open{% endif %}><summary><b>{{ title }}</b>{% if count %}<span class="num">{{ count }}</span>{% endif %}{% if peek %}<small>{{ peek }}</small>{% endif %}{{ icon('down') }}</summary><div class="fold-in">{{ caller() }}</div></details>
+{%- endmacro %}
+
+{# 分工一行：谁在做、做什么、还剩多久；没人接的直接点「我来」 #}
+{% macro share_row(piece) -%}
+{% set doing = piece_crews[piece.id] %}
+<li class="ln {{ piece.status }}">{% if piece.status != 'open' %}{{ faces(doing, 3) }}{% endif %}<a href="{{ url_for('detail', task_id=piece.id) }}">{{ plain_title(piece) }}</a>
+  <em>{% if piece.status == 'open' %}{% if piece.place %}{{ places[piece.place] }} · {% endif %}{{ effort_labels[piece.importance] }}{% elif piece.status == 'review' %}{{ piece.handed_at|md }} 交的{% elif piece.status == 'active' %}{% set due = due_label(piece.deadline) %}<span class="{{ 'soon' if due[1] }}">{{ '过期了' if due[0] == '已截止' else due[0] }}</span>{% endif %}</em>
+  {% if piece.status == 'open' and running %}<form method="post" action="{{ url_for('task_action', task_id=piece.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-line btn-sm">我来</button></form>
+  {% elif piece.status == 'review' and (piece.owner_id == g.user.id or owner) %}<a class="btn btn-sm" href="{{ url_for('detail', task_id=piece.id) }}">去验收</a>{% endif %}</li>
+{%- endmacro %}
+{% macro column(status, title, limit=8) -%}
+{% set rows = by[status] %}
+{% if rows %}<section class="col" aria-label="{{ title }}"><h3>{{ wave(status) }}{{ title }}<span class="num">{{ rows|length }}</span></h3>
+  <ol>{% for piece in rows[:limit] %}{{ share_row(piece) }}{% endfor %}</ol>
+  {% if rows|length > limit %}<details class="col-more"><summary>还有 {{ rows|length - limit }} 件{{ icon('down') }}</summary><ol>{% for piece in rows[limit:] %}{{ share_row(piece) }}{% endfor %}</ol></details>{% endif %}</section>{% endif %}
+{%- endmacro %}
+
 {% set receipt %}{% if feedback %}
-      {% set people = credited|length %}
-      {% set handed = feedback.action in ('deliver', 'submit', 'finish') %}
-      {% set tail = ('；碎片也拼成了一枚「' ~ feedback.name ~ '」。' if feedback.medal else '；又得一块碎片，' ~ feedback.have ~ ' / ' ~ feedback.size ~ '。') if handed else '' %}
-      {% set lines = {
-        'join': ('加入', '加入了 · 一起做' if members|length > 1 else '接下了 · 开工！', ('你也加入了大任务「' ~ big.title ~ '」。' if big else '') ~ ('做出一段就交一段，每次得一块勋章碎片；想分头干，可以拆一份分工出来。' if team else '做出一段就交一段，每次得一块勋章碎片，不用等全部做完。')),
-        'deliver': ('成果', '碎片齐了，拼成一枚「' ~ feedback.name ~ '」！' if feedback.medal else '得到一块「' ~ feedback.name ~ '」碎片', '+' ~ task_xp(key) ~ ' 经验等你收下。' if feedback.medal else feedback.have ~ ' / ' ~ feedback.size ~ '，再交 ' ~ feedback.left ~ ' 次拼成一枚。') if feedback.action == 'deliver' else none,
-        'finish': ('完成', '做完了 · 勋章已经发给你', '去成就页打开「' ~ medals[key].name ~ '」' ~ tail),
-        'submit': ('提交', '已提交 · 等 ' ~ task.owner_name ~ ' 验收', ('一起做的人都能看到这份成果' if many else '验收通过就能拿到勋章') ~ tail),
-        'return': ('退回', '已退回', '原因写在成果里，' ~ ('大家' if many else members[0].name if members else '') ~ '改好会再提交。'),
-        'accept': ('通过', '验收通过 · 勋章已授予 ' ~ (credited|map(attribute='name')|join('、') if people <= 3 else people ~ ' 个人'), ('他们' if people > 1 else 'TA') ~ ' 下次打开信箱就能看到你的夸奖。'),
-      } %}
-      {% set line = lines[feedback.action] %}
-      <div class="receipt{{ ' with-piece' if handed }}" data-confirmed-action="{{ feedback.action }}" role="status">{% if handed %}{{ medal_pieces(feedback.key, feedback.size if feedback.medal else feedback.have, 1) }}{% else %}<span class="stamp">{{ line[0] }}</span>{% endif %}<div><b>{{ line[1] }}</b><small>{{ line[2] }}</small></div>{% if handed and (feedback.medal or feedback.action == 'finish') %}<a class="btn btn-sm" href="{{ url_for('honors') }}">去收下</a>{% endif %}</div>
+  {% set people = credited|length %}
+  {% set handed = feedback.action in ('deliver', 'submit', 'finish') %}
+  {% set tail = ('；碎片也拼成了一枚「' ~ feedback.name ~ '」。' if feedback.medal else '；又得一块碎片，' ~ feedback.have ~ ' / ' ~ feedback.size ~ '。') if handed else '' %}
+  {% set lines = {
+    'join': ('加入', '加入了 · 一起做' if members|length > 1 else '接下了 · 开工！', ('你也加入了大任务「' ~ big.title|crumb ~ '」。' if big else '') ~ ('做出一段就交一段，每次得一块勋章碎片；想分头干，可以拆一份分工出来。' if team else '做出一段就交一段，每次得一块勋章碎片，不用等全部做完。')),
+    'deliver': ('成果', '碎片齐了，拼成一枚「' ~ feedback.name ~ '」！' if feedback.medal else '得到一块「' ~ feedback.name ~ '」碎片', '+' ~ task_xp(key) ~ ' 经验等你收下。' if feedback.medal else feedback.have ~ ' / ' ~ feedback.size ~ '，再交 ' ~ feedback.left ~ ' 次拼成一枚。') if feedback.action == 'deliver' else none,
+    'finish': ('完成', '做完了 · 勋章已经发给你', '去成就页打开「' ~ medals[key].name ~ '」' ~ tail),
+    'submit': ('提交', '已提交 · 等 ' ~ task.owner_name ~ ' 验收', ('一起做的人都能看到这份成果' if many else '验收通过就能拿到勋章') ~ tail),
+    'return': ('退回', '已退回', '原因写在成果里，' ~ ('大家' if many else members[0].name if members else '') ~ '改好会再提交。'),
+    'accept': ('通过', '验收通过 · 勋章已授予 ' ~ (credited|map(attribute='name')|join('、') if people <= 3 else people ~ ' 个人'), ('他们' if people > 1 else 'TA') ~ ' 下次打开信箱就能看到你的夸奖。'),
+  } %}
+  {% set line = lines[feedback.action] %}
+  <div class="receipt{{ ' with-piece' if handed }}" id="receipt" data-confirmed-action="{{ feedback.action }}" role="status">{% if handed %}{{ medal_pieces(feedback.key, feedback.size if feedback.medal else feedback.have, 1) }}{% else %}<span class="stamp">{{ line[0] }}</span>{% endif %}<div><b>{{ line[1] }}</b><small>{{ line[2] }}</small></div>{% if handed and (feedback.medal or feedback.action == 'finish') %}<a class="btn btn-sm" href="{{ url_for('honors') }}">去收下</a>{% endif %}</div>
 {% endif %}{% endset %}
-<div class="wrap detail">
-  <a class="back" href="{{ url_for('archive.trash') if trashed else (url_for('detail', task_id=big.id) if big else (url_for('archive.board') if expired else url_for('index'))) }}">{{ icon('back') }}{{ '回到回收站' if trashed else ('回到大任务' if big else ('回到归档任务' if expired else '回到发现')) }}</a>
+
+<div class="wrap m{{ ' one' if not team }}">
+  <a class="back" href="{{ url_for('archive.trash') if trashed else (url_for('detail', task_id=big.id) if big else (url_for('archive.board') if expired else url_for('index'))) }}">{{ icon('back') }}{{ '回收站' if trashed else (big.title|crumb if big else ('归档任务' if expired else '发现')) }}</a>
   {% if trashed %}
   <section class="trash-banner panel" role="status">
     <div>
@@ -59,357 +78,255 @@
     </div>
   </section>
   {% endif %}
-  {% if big %}
-  <a class="big-crumb" href="{{ url_for('detail', task_id=big.id) }}">{{ medal(medal_key(big)) }}
-    <span><small>从大任务拆出来的一份分工 · {{ big.owner_name }} 发布</small><b>{{ big.title }}</b></span>
-    <em>{{ crew_text(big, big.members) }}</em>{{ icon('arrow') }}</a>
-  {% endif %}
+  {{ receipt }}
+  {% if shame_active %}{{ shame_stage(shame_active, g.user.id, show_task=false, next_url=url_for('detail', task_id=task.id)) }}{% endif %}
 
-  <section class="qband" style="--hue:{{ hue }};--on:{{ '#1B1D2A' if hue in ('#F2B700', '#F39800', '#00AEE0') else '#fff' }}">
-    {% if team %}{{ crew_art(task, members|length, 'qband-crew', 'xMaxYMax meet', true) }}{% else %}
-    <svg class="pick-art" viewBox="0 0 400 180" preserveAspectRatio="xMaxYMid slice" aria-hidden="true"><path d="M300 180 360 40H400V180Z" fill="#fff"/><path d="M268 180 328 40" stroke="#1B1D2A" stroke-width="8" stroke-linecap="round"/><circle cx="236" cy="58" r="11" fill="#1B1D2A"/></svg>{% endif %}
-    <div>
-      {% if team %}<div class="team-head">{{ team_emblem(label='大任务') }}<span><b>大任务</b><small>{{ crew_text(task, members) }}</small></span></div>{% endif %}
-      {% if task.status == 'open' and new_kind and not owner %}<span class="sticker" style="--sticker:#F39800"><i></i>能解锁「{{ medals[key].name }}」</span>{% endif %}
-      {% if is_cold(task) %}<span class="sticker" style="--sticker:#9C6B3F"><i></i>{% if task.status == 'open' %}等了 {{ cold_days(task) }} 天没人{{ '加入' if team else '接' }} · 经验 +20%{% else %}冷门任务 · 经验 +20%{% endif %}</span>{% endif %}
-      <h1>{{ task.title }}</h1>
-      <div class="chips">
-        {% if task.project %}<span>{{ task.project }}</span>{% endif %}
-        <span>{{ effort_labels[task.importance] }}{{ ' / 人' if many }}</span>
-        {% if task.urgency == 'urgent' %}<span>加急</span>{% endif %}
-        {% if team %}<span>{{ '想要 ' ~ task.team_size ~ ' 人' if task.team_size else '人数不限' }}</span>{% endif %}
-        <span>{{ flow_names[task.status] }}</span>
-        {% if trashed %}<span>回收站</span>{% elif expired %}<span>已归档</span>{% endif %}
-        <span>{{ task.owner_name }} 发布</span>
-        {% if ext_done %}<span>延期过 {{ ext_done|length }} 次</span>{% endif %}
-        {% if shame_active %}<span>耻辱柱 {{ shame_active|length }} 人</span>{% endif %}
-      </div>
-    </div>
-    <div class="qband-reward">{{ medal(key, 'anim', label='完成可得 ' ~ medals[key].name) }}<div><b>{{ '一起做的每个人得' if many else '完成可得' }}「{{ medals[key].name }}」</b><br><span class="xp">{{ '每人 ' if many }}+{{ offer_xp(task) }} 经验</span></div></div>
+  <section class="band on" style="--c:{{ look.hue }};--on:{{ look.on }};--sun:{{ look.sun }}">
+    {% if team %}{{ big_sea(task, pieces, members, 1180, 150, 72, link=true, cls='wide') }}{{ big_sea(task, pieces, members, 358, 118, 40, link=true, cls='narrow') }}
+    {% else %}<div class="band-art">{{ poster(task.importance, task.id) }}</div>
+    <div class="prize">{{ medal(key, 'anim', label='做完得「' ~ medals[key].name ~ '」') }}<span class="xp">{{ '每人 ' if many }}+{{ offer_xp(task) }} 经验</span></div>{% endif %}
+    <p class="eyebrow">{{ lock(task) }}{% if team %}大任务 · {% endif %}{{ states[task.status] }}{% if task.urgency == 'urgent' %} · 加急{% endif %}{% if trashed %} · 回收站{% elif expired and not big %} · 已归档{% endif %}{% if cold_days(task) %} · 等了 {{ cold_days(task) }} 天没人接，经验 +20%{% endif %}</p>
+    <h1>{{ plain_title(task) }}</h1>
+    {% if team %}
+    <p>{{ task.brief or task.description|plain|truncate(80, true, '…') }}</p>
+    <div class="band-foot">{% if members %}{{ faces(members, 10) }}{% endif %}{% if pieces %}<p class="legend">{% for status, label in (('review', '等验收'), ('open', '缺人'), ('active', '在做'), ('done', '做完')) if by[status] %}<span>{{ wave(status) }}{{ by[status]|length }} 份{{ label }}</span>{% endfor %}</p>{% endif %}</div>
+    {% else %}
+    <dl class="facts"><div><dt>要花</dt><dd>{{ effort_labels[task.importance] }}</dd></div>{% if task.place %}<div><dt>在哪</dt><dd>{{ places[task.place] }}</dd></div>{% endif %}{% if task.status != 'done' %}<div><dt>截止</dt><dd>{{ '过期了，还能接' if expired and task.status == 'open' and big and big.status in ('open', 'active') and not is_expired(big) else left[0] }}</dd></div>{% endif %}<div><dt>{{ '得到' if task.status == 'done' else '做完得' }}</dt><dd>「{{ medals[key].name }}」</dd></div><div><dt>找谁问</dt><dd>{{ '你发的' if owner else task.owner_name }}</dd></div></dl>
+    {% endif %}
   </section>
+  {% if not team %}{{ flow(task.status) }}{% endif %}
 
-  {% if shame_active %}
-  {{ shame_stage(shame_active, g.user.id, show_task=false, next_url=url_for('detail', task_id=task.id)) }}
+  {% if chosen %}<p class="who-line">{{ icon('lock') }}<span>{% if chosen|length == 1 %}现在只有你自己看得到{% else %}只有这 {{ chosen|length }} 个人看得到：{{ chosen|map(attribute='name')|join('、') }}{% endif %}</span>{% if (big or task).owner_id == g.user.id and (big or task).status != 'done' and not trashed %}<a href="{{ url_for('stages.edit', task_id=(big or task).id) }}#who">改</a>{% endif %}</p>{% endif %}
+
+  {% if not team %}{% set gist, cut = task.requirements|points %}
+  {% if gist %}<section class="donewhen"><h2>做到这样就算完</h2><ul>{% for line in gist %}<li><i></i>{{ line }}</li>{% endfor %}</ul>{% if cut %}<a class="m-more" href="#full" data-open-fold>完整要求{{ icon('down') }}</a>{% endif %}</section>{% endif %}{% endif %}
+
+  {# ---------- 现在要你做的 ---------- #}
+  {% if ext_checker and ext_pending and task.status == 'active' %}
+  <div class="act panel" id="extend">
+    <h3>{{ ext_pending.name }} 申请延期</h3>
+    <div class="est"><div><small>原定截止</small><b>{{ ext_pending.old_deadline|date }}</b></div><div><small>想延到</small><b>{{ ext_pending.new_deadline|date }}</b></div></div>
+    <p>理由：{{ ext_pending.reason }}</p>
+    <form method="post" action="{{ url_for('extend_task', task_id=task.id, move='yes') }}">
+      {{ csrf() }}<textarea name="body" maxlength="200" placeholder="回复一句（可不填）" aria-label="延期回复" style="min-height:64px"></textarea>
+      <div class="row"><button class="btn" formaction="{{ url_for('extend_task', task_id=task.id, move='yes') }}">同意延期</button><button class="btn btn-line" formaction="{{ url_for('extend_task', task_id=task.id, move='no') }}">不同意</button></div>
+    </form>
+  </div>
   {% endif %}
 
-  <ol class="flow panel" aria-label="进度">
-    {% for name in order %}
-    <li class="{{ 'done' if loop.index0 < step or task.status == 'done' else ('now' if loop.index0 == step else '') }}">
-      <i>{{ '✓' if loop.index0 < step or task.status == 'done' else loop.index }}</i>{{ flow_names[name] }}
-      <small>{% if name == 'active' and returns %}退回过 {{ returns|length }} 次{% elif name == 'open' %}{{ task.created_at|md }} 发布{% elif name == 'active' and members|length > 1 %}{{ members|length }} 人{% elif name == 'active' and members %}{{ members[0].name }}{% endif %}</small>
-    </li>
-    {% endfor %}
-  </ol>
-
-  <div class="dgrid">
-    <div class="dmain">
-      {% if why %}
-      <section class="why block panel"><h2 class="sec">为什么推荐给你</h2>
-        <ul>{% for reason in why %}<li><i style="background:{{ ['#F39800', '#00A27A', '#2866B1'][loop.index0] }}">{{ loop.index }}</i>{{ reason[1] }}</li>{% endfor %}</ul>
-      </section>
-      {% endif %}
-      <section class="block panel"><h2 class="sec">委托人说{% if checker and not trashed and task.status != 'done' %}<a class="sec-link" href="{{ url_for('stages.edit', task_id=task.id) }}">{{ icon('edit') }}改任务</a>{% endif %}</h2>
-        <div class="ask">{{ rich_body(task.description or '这是大任务「' ~ big.title ~ '」拆出来的一份分工。具体怎么做，可以在下面的讨论里问 ' ~ task.owner_name ~ '。') }}<cite>{{ task.owner_name }} · {{ task.created_at|md }} 发布</cite></div>
-      </section>
-      <section class="rules panel">
-        <div><h2 class="sec">交付要求</h2>{{ rich_body(task.requirements or '按大任务的要求来：' ~ big.requirements) }}
-          {% if tags %}<div class="tags" style="margin-top:12px">{% for tag in tags %}<a class="tag" href="{{ url_for('index', tag=tag) }}">{{ tag }}</a>{% endfor %}</div>{% endif %}</div>
-        <div><h2 class="sec">验收规则</h2><ul>
-          <li>做出一段就交一段，每次得一块「{{ medals[key].name }}」碎片，{{ piece_count }} 块拼成一枚</li>
-          <li>全部做完由 {{ task.owner_name }} 验收，选给谁发勋章，默认一起做的每个人</li>
-          <li>不通过要写明原因，回到「{{ flow_names.active }}」改好再交</li>{% if big %}<li>大任务的发布者 {{ big.owner_name }} 也可以验收</li>{% endif %}</ul></div>
-      </section>
-
-      <section class="task-work panel" id="work" data-work>
-        <nav class="timeseg work-tabs" aria-label="任务内容">
-          {% if team %}{{ work_tab(task.id, 'pieces', '分工', pieces|length, view) }}{% endif %}
-          {{ work_tab(task.id, 'results', '成果', work.handed, view) }}
-          {{ work_tab(task.id, 'talk', '讨论', work.comments|length, view) }}
-          {{ work_tab(task.id, 'log', '动态', none, view) }}
-        </nav>
-
-        {% if team %}
-        <section class="work-pane pieces" id="pieces" data-pane="pieces" aria-label="分工"{% if view != 'pieces' %} hidden{% endif %}>
-        {% if pieces %}
-        <ol class="share-list">
-          {% for piece in pieces %}{% set doing = piece_crews[piece.id] %}{% set mine = g.user.id in doing|map(attribute='id')|list %}{% set pkey = medal_key(piece) %}
-          <li class="share {{ piece.status }}{{ ' unneeded' if piece.status == 'open' and task.status == 'done' }}">
-            {{ medal(pkey, 'share-medal', ghost=piece.status == 'open') }}
-            <div class="share-main">
-              <a href="{{ url_for('detail', task_id=piece.id) }}"><b>{{ piece.title }}</b></a>
-              <small>{% for t in piece_tags[piece.id] %}#{{ t }} {% endfor %}· {{ effort_labels[piece.importance] }}{% if piece.urgency == 'urgent' %} · 加急{% endif %} · 得「{{ medals[pkey].name }}」+{{ offer_xp(piece) }} · {{ piece.owner_name }} 拆的</small>
-              {% if piece.description %}<p>{{ piece.description|plain }}</p>{% endif %}
-            </div>
-            <div class="share-state">
-              {% if piece.status == 'open' %}
-                {% if task.status in ('open', 'active') %}
-                <form method="post" action="{{ url_for('task_action', task_id=piece.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-sm">接下这份</button></form>
-                {% elif task.status == 'done' %}<span class="st unneeded">不用做了</span>
-                {% else %}<span class="st open"><i></i>等人接</span>{% endif %}
-              {% else %}
-                <span class="who">{{ seats(doing, none, false, 3) }}<span><b>{% if doing|length == 1 %}{{ '你' if mine else doing[0].name }}{% else %}{{ doing|length }} 人{% endif %}</b><small>{{ {'active': '在做', 'review': '交了，等验收', 'done': '做完了'}[piece.status] }}</small></span></span>
-                {% if piece.status == 'active' and not mine and task.status in ('open', 'active') %}<form method="post" action="{{ url_for('task_action', task_id=piece.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-line btn-sm">一起做</button></form>{% endif %}
-                {% if piece.status == 'review' and (piece.owner_id == g.user.id or owner) %}<a class="btn btn-sm" href="{{ url_for('detail', task_id=piece.id) }}">去验收</a>{% endif %}
-              {% endif %}
-            </div>
-          </li>
-          {% endfor %}
-        </ol>
-        {% else %}
-        <p class="pieces-empty">还没拆分工。一起做的人商量好怎么分头干，就把其中一块拆出来：拆出来的分工就列在这里，谁都能接、也能几个人一起做，做的人各拿一枚勋章，也就加入了这个大任务。</p>
-        {% endif %}
-        {% if not trashed and task.status in ('open', 'active') and (member or owner) %}
-        <details class="add-piece"{% if request.args.get('split') %} open{% endif %}>
-          <summary>{{ icon('plus') }}拆出一份分工</summary>
-          <form method="post" action="{{ url_for('split_task', task_id=task.id) }}">
-            {{ csrf() }}
-            <div class="piece-row">
-              <input name="title" required maxlength="120" placeholder="这份做什么，比如「造 E 题的数据」" aria-label="分工标题">
-              <select name="tag" required aria-label="标签">{% for name in team_tags %}<option {% if name == tags[0] %}selected{% endif %}>{{ name }}</option>{% endfor %}</select>
-              <select name="kind" aria-label="分量">{% for k in medals %}{% set imp = k.split('-')[0] %}<option value="{{ k }}" {% if k == 'standard-normal' %}selected{% endif %}>{{ medals[k].name }} · {{ effort_labels[imp] }}</option>{% endfor %}</select>
-            </div>
-            <input name="note" maxlength="200" placeholder="补一句说明（可不填）" aria-label="说明">
-            <label class="field-inline">截止<small>不填就和大任务一样</small><input type="datetime-local" name="deadline"></label>
-            <button class="btn btn-sm">{{ icon('plus') }}拆出来</button>
-            <p class="add-note">分量就是做它的人拿的勋章。你拆的分工由你验收，{{ task.owner_name }} 也能验收。</p>
-          </form>
-        </details>
-        {% endif %}
-        </section>
-        {% endif %}
-
-        <section class="work-pane" id="results" data-pane="results" aria-label="成果"{% if view != 'results' %} hidden{% endif %}>
-          {% if in_results %}{{ receipt }}{% endif %}
-          {% if can_hand %}
-          <form class="hand-in" method="post" action="{{ url_for('stages.hand_in', task_id=task.id) }}" data-action-form="submit">
-            {{ csrf() }}<h3>提交成果</h3>
-            {% if work.results and work.results[0].type == 'verdict' and work.results[0].kind == 'return' %}<p class="warn-note">上次退回的原因：{{ work.results[0].body|plain }}</p>{% endif %}
-            <div class="kind-switch" role="radiogroup" aria-label="交哪种">
-              <label><input type="radio" name="whole" value="" checked><b>做出一段</b><small>得一块碎片，接着做</small></label>
-              <label{% if pieces_busy %} class="off"{% endif %}><input type="radio" name="whole" value="1"{% if pieces_busy %} disabled{% endif %}><b>全部做完</b><small>{% if pieces_busy %}还有 {{ pieces_busy }} 份分工在做{% elif on_own %}直接完成，拿「{{ medals[key].name }}」{% else %}交给 {{ task.owner_name }} 验收{% endif %}</small></label>
-            </div>
-            <textarea name="body" required maxlength="10000" placeholder="做出了什么、放在哪。一两句就行，写上链接更好" aria-label="成果说明"></textarea>
-            {% if members|length > 1 %}<div class="hand-with"><span>和谁一起做的</span><div class="chips">{% for person in members if person.id != g.user.id %}<label class="chip"><input type="checkbox" name="people" value="{{ person.id }}">{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div></div>{% endif %}
-            <div class="hand-foot">{{ piece_row(work.mine, key) }}<button class="btn">交上去</button></div>
-          </form>
-          {% endif %}
-          {% if work.results %}
-          <ol class="results">{% for item in work.results %}{{ result_item(item) }}{% endfor %}</ol>
-          {% else %}<p class="empty">还没有人交成果。{{ '做出一段就可以交，不用等全部做完。' if task.status in ('open', 'active') }}</p>{% endif %}
-        </section>
-
-        <section class="work-pane" id="talk" data-pane="talk" aria-label="讨论"{% if view != 'talk' %} hidden{% endif %}>
-          {% if not trashed %}
-          <form class="say" method="post" action="{{ url_for('task_action', task_id=task.id, action='comment') }}" data-action-form="comment">
-            {{ csrf() }}<textarea name="body" required maxlength="10000" placeholder="{{ '加入前有疑问，可以先在这里问' if task.status == 'open' else '问问题、对进度、商量怎么分头干' }}" aria-label="讨论内容"></textarea>
-            <button class="btn btn-line">发表</button>
-          </form>
-          {% endif %}
-          {% set show = work.comments if request.args.get('all') else work.comments[:30] %}
-          {% if show %}
-          <ol class="timeline">{% for event in show %}
-            <li class="ev">{{ ava(event.name, event.user_id) }}<div>
-              <div class="ev-meta"><b>{{ event.name }}</b><time>{{ event.created_at|date }}</time></div>
-              {{ rich_body(event.body) }}</div></li>{% endfor %}
-          </ol>
-          {% if work.comments|length > show|length %}<a class="btn btn-line btn-sm more-talk" href="{{ url_for('detail', task_id=task.id, view='talk', all=1) }}#work">看全部 {{ work.comments|length }} 条</a>{% endif %}
-          {% else %}<p class="empty">还没有讨论。</p>{% endif %}
-        </section>
-
-        <section class="work-pane" id="log" data-pane="log" aria-label="动态"{% if view != 'log' %} hidden{% endif %}>
-          {% if work.log %}
-          <ol class="task-log">{% for event in work.log %}
-            <li class="event-{{ event.kind }}"><time>{{ event.created_at|date }}</time><div><b>{{ event.name }}</b><em>{{ kinds.get(event.kind, event.kind) }}</em>{{ rich_body(event.body) }}</div></li>{% endfor %}
-          </ol>
-          {% else %}<p class="empty">还没有动态。</p>{% endif %}
-        </section>
-      </section>
-
-      {% set progress = task_progress(task.id) %}
-      {% if progress[0] or member %}
-      <section class="tprog panel" id="progress"><h2 class="sec">进展<span>{{ progress[0]|length }}</span>{% if member %}<a class="tprog-add" href="{{ url_for('notes.mine', task=task.id) }}#jot">{{ icon('plus') }}记一笔</a>{% endif %}</h2>
-        {% if progress[0] %}<ol class="ents with-who">{% for note in progress[0] %}{{ entry(note, who=true, show_task=false, stamp='date') }}{% endfor %}</ol>
-        {% else %}<p class="log-empty">还没有人记。有进展或者卡住了，在手帳里记一笔，挂上这个任务就会出现在这里。</p>{% endif %}
-      </section>
-      {% endif %}
-
-      <section class="block panel talk-related" id="topics"><h2 class="sec">寄合<span>{{ topics|length }}</span><small>细聊技术、交接进度，可以单独开个话题，各自的 AI 也看得到</small></h2>
-        {% if topics %}<ul class="talk-links">{% for item in topics %}<li><a href="{{ url_for('talk.thread', topic_id=item.id) }}">{{ icon('talk') }}<b>{{ item.title }}</b></a><small><span class="num">{{ item.posts }}</span> 条 · {{ item.last_at|date }}</small></li>{% endfor %}</ul>{% endif %}
-        {% if not trashed %}<a class="btn btn-line btn-sm" href="{{ url_for('talk.new', task=task.id) }}">{{ icon('plus') }}就这个任务开个话题</a>{% endif %}
-      </section>
-    </div>
-
-    <aside class="dside">
-      {% if feedback and not in_results %}{{ receipt }}{% endif %}
-
-      {% if ext_checker and ext_pending and task.status == 'active' %}
-      <div class="act panel" id="extend">
-        <h3>{{ ext_pending.name }} 申请延期</h3>
-        <div class="est"><div><small>原定截止</small><b>{{ ext_pending.old_deadline|date }}</b></div><div><small>想延到</small><b>{{ ext_pending.new_deadline|date }}</b></div></div>
-        <p>理由：{{ ext_pending.reason }}</p>
-        <form method="post" action="{{ url_for('extend_task', task_id=task.id, move='yes') }}">
-          {{ csrf() }}<textarea name="body" maxlength="200" placeholder="回复一句（可不填）" aria-label="延期回复" style="min-height:64px"></textarea>
-          <div class="row"><button class="btn" formaction="{{ url_for('extend_task', task_id=task.id, move='yes') }}">同意延期</button><button class="btn btn-line" formaction="{{ url_for('extend_task', task_id=task.id, move='no') }}">不同意</button></div>
-        </form>
-      </div>
-      {% endif %}
-
-      {% set full = task.team_size and members|length >= task.team_size %}
-      {% if trashed %}
-      <div class="act panel"><h3>已在回收站</h3><p>恢复后才能继续操作这个任务；超过 {{ trash_days }} 天会自动彻底清除。</p></div>
-      {% elif big and big.status == 'done' and task.status == 'open' %}
-      <div class="act panel"><h3>不用做了</h3><p>大任务「{{ big.title }}」已经完成，这份分工没人接，就不用再做了。</p></div>
-      {% elif task.status in ('open', 'active') and not member and seat_open %}
-      <form class="act panel" method="post" action="{{ url_for('task_action', task_id=task.id, action='join') }}" data-action-form="claim">
-        {{ csrf() }}<h3>{% if owner %}你也一起做？{% elif not members %}想接这个任务？{% else %}一起做这个{{ '大任务' if team else '任务' }}？{% endif %}</h3>
-        {% if not owner and not me.total %}<p class="first-note">{{ icon('medal') }}这会是你的第一个任务。{{ task.owner_name }} 验收时会知道，第一枚勋章背面会多刻一个「初」字。</p>{% endif %}
-        {% if team or members %}<div class="join-seats">{{ seats(members, task.team_size) }}<small>{{ crew_text(task, members) }}</small></div>{% endif %}
-        <div class="est"><div><small>{{ '每人投入' if team or members else '预计投入' }}</small><b>{{ effort_labels[task.importance] }}</b></div><div><small>截止</small><b class="{{ 'soon' if left[1] }}">{{ left[0] }}</b></div></div>
-        <button class="btn">{{ '加入，一起做' if team or members else '接下，我来做' }}</button>
-        <p>{% if owner %}只有你自己做的话，做完直接完成，勋章照拿；别人也还能加入。{% else %}做出一段交一段，每次得一块碎片；全部做完 {{ task.owner_name }} 验收，做的每个人都拿「{{ medals[key].name }}」。{% endif %}</p>
-      </form>
-      {% elif task.status in ('open', 'active') and not member %}
-      <div class="act panel"><h3>{% if owner and members %}{{ '大家在做' if many else members[0].name ~ ' 在做' }}{% elif full %}人已经够了{% else %}已经截止{% endif %}</h3>
-        <p>{% if owner and members %}交上来后由你验收{{ '；想分头干，可以拆出分工' if team }}。{% elif full and team %}想帮忙的话，可以接它拆出来的分工，接下就加入了。{% elif full %}有问题可以在讨论里留言。{% else %}截止后不再加人{{ '；可以先延期，再重新招人' if owner }}。{% endif %}</p></div>
-      {% elif task.status == 'active' %}
-      <div class="act panel">
-        <h3>你在做这个{{ '大任务' if team else '任务' }}</h3>
-        {{ piece_row(work.mine, key) }}
-        <a class="btn" href="{{ url_for('detail', task_id=task.id, view='results') }}#work" data-open-pane="results">交成果</a>
-        <form method="post" action="{{ url_for('task_action', task_id=task.id, action='leave') }}">{{ csrf() }}<button class="linkish">退出这个{{ '大任务' if team else '任务' }}</button></form>
-      </div>
-      {% elif task.status == 'review' and checker %}
-      <div class="act panel">
-        <h3>验收{{ '大家的' if many else (' ' ~ members[0].name ~ ' 的' if members else '') }}成果</h3>
-        {% if newcomers %}<div class="first-timer"><span class="hanko n1" style="--c:#E54465"><i>初</i></span><p>这是 <b>{{ newcomers|join('、') }}</b> 的第一个任务。验收时多说一句鼓励吧，这句话会刻在第一枚勋章的背面。</p></div>{% endif %}
-        <form method="post" action="{{ url_for('task_action', task_id=task.id, action='accept') }}" data-action-form="accept">
-          {{ csrf() }}
-          {% if members|length > 1 %}<input type="hidden" name="credit_form" value="1">
-          <p>这次给谁发「{{ medals[key].name }}」？默认一起做的每个人，没出力的可以不勾。</p>
-          <div class="credit-pick">{% for person in members %}<label class="chip"><input type="checkbox" name="credit" value="{{ person.id }}" checked>{{ ava(person.name, person.id) }}{{ person.name }}{{ '（你）' if person.id == g.user.id }}</label>{% endfor %}</div>
-          <p style="margin-top:12px">可以选一句夸奖，会写在每个人的勋章背面。</p>
-          {% else %}<p>通过的话，可以选一句夸奖，会写在勋章背面。</p>{% endif %}
-          <div class="praise">{% for text in praise_options %}<button type="button" class="chip" data-praise="{{ text }}">{{ text }}</button>{% endfor %}</div>
-          <textarea name="body" maxlength="10000" placeholder="写一句夸奖（可不填）" aria-label="夸奖" style="margin-top:10px;min-height:64px"></textarea>
-          <button class="btn" style="width:100%;margin-top:10px">验收通过</button>
-        </form>
-        <form method="post" action="{{ url_for('task_action', task_id=task.id, action='return') }}" data-action-form="return">
-          {{ csrf() }}<textarea name="body" required maxlength="10000" placeholder="不通过的话，写清楚要改什么" aria-label="退回原因" style="min-height:64px"></textarea>
-          <button class="btn btn-line" style="width:100%;margin-top:10px">退回修改</button>
-        </form>
-      </div>
-      {% elif task.status == 'review' %}
-      <div class="act panel"><h3>等 {{ task.owner_name }} 验收</h3>
-        <p>{% if member %}已经交上去了，验收通过后勋章和 {{ offer_xp(task) }} 经验会进你的信箱。{% else %}有问题可以在讨论里留言。{% endif %}</p>
-        {% if member %}<div class="ghost-medal">{{ medal(key, ghost=true) }}这枚还是虚线的，验收通过就变实心。</div>{% endif %}</div>
-      {% else %}
-      <div class="done-card panel">
-        {{ medal(key) }}
-        <b>{% if credited|length == 1 %}已授予 {{ '你' if credited[0].id == g.user.id else credited[0].name }}{% else %}{{ credited|length }} 人一起完成{% endif %}</b>
-        {% if credited|length > 1 %}<div class="credit-list">{% for person in credited %}<span>{{ ava(person.name, person.id) }}{{ '你' if person.id == g.user.id else person.name }}</span>{% endfor %}</div>{% endif %}
-        <small>「{{ medals[key].name }}」 · {{ '每人 ' if credited|length > 1 }}+{{ task_xp(key) + (award.bonus if award else 0) }} 经验{% if award and award.bonus %}（含冷门 +{{ award.bonus }}）{% endif %}{% if award %} · {{ award.awarded_at|md }}{% endif %}</small>
-        {% if debuts %}<span class="debut-note"><span class="hanko n1" style="--c:#E54465"><i>初</i></span>{{ debuts|join('、') }} 的第一枚勋章</span>{% endif %}
-        {% if g.user.id not in credited_ids and not member %}
-        <form method="post" action="{{ url_for('clap_task', task_id=task.id) }}" data-clap>{{ csrf() }}<button class="clap{{ ' on' if claps.mine }}" {% if claps.mine %}aria-pressed="true"{% endif %}>{{ icon('clap') }}<span>{{ claps.n }}</span></button></form>
-        {% else %}<span class="clap-count" style="margin:0">{{ icon('clap') }}{{ claps.n }} 次鼓掌</span>{% endif %}
-      </div>
-      {% endif %}
-      {% if checker and newcomers and task.status == 'active' %}
-      <div class="act panel"><div class="first-timer"><span class="hanko n1" style="--c:#E54465"><i>初</i></span><p>这是 <b>{{ newcomers|join('、') }}</b> 的第一个任务，有空的话在讨论里给点提示。</p></div></div>
-      {% endif %}
-
-      {% if members %}
-      <section class="crew panel" aria-labelledby="crew-title">
-        <h3 id="crew-title">{{ '一起做的人' if many else '在做的人' if task.status != 'done' else '做的人' }}<span class="num">{{ members|length }}{{ ' / ' ~ task.team_size if task.team_size }}</span></h3>
-        <ul>{% for person in members %}
-          <li>{{ ava(person.name, person.id) }}<b>{{ person.name }}{% if person.id == g.user.id %}<small>（你）</small>{% endif %}</b>
-            <span class="crew-note">{% if person.id == task.owner_id %}<em class="role">发布者</em>{% endif %}{% if task.status == 'done' %}{{ '拿到勋章' if person.id in credited_ids else '这次没发' }}{% else %}{{ person.joined_at|md }} 加入{% endif %}</span></li>
-        {% endfor %}</ul>
-      </section>
-      {% endif %}
-
-      {% if ext_pending and member and not ext_checker %}
-      <div class="act panel" id="extend"><p class="warn-note">已申请延到 {{ ext_pending.new_deadline|date }}，等 {{ task.owner_name }} 回复。</p></div>
-      {% elif ext_ask and not ext_pending %}
-      <details class="add-piece" id="extend">
-        <summary>{{ icon('clock') }}来不及？申请延期</summary>
-        <form method="post" action="{{ url_for('extend_task', task_id=task.id, move='ask') }}">
-          {{ csrf() }}
-          <label class="field-inline">新的截止<small>按你这里的时间填</small><input type="datetime-local" name="deadline" required></label>
-          <input name="body" required maxlength="200" placeholder="为什么要延，比如「数据还没到」" aria-label="延期理由">
-          <button class="btn btn-sm">{{ icon('clock') }}申请延期</button>
-          <p class="add-note">{{ task.owner_name }} 同意后截止时间才会改。</p>
-        </form>
-      </details>
-      {% endif %}
-      {% if ext_push %}
-      <details class="add-piece"{% if not ext_pending %} id="extend"{% endif %}>
-        <summary>{{ icon('clock') }}延期</summary>
-        <form method="post" action="{{ url_for('extend_task', task_id=task.id, move='push') }}">
-          {{ csrf() }}
-          <label class="field-inline">新的截止<small>按你这里的时间填</small><input type="datetime-local" name="deadline" required></label>
-          <input name="body" maxlength="200" placeholder="说一句为什么延（可不填）" aria-label="延期说明">
-          <button class="btn btn-sm">{{ icon('clock') }}延期</button>
-        </form>
-      </details>
-      {% endif %}
-
-      {% if shame_can_manage and shame_candidates %}
-      <details class="add-piece shame-pin-box"{% if not shame_active %} id="shame"{% endif %}>
-        <summary>{{ icon('info') }}钉上耻辱柱</summary>
-        <form class="shame-pin-form" method="post" action="{{ url_for('shame.pin_task', task_id=task.id) }}">
-          {{ csrf() }}
-          {% if shame_candidates|length == 1 %}
-          <input type="hidden" name="user_id" value="{{ shame_candidates[0].id }}">
-          <p class="add-note">对象：<b>{{ shame_candidates[0].name }}</b></p>
-          {% else %}
-          <div class="chips">{% for person in shame_candidates %}<label class="chip"><input type="radio" name="user_id" value="{{ person.id }}"{% if loop.first %} checked{% endif %}>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div>
-          {% endif %}
-          <div class="chips">{% for k, label in shame_kinds.items() %}<label class="chip"><input type="radio" name="kind" value="{{ k }}"{% if k == shame_default_kind %} checked{% endif %}>{{ label }}</label>{% endfor %}</div>
-          <input class="shame-other-reason" name="reason" maxlength="200" placeholder="写明钉上耻辱柱的理由" aria-label="耻辱柱理由"{% if shame_default_kind == 'other' %} required{% endif %}>
-          <p class="add-note shame-no-reason">选「逾期」或「未达到交付标准」无需填写理由，直接钉上即可。</p>
-          <button class="btn btn-sm shame-btn-whip">钉上耻辱柱</button>
-          <p class="add-note">钉上后所有人进这个任务页和「耻辱柱」都能看到动效，随时可以拔出钉子。</p>
-        </form>
-      </details>
-      {% endif %}
-
-      {% if team and owner and not trashed and task.status == 'active' %}
-      {% set unfinished = pieces|rejectattr('status', 'equalto', 'done')|list|length %}
-      <details class="add-piece" id="phase">
-        <summary>{{ icon('check') }}收一期，先发勋章</summary>
-        {% if work.ready %}
-        <form method="post" action="{{ url_for('stages.phase', task_id=task.id) }}">
-          {{ csrf() }}
-          <p class="add-note">做得久就分期收：这一期完成，勋章现在就发。{% if unfinished %}没做完的 {{ unfinished }} 份分工{% else %}一起做的人{% endif %}转到下一期接着做。</p>
-          {% if members|length > 1 %}<input type="hidden" name="credit_form" value="1">
-          <div class="credit-pick">{% for person in members %}<label class="chip"><input type="checkbox" name="credit" value="{{ person.id }}" checked>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div>{% endif %}
-          <input name="body" maxlength="200" placeholder="写一句夸奖（可不填）" aria-label="夸奖">
-          <label class="field-inline">下一期截止<small>按你这里的时间填</small><input type="datetime-local" name="deadline" required></label>
-          <button class="btn btn-sm">收这一期，开下一期</button>
-        </form>
-        {% else %}<p class="add-note phase-wait">还没有做完的分工，也没有人交过成果；有一件就能收。</p>{% endif %}
-      </details>
-      {% endif %}
-
-      {% if not trashed and owner %}
-      <details class="add-piece delete-box" id="delete">
-        <summary>{{ icon('trash') }}删除任务</summary>
-        <form method="post" action="{{ url_for('archive.delete_task', task_id=task.id) }}">
-          {{ csrf() }}
-          <p class="add-note">移入回收站后，任务会立即从主页和所有列表中消失；{{ trash_days }} 天内可在回收站随时恢复。{% if team and pieces %}它拆出的 {{ pieces|length }} 份分工也会一并移入回收站。{% endif %}</p>
-          <button class="btn btn-danger btn-sm">{{ icon('trash') }}移入回收站</button>
-        </form>
-      </details>
-      {% endif %}
-
-      <dl class="tbl panel">
-        <div><dt>委托人</dt><dd>{{ ava(task.owner_name, task.owner_id) }}{{ task.owner_name }}</dd></div>
-        <div><dt>{{ '一起做' if many else '在做' }}</dt><dd>{% if team or members %}{{ seats(members, task.team_size, seat_open, 6) }}<small>{{ crew_text(task, members) }}</small>{% else %}<span class="muted">还没有人</span>{% endif %}</dd></div>
-        {% if task.project %}<div><dt>项目</dt><dd><a href="{{ url_for('index', project=task.project, status='') }}">{{ task.project }}</a></dd></div>{% endif %}
-        <div><dt>截止</dt><dd>{{ left[0] if task.status != 'done' else '已完成' }}<small>{{ task.deadline|date }}{% if ext_done %} · 原定 {{ ext_done[0].old_deadline|date }}{% endif %}</small></dd></div>
-      </dl>
-    </aside>
+  {% if not trashed and task.status == 'review' and checker %}
+  <div class="act panel" id="accept">
+    <h3>验收{{ '大家的' if many else (' ' ~ members[0].name ~ ' 的' if members else '') }}成果</h3>
+    {% if work.results and work.results[0].type == 'delivery' %}<div class="handed">{{ rich_body(work.results[0].body) }}<small>{{ work.results[0].name }} · {{ work.results[0].created_at|date }}</small></div>{% endif %}
+    {% if newcomers %}<div class="first-timer"><span class="hanko n1" style="--c:#E54465"><i>初</i></span><p>这是 <b>{{ newcomers|join('、') }}</b> 的第一个任务。多说一句鼓励吧，会刻在第一枚勋章的背面。</p></div>{% endif %}
+    <form method="post" action="{{ url_for('task_action', task_id=task.id, action='accept') }}" data-action-form="accept">
+      {{ csrf() }}
+      {% if members|length > 1 %}<input type="hidden" name="credit_form" value="1">
+      <p>给谁发「{{ medals[key].name }}」？没出力的可以不勾。</p>
+      <div class="credit-pick">{% for person in members %}<label class="chip"><input type="checkbox" name="credit" value="{{ person.id }}" checked>{{ ava(person.name, person.id) }}{{ person.name }}{{ '（你）' if person.id == g.user.id }}</label>{% endfor %}</div>{% endif %}
+      <div class="praise">{% for text in praise_options %}<button type="button" class="chip" data-praise="{{ text }}">{{ text }}</button>{% endfor %}</div>
+      <textarea name="body" maxlength="10000" placeholder="写一句夸奖，会刻在勋章背面（可不填）" aria-label="夸奖"></textarea>
+      <button class="btn">验收通过</button>
+    </form>
+    <details class="send-back"><summary>还不行，退回修改</summary>
+      <form method="post" action="{{ url_for('task_action', task_id=task.id, action='return') }}" data-action-form="return">
+        {{ csrf() }}<textarea name="body" required maxlength="10000" placeholder="写清楚要改什么" aria-label="退回原因"></textarea>
+        <button class="btn btn-line">退回修改</button>
+      </form></details>
   </div>
+  {% elif task.status == 'done' %}
+  <div class="done-card panel">
+    {{ medal(key) }}
+    <b>{% if credited|length == 1 %}已授予 {{ '你' if credited[0].id == g.user.id else credited[0].name }}{% else %}{{ credited|length }} 人一起完成{% endif %}</b>
+    {% if credited|length > 1 %}<div class="credit-list">{% for person in credited %}<span>{{ ava(person.name, person.id) }}{{ '你' if person.id == g.user.id else person.name }}</span>{% endfor %}</div>{% endif %}
+    <small>「{{ medals[key].name }}」 · {{ '每人 ' if credited|length > 1 }}+{{ task_xp(key) + (award.bonus if award else 0) }} 经验{% if award and award.bonus %}（含冷门 +{{ award.bonus }}）{% endif %}{% if award %} · {{ award.awarded_at|md }}{% endif %}</small>
+    {% if debuts %}<span class="debut-note"><span class="hanko n1" style="--c:#E54465"><i>初</i></span>{{ debuts|join('、') }} 的第一枚勋章</span>{% endif %}
+    {% if g.user.id not in credited_ids and not member %}
+    <form method="post" action="{{ url_for('clap_task', task_id=task.id) }}" data-clap>{{ csrf() }}<button class="clap{{ ' on' if claps.mine }}" {% if claps.mine %}aria-pressed="true"{% endif %}>{{ icon('clap') }}<span>{{ claps.n }}</span></button></form>
+    {% else %}<span class="clap-count" style="margin:0">{{ icon('clap') }}{{ claps.n }} 次鼓掌</span>{% endif %}
+  </div>
+  {% endif %}
+
+  {% if team and pieces %}
+  {# 左边放最该看的一栏：还缺人就是缺人的，不缺了就是在做的 #}
+  {% if by.open and running %}{% set main %}{{ column('open', '缺人') }}{% endset %}{% set rest %}{{ column('review', '等验收') }}{{ column('active', '在做') }}{{ column('done', '做完', 4) }}{% endset %}
+  {% else %}{% set main %}{{ column('active', '在做') }}{{ column('open', '不用做了' if task.status == 'done' else '缺人') }}{% endset %}{% set rest %}{{ column('review', '等验收') }}{{ column('done', '做完', 4 if by.active else 12) }}{% endset %}{% endif %}
+  <div class="shares-board{{ ' single' if not (main|trim and rest|trim) }}" id="pieces">{% for side in (main, rest) if side|trim %}<div>{{ side }}</div>{% endfor %}</div>
+  {% endif %}
+
+  {% if trashed %}
+  {% elif big and big.status == 'done' and task.status == 'open' %}
+  <p class="state-note">大任务「{{ big.title|crumb }}」已经完成，这份分工不用做了。</p>
+  {% elif running and not member and seat_open %}
+  <form class="go" method="post" action="{{ url_for('task_action', task_id=task.id, action='join') }}" data-action-form="claim">
+    {{ csrf() }}<button class="btn{{ ' btn-line' if owner or team and by.open }}">{{ '我也一起做' if owner else '加入，一起做' if team or members else '我来做' }}</button>
+    <span>{% if team and by.open %}接下上面任何一份，也就加入了。{% elif not owner and not me.total %}这会是你的第一个任务，第一枚勋章背面会多刻一个「初」字。{% elif owner %}只有你自己做的话，做完直接完成，勋章照拿。{% else %}做完得「{{ medals[key].name }}」，中途每交一次得一块碎片。{% endif %}{% if why %}<small>{{ why[0][1] }}</small>{% endif %}</span>
+  </form>
+  {% elif running and not member %}
+  <p class="state-note">{% if owner and members %}{{ '大家在做' if many else members[0].name ~ ' 在做' }}，交上来后由你验收。{% elif full and team %}人已经够了。想帮忙的话，可以接它拆出来的分工。{% elif full %}人已经够了。{% else %}已经截止，不再加人{{ '；可以先延期，再重新招人' if owner }}。{% endif %}</p>
+  {% elif task.status == 'review' and not checker %}
+  <p class="state-note">{% if member %}已经交上去了，等 {{ task.owner_name }} 验收，通过后勋章和 {{ offer_xp(task) }} 经验会进你的信箱。{% else %}交上去了，等 {{ task.owner_name }} 验收。{% endif %}</p>
+  {% endif %}
+
+  {% if can_hand %}
+  {% set returned = work.results and work.results[0].type == 'verdict' and work.results[0].kind == 'return' %}
+  {% set form %}
+  <form class="hand-in" method="post" action="{{ url_for('stages.hand_in', task_id=task.id) }}" data-action-form="submit">
+    {{ csrf() }}
+    {% if returned %}<div class="warn-note"><b>{{ work.results[0].name }} 退回来了：</b>{{ rich_body(work.results[0].body) }}</div>{% endif %}
+    <textarea name="body" required maxlength="10000" placeholder="做出了什么、放在哪。一两句就行，写上链接更好" aria-label="成果说明"></textarea>
+    {% if members|length > 1 %}<div class="hand-with"><span>和谁一起做的</span><div class="chips">{% for person in members if person.id != g.user.id %}<label class="chip"><input type="checkbox" name="people" value="{{ person.id }}">{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div></div>{% endif %}
+    <div class="kind-switch" role="radiogroup" aria-label="交哪种">
+      <label><input type="radio" name="whole" value="" checked><b>做出一段</b><small>得一块碎片，接着做</small></label>
+      <label{% if pieces_busy %} class="off"{% endif %}><input type="radio" name="whole" value="1"{% if pieces_busy %} disabled{% endif %}><b>全部做完</b><small>{% if pieces_busy %}还有 {{ pieces_busy }} 份分工在做{% elif on_own %}直接完成，拿「{{ medals[key].name }}」{% else %}交给 {{ task.owner_name }} 验收{% endif %}</small></label>
+    </div>
+    <div class="hand-foot">{{ piece_row(work.mine, key) }}<button class="btn">交上去</button></div>
+  </form>
+  {% endset %}
+  {% if team and pieces %}<details class="fold" id="hand"{% if returned %} open{% endif %}><summary><b>提交成果</b><small>交这个大任务本身的；分工的成果在分工里交</small>{{ icon('down') }}</summary><div class="fold-in">{{ form }}</div></details>
+  {% else %}<section class="panel hand-box" id="hand"><h2>提交成果</h2>{{ form }}</section>{% endif %}
+  {% endif %}
+
+  {% if team and not trashed and running and (member or owner) %}
+  {% set old = request.form if request.method == 'POST' else {} %}
+  <details class="fold" id="split"{% if request.args.get('split') or old or not pieces %} open{% endif %}><summary><b>拆出分工</b><small>分头干，{{ '看得到这个任务的人都能接' if task['private'] else '谁都能接' }}</small>{{ icon('down') }}</summary><div class="fold-in">
+    <form class="split-form" method="post" action="{{ url_for('split_task', task_id=task.id) }}">
+      {{ csrf() }}
+      <textarea name="title" required maxlength="4000" placeholder="一行写一份，比如&#10;到现场量托盘和柜位&#10;挑一款激光扫描仪" aria-label="分工，一行一份">{{ old.get('title', '') }}</textarea>
+      <div class="split-row">
+        <label>要多久<select name="kind">{% for k in medals %}<option value="{{ k }}"{% if k == old.get('kind', 'standard-normal') %} selected{% endif %}>{{ effort_labels[k.split('-')[0]] }}{{ ' · 急' if k.endswith('urgent') }} · 得「{{ medals[k].name }}」</option>{% endfor %}</select></label>
+        <label>在哪做<select name="place"><option value="">都行</option>{% for k, label in places.items() %}<option value="{{ k }}"{% if k == old.get('place') %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+        <label>标签<select name="tag" required>{% for name in team_tags %}<option{% if name == (old.get('tag') or tags[0]) %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+        <label>截止<small>不填就和大任务一样</small><input type="datetime-local" name="deadline" value="{{ old.get('deadline', '') }}"></label>
+      </div>
+      <textarea class="short" name="note" maxlength="10000" placeholder="补充说明（可不填）" aria-label="说明">{{ old.get('note', '') }}</textarea>
+      <div class="m-row"><button class="btn btn-sm">{{ icon('plus') }}拆出来</button><small>你拆的由你验收，{{ task.owner_name }} 也能验收。</small></div>
+    </form></div></details>
+  {% endif %}
+
+  {# ---------- 想细看的 ---------- #}
+  <div class="folds" id="work" data-folds>
+    {% if work.results %}{% call fold('results', '成果', work.results|length, open=(task.status == 'done')) %}<ol class="results">{% for item in work.results %}{{ result_item(item) }}{% endfor %}</ol>{% endcall %}{% endif %}
+
+    {% set last = work.comments[0] if work.comments else none %}
+    {% call fold('talk', '讨论', work.comments|length, (last.name ~ '：' ~ last.body|plain|truncate(60, true, '…')) if last else '有疑问就在这里问') %}
+      {% if not trashed %}
+      <form class="say" method="post" action="{{ url_for('task_action', task_id=task.id, action='comment') }}" data-action-form="comment">
+        {{ csrf() }}<textarea name="body" required maxlength="10000" placeholder="{{ '有疑问，先在这里问' if task.status == 'open' else '问问题、对进度、商量怎么分头干' }}" aria-label="讨论内容"></textarea>
+        <button class="btn btn-line">发表</button>
+      </form>
+      {% endif %}
+      {% set show = work.comments if request.args.get('all') else work.comments[:30] %}
+      {% if show %}
+      <ol class="timeline">{% for event in show %}
+        <li class="ev">{{ ava(event.name, event.user_id) }}<div>
+          <div class="ev-meta"><b>{{ event.name }}</b><time>{{ event.created_at|date }}</time></div>
+          {{ rich_body(event.body) }}</div></li>{% endfor %}
+      </ol>
+      {% if work.comments|length > show|length %}<a class="btn btn-line btn-sm more-talk" href="{{ url_for('detail', task_id=task.id, view='talk', all=1) }}#talk">看全部 {{ work.comments|length }} 条</a>{% endif %}
+      {% endif %}
+    {% endcall %}
+
+    {% if topics %}{% call fold('topics', '寄合话题', topics|length, topics[0].title) %}
+      <ul class="talk-links">{% for item in topics %}<li><a href="{{ url_for('talk.thread', topic_id=item.id) }}">{{ icon('talk') }}<b>{{ item.title }}</b></a><small><span class="num">{{ item.posts }}</span> 条 · {{ item.last_at|date }}</small></li>{% endfor %}</ul>
+      {% if not trashed %}<a class="btn btn-line btn-sm" href="{{ url_for('talk.new', task=task.id) }}">{{ icon('plus') }}开个话题</a>{% endif %}
+    {% endcall %}{% endif %}
+
+    {% set progress = task_progress(task.id) %}
+    {% if progress[0] %}{% call fold('progress', '手帳进展', progress[0]|length) %}
+      <ol class="ents with-who">{% for note in progress[0] %}{{ entry(note, who=true, show_task=false, stamp='date') }}{% endfor %}</ol>
+    {% endcall %}{% endif %}
+
+    {% call fold('full', '完整说明', peek='给做的人和各自的 AI 看') %}
+      {% if plain_title(task) != task.title %}<h4>{{ task.title }}</h4>{% endif %}
+      {% if task.description %}{{ rich_body(task.description) }}{% endif %}
+      {% if task.requirements or big %}<h4>交付要求</h4>{{ rich_body(task.requirements or '按大任务的要求来：' ~ big.requirements) }}{% endif %}
+      <dl class="tbl">
+        <div><dt>发布</dt><dd>{{ ava(task.owner_name, task.owner_id) }}{{ task.owner_name }}<small>{{ task.created_at|md }}</small></dd></div>
+        {% if members %}<div><dt>{{ '一起做' if many else '在做' }}</dt><dd>{{ seats(members, task.team_size, seat_open, 20) }}<small>{{ members|map(attribute='name')|join('、') }} · {{ crew_text(task, members) }}</small></dd></div>{% endif %}
+        {% if task.project %}<div><dt>项目</dt><dd><a href="{{ url_for('index', project=task.project, status='') }}">{{ task.project }}</a></dd></div>{% endif %}
+        <div><dt>截止</dt><dd>{{ left[0] if task.status != 'done' else '已完成' }}<small>{{ task.deadline|date }}{% if ext_done %} · 延期过 {{ ext_done|length }} 次，原定 {{ ext_done[0].old_deadline|date }}{% endif %}</small></dd></div>
+        <div><dt>奖励</dt><dd>{{ medal(key) }}「{{ medals[key].name }}」{{ '每人 ' if many }}+{{ offer_xp(task) }} 经验<small>每交一次得一块碎片，{{ piece_count }} 块拼成一枚</small></dd></div>
+      </dl>
+      {% if tags %}<div class="tags">{% for tag in tags %}<a class="tag" href="{{ url_for('index', tag=tag) }}">{{ tag }}</a>{% endfor %}</div>{% endif %}
+    {% endcall %}
+
+    {% if work.log %}{% call fold('log', '工作记录', work.log|length, 'AI 写的和长篇记录' if work.records else '谁在什么时候做了什么') %}
+      {% set entries = work.log if request.args.get('all') else work.log[:20] %}
+      <ol class="task-log">{% for event in entries %}
+        <li class="event-{{ event.kind }}"><time>{{ event.created_at|date }}</time><div><b>{{ event.name }}</b><em>{{ kinds.get(event.kind, event.kind) if event.kind != 'comment' else 'AI' if event.via == 'cli' else '记录' }}</em>{{ rich_body(event.body) }}</div></li>{% endfor %}
+      </ol>
+      {% if work.log|length > entries|length %}<a class="btn btn-line btn-sm more-talk" href="{{ url_for('detail', task_id=task.id, view='log', all=1) }}#log">看全部 {{ work.log|length }} 条</a>{% endif %}
+    {% endcall %}{% endif %}
+  </div>
+
+  {# ---------- 管理 ---------- #}
+  {% if not trashed %}
+  <div class="manage">
+    {% if checker and task.status != 'done' %}<a class="m-act" href="{{ url_for('stages.edit', task_id=task.id) }}">{{ icon('edit') }}改任务</a>{% endif %}
+    {% if member %}<a class="m-act" href="{{ url_for('notes.mine', task=task.id) }}#jot">{{ icon('book') }}在手帳记一笔</a>{% endif %}
+    {% if not topics %}<a class="m-act" href="{{ url_for('talk.new', task=task.id) }}">{{ icon('talk') }}开个寄合话题</a>{% endif %}
+    {% if ext_pending and member and not ext_checker %}<span class="m-act" id="extend">已申请延到 {{ ext_pending.new_deadline|date }}，等 {{ task.owner_name }} 回复</span>
+    {% elif ext_ask and not ext_pending %}
+    <details class="add-piece" id="extend"><summary>{{ icon('clock') }}申请延期</summary>
+      <form method="post" action="{{ url_for('extend_task', task_id=task.id, move='ask') }}">
+        {{ csrf() }}
+        <label class="field-inline">新的截止<input type="datetime-local" name="deadline" required></label>
+        <input name="body" required maxlength="200" placeholder="为什么要延，比如「数据还没到」" aria-label="延期理由">
+        <button class="btn btn-sm">申请延期</button>
+      </form></details>
+    {% endif %}
+    {% if ext_push %}
+    <details class="add-piece"{% if not ext_pending %} id="extend"{% endif %}><summary>{{ icon('clock') }}延期</summary>
+      <form method="post" action="{{ url_for('extend_task', task_id=task.id, move='push') }}">
+        {{ csrf() }}
+        <label class="field-inline">新的截止<input type="datetime-local" name="deadline" required></label>
+        <input name="body" maxlength="200" placeholder="说一句为什么延（可不填）" aria-label="延期说明">
+        <button class="btn btn-sm">延期</button>
+      </form></details>
+    {% endif %}
+    {% if team and owner and task.status == 'active' %}
+    {% set unfinished = pieces|rejectattr('status', 'equalto', 'done')|list|length %}
+    <details class="add-piece" id="phase"><summary>{{ icon('check') }}收一期，先发勋章</summary>
+      {% if work.ready %}
+      <form method="post" action="{{ url_for('stages.phase', task_id=task.id) }}">
+        {{ csrf() }}
+        <p class="add-note">这一期完成，勋章现在就发。{% if unfinished %}没做完的 {{ unfinished }} 份分工{% else %}一起做的人{% endif %}转到下一期接着做。</p>
+        {% if members|length > 1 %}<input type="hidden" name="credit_form" value="1">
+        <div class="credit-pick">{% for person in members %}<label class="chip"><input type="checkbox" name="credit" value="{{ person.id }}" checked>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div>{% endif %}
+        <input name="body" maxlength="200" placeholder="写一句夸奖（可不填）" aria-label="夸奖">
+        <label class="field-inline">下一期截止<input type="datetime-local" name="deadline" required></label>
+        <button class="btn btn-sm">收这一期，开下一期</button>
+      </form>
+      {% else %}<p class="add-note phase-wait">还没有做完的分工，也没有人交过成果；有一件就能收。</p>{% endif %}</details>
+    {% endif %}
+    {% if shame_can_manage and shame_candidates %}
+    <details class="add-piece shame-pin-box"{% if not shame_active %} id="shame"{% endif %}><summary>{{ icon('info') }}钉上耻辱柱</summary>
+      <form class="shame-pin-form" method="post" action="{{ url_for('shame.pin_task', task_id=task.id) }}">
+        {{ csrf() }}
+        {% if shame_candidates|length == 1 %}
+        <input type="hidden" name="user_id" value="{{ shame_candidates[0].id }}">
+        <p class="add-note">对象：<b>{{ shame_candidates[0].name }}</b></p>
+        {% else %}
+        <div class="chips">{% for person in shame_candidates %}<label class="chip"><input type="radio" name="user_id" value="{{ person.id }}"{% if loop.first %} checked{% endif %}>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div>
+        {% endif %}
+        <div class="chips">{% for k, label in shame_kinds.items() %}<label class="chip"><input type="radio" name="kind" value="{{ k }}"{% if k == shame_default_kind %} checked{% endif %}>{{ label }}</label>{% endfor %}</div>
+        <input class="shame-other-reason" name="reason" maxlength="200" placeholder="写明钉上耻辱柱的理由" aria-label="耻辱柱理由"{% if shame_default_kind == 'other' %} required{% endif %}>
+        <p class="add-note shame-no-reason">选「逾期」或「未达到交付标准」无需填写理由，直接钉上即可。</p>
+        <button class="btn btn-sm shame-btn-whip">钉上耻辱柱</button>
+        <p class="add-note">钉上后能看到这个任务的人，在任务页和「耻辱柱」都能看到动效，随时可以拔出钉子。</p>
+      </form></details>
+    {% endif %}
+    {% if member and task.status == 'active' %}<form method="post" action="{{ url_for('task_action', task_id=task.id, action='leave') }}">{{ csrf() }}<button class="m-act">{{ icon('undo') }}退出这个{{ '大任务' if team else '任务' }}</button></form>{% endif %}
+    {% if owner %}
+    <details class="add-piece delete-box" id="delete"><summary>{{ icon('trash') }}删除任务</summary>
+      <form method="post" action="{{ url_for('archive.delete_task', task_id=task.id) }}">
+        {{ csrf() }}
+        <p class="add-note">移入回收站，{{ trash_days }} 天内可以恢复。{% if team and pieces %}它拆出的 {{ pieces|length }} 份分工也会一并移入回收站。{% endif %}</p>
+        <button class="btn btn-danger btn-sm">{{ icon('trash') }}移入回收站</button>
+      </form></details>
+    {% endif %}
+  </div>
+  {% endif %}
 </div>
 {% endblock %}

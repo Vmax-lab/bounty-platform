@@ -3,9 +3,9 @@
 {% block title %}{{ error.code }} · 結 YUI{% endblock %}
 {% block content %}
 <div class="wrap error-page">
-  <b class="big num">{{ error.code }}</b>
+  {% if error.code == 404 %}<b class="big num lost" aria-label="404"><i aria-hidden="true">4</i><i class="lost-sun" aria-hidden="true"></i><i aria-hidden="true">4</i></b>{% else %}<b class="big num">{{ error.code }}</b>{% endif %}
   <h1>{{ {400: '这个请求没能处理', 404: '没找到这个页面', 413: '内容太长了'}.get(error.code, '出了点问题') }}</h1>
-  <p>{{ error.description if error.code == 400 else ('任务可能已经被删除，或者链接打错了。' if error.code == 404 else '请精简一下再提交。') }}</p>
+  <p>{{ error.description if error.code == 400 else ('任务可能已经被删除，或者没有开放给你；也可能是链接打错了。' if error.code == 404 else '请精简一下再提交。') }}</p>
   <a class="btn" href="{{ url_for('index') }}">{{ icon('back') }}回到发现</a>
 </div>
 {% endblock %}

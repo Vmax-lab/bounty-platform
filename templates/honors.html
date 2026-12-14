@@ -119,6 +119,58 @@
     <a class="stat stat-link panel" href="{{ url_for('recap_page') }}">{{ icon('book') }}<span>学期绘卷</span><small>{{ term.split('-')[0] }} {{ '春季' if term.endswith('spring') else '秋季' }}学期，到现在为止的你 →</small></a>
   </section>
 
+  <div class="week-row" id="week">
+      {% set top_day = (week.days|max) or 1 %}
+      <section class="week panel">
+        <span class="label">本周团队</span>
+        <div class="bigrow"><b class="big num">{{ week.count }}</b><span>个任务完成</span></div>
+        <small>{% if week.count > week.previous %}比上周多 <b>{{ week.count - week.previous }}</b> 个{% elif week.previous %}上周完成了 {{ week.previous }} 个{% else %}新的一周，从第一个开始{% endif %}</small>
+        <div class="days">{% for n in week.days %}<i class="{{ 'today' if loop.index0 == week.today }}" style="--h:{{ (n / top_day * 56)|round|int + 6 }}px;--c:{{ '#00A27A' if n else 'var(--ground)' }}" title="{{ n }} 个"></i>{% endfor %}</div>
+        <div class="days-l">{% for d in '一二三四五六日' %}<span>{{ d }}</span>{% endfor %}</div>
+      </section>
+      <section class="feed panel">
+        <h3>刚刚</h3>
+        {% for item in feed if item.kind == 'done' %}
+        <div class="fi">{{ ava(item.who) }}<div><p><b>{{ item.who }}</b> 完成了「<a href="{{ url_for('detail', task_id=item.task_id) }}">{{ item.title }}</a>」</p>
+          <div class="meta">{{ medal(item.medal_key) }}<time>{{ item.at|md }}</time>
+            {% if item.mine %}<span class="clap-count">{{ icon('clap') }}{{ item.claps }}</span>
+            {% else %}<form method="post" action="{{ url_for('clap_task', task_id=item.task_id) }}" data-clap>{{ csrf() }}<button class="clap{{ ' on' if item.clapped }}" {% if item.clapped %}aria-pressed="true"{% endif %} title="鼓掌">{{ icon('clap') }}<span>{{ item.claps }}</span></button></form>{% endif %}
+          </div></div></div>
+        {% else %}
+        <p class="feed-empty">还没有人完成任务。第一个完成的人会出现在这里。</p>
+        {% endfor %}
+      </section>
+  </div>
+  {% set b = bundles.current %}
+  <section class="bundle panel{{ ' is-done' if b.done }}" aria-labelledby="bundle-title">
+    <div class="bundle-art">
+      <svg viewBox="0 0 440 240" aria-hidden="true">
+        {% set shapes = [
+          '<circle cx="300" cy="96" r="70" fill="#E54465"/>',
+          '<rect x="150" y="120" width="104" height="104" fill="#2866B1"/>',
+          '<path d="M268 226A86 86 0 0 1 354 140V226Z" fill="#F2B700"/>',
+          '<path d="M80 226 150 156V226Z" fill="#00A27A"/>',
+          '<rect x="366" y="36" width="14" height="190" rx="7" fill="#00AEE0"/>',
+          '<circle cx="206" cy="78" r="18" fill="#1B1D2A"/>',
+          '<circle cx="404" cy="214" r="10" fill="#F39800"/>',
+          '<rect x="96" y="60" width="38" height="38" rx="2" fill="#00AEE0"/>'] %}
+        {% for shape in shapes %}<g class="piece{{ ' on' if loop.index <= bundles.pieces else '' }}" style="--i:{{ loop.index0 }}">{{ shape|safe }}</g>{% endfor %}
+      </svg>
+    </div>
+    <div class="bundle-body">
+      <span class="label">本周团队收集包</span>
+      <h2 id="bundle-title">{{ b.name }}<small>{{ b.count }} / {{ b.slots|length }}</small></h2>
+      <p>谁拿到勋章，就往包里放一枚。集满一包，左边的图就拼上一块；团队已经拼了 {{ bundles.pieces }} / {{ bundles.piece_count }} 块。</p>
+      <ol class="slots">
+        {% for slot in b.slots %}
+        <li class="slot{{ ' filled' if slot.honor }}">
+          {% if slot.honor %}{{ medal(slot.honor.medal_key) }}<small>{{ slot.honor.who }}</small>{% else %}<span class="slot-need">{{ slot.label }}</span><small>空着</small>{% endif %}
+        </li>
+        {% endfor %}
+      </ol>
+    </div>
+  </section>
+
   <section class="together panel" id="together" aria-labelledby="together-title">
     <h2 class="sec" id="together-title">一起完成的大任务<span>{{ together|length }}</span><small>和谁一起做的，都记着</small></h2>
     {% if together %}
@@ -142,12 +194,10 @@
       {% else %}<div class="empty"><b>还没有勋章</b><span>去「发现」挑一个任务，验收通过后勋章会出现在这里。</span></div>{% endif %}
     </div>
     <div class="likes panel">
-      <h2 class="sec">团队收集包</h2>
-      <p>本周「{{ bundles.current.name }}」{{ bundles.current.count }} / {{ bundles.current.slots|length }}，团队一共集满过 {{ bundles.completed }} 个包。</p>
-      <h2 class="sec" style="margin-top:8px">想做的方向</h2>
+      <h2 class="sec">想做的方向</h2>
       {% if interests %}<div class="tags like-tags">{% for tag in interests %}<span class="tag" style="--tone:{{ tag_look(tag).hue }}">{{ tag }}</span>{% endfor %}</div>
-      {% else %}<p>还没选。在「发现」最上面点几个，推荐会多出一排按方向挑的任务。</p>{% endif %}
-      <a class="btn btn-line btn-sm" href="{{ url_for('index') }}#dirs">去「发现」重新选</a>
+      {% else %}<p>还没选。选几个，「发现」里合适的排前面。</p>{% endif %}
+      <a class="btn btn-line btn-sm" href="{{ url_for('index') }}#dirs">去「发现」{{ '重新选' if interests else '选' }}</a>
     </div>
   </section>
 

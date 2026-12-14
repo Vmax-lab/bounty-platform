@@ -148,7 +148,7 @@ class StageTest(Fixture):
             last = teams.split(self.path, big, 1, dict(title=f'分工 {n}', tag='代码', kind='light-normal'))
         with connect(self.path, write=True) as db:
             db.execute("UPDATE tasks SET deadline='2020-01-01T00:00:00+00:00' WHERE id=?", (last,))
-        self.assertIn('接下，我来做', self.clients[2].get(f'/tasks/{last}').text)
+        self.assertIn('我来做', self.clients[2].get(f'/tasks/{last}').text)
         act(self.path, last, 3, 'join')                               # 大任务还在做，过了截止的分工照样能接
         with connect(self.path) as db:
             self.assertIn(last, [row['id'] for row in discover.my_tasks(db, 3)['yours']])
@@ -226,8 +226,8 @@ class StageTest(Fixture):
         self.assertIn('1 / 5，再交 4 次拼成一枚', page)
         self.assertIn('<strong>完成</strong>', page)
         page = self.post(bob, f'/tasks/{task}/comment', {'body': '这里怎么配环境'}).text
-        talk = page[page.index('data-pane="talk"'):page.index('data-pane="log"')]
-        results = page[page.index('data-pane="results"'):page.index('data-pane="talk"')]
+        talk = page[page.index('id="talk"'):page.index('id="full"')]
+        results = page[page.index('id="results"'):page.index('id="talk"')]
         self.assertIn('这里怎么配环境', talk)
         self.assertNotIn('第一段', talk)
         self.assertIn('第一段', results)

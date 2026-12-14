@@ -1,38 +1,24 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
-{% from 'components/team.html' import team_card %}
+{% from 'components/plain.html' import big_card %}
 {% from 'components/ui.html' import team_emblem %}
+{% from 'components/art.html' import wave_key %}
 {% block title %}大任务 · 結 YUI{% endblock %}
 {% block body_class %}page-bigs{% endblock %}
 {% block content %}
-<div class="wrap bigs">
-  <header class="bigs-head">
-    {{ team_emblem('bigs-emblem') }}
-    <div>
-      <span class="label">大任务</span>
-      <h1>好几个人一起做的任务</h1>
-      <p>想做就加入，发布者自己也能一起做。一起做的任何一个人都能提交成果，验收通过后每个人都拿勋章。做着做着想分头干，可以随时拆出分工，拆出来的分工就在大任务里，谁都能接。</p>
-    </div>
-    <a class="btn btn-big" href="{{ url_for('new_task', kind='team') }}">{{ icon('plus') }}发大任务</a>
-  </header>
-
-  <section aria-labelledby="active-title">
-    <h2 class="sec" id="active-title">在做的<span>{{ active|length }}</span><small>你在里面的、你发布的排前面，然后是还能加入的</small></h2>
-    {% if active %}
-    <div class="big-grid">{% for item in active %}{{ team_card(item, loop.index0) }}{% endfor %}</div>
-    {% else %}
-    <div class="empty panel"><b>现在没有在做的大任务</b><span>要好几个人一起才能做完的事，就发一个，等大家加入。</span><a class="btn btn-sm" href="{{ url_for('new_task', kind='team') }}">{{ icon('plus') }}发大任务</a></div>
-    {% endif %}
-  </section>
-
+<div class="wrap m">
+  <a class="back" href="{{ url_for('index') }}">{{ icon('back') }}发现</a>
+  <header class="hi big-hi">{{ team_emblem('big-mark') }}<h1>大任务<small>好几个人一起做，做完每个人都拿勋章</small></h1><a class="btn" href="{{ url_for('new_task', kind='team') }}">{{ icon('plus') }}发大任务</a></header>
+  {% if active %}
+  <p class="key">{{ wave_key() }}</p>
+  <div class="projs">{% for item in active %}{{ big_card(item, item.state, loop.index0) }}{% endfor %}</div>
+  {% else %}
+  <div class="empty panel"><b>现在没有在做的大任务</b><span>要好几个人一起才能做完的事，就发一个，等大家加入。</span></div>
+  {% endif %}
   {% if done %}
-  <section aria-labelledby="done-title">
-    <h2 class="sec" id="done-title">一起完成的<span>{{ done|length }}</span></h2>
-    <div class="big-grid">{% for item in done %}{{ team_card(item, loop.index0) }}{% endfor %}</div>
-  </section>
+  <section aria-labelledby="done-title"><h2 id="done-title">一起完成的</h2>
+    <div class="projs">{% for item in done %}{{ big_card(item, i=loop.index0) }}{% endfor %}</div></section>
   {% endif %}
-  {% if archived_big %}
-  <p class="also">另有 {{ archived_big }} 个已过期的大任务已收入<a class="also-archive" href="{{ url_for('archive.board', kind='team') }}">{{ icon('archive') }}归档任务</a></p>
-  {% endif %}
+  <p class="m-foot">{% if archived_big %}<a href="{{ url_for('archive.board', kind='team') }}">{{ icon('archive') }}已过期的 {{ archived_big }} 个</a>{% endif %}</p>
 </div>
 {% endblock %}

@@ -130,6 +130,12 @@ CREATE TABLE IF NOT EXISTS task_members (
  PRIMARY KEY(task_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS task_members_by_user ON task_members(user_id);
+CREATE TABLE IF NOT EXISTS task_viewers (
+ task_id INTEGER NOT NULL REFERENCES tasks(id),
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ PRIMARY KEY(task_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS task_viewers_by_user ON task_viewers(user_id);
 CREATE TABLE IF NOT EXISTS lines_tally (
  user_id INTEGER NOT NULL REFERENCES users(id),
  term TEXT NOT NULL,
@@ -314,6 +320,16 @@ def initialize(path):
         if 'deleted_by' not in task_columns:
             db.execute('ALTER TABLE tasks ADD COLUMN deleted_by INTEGER REFERENCES users(id)')
         db.execute('CREATE INDEX IF NOT EXISTS tasks_by_deleted ON tasks(deleted_at)')
+        if 'brief' not in task_columns:
+            db.execute("ALTER TABLE tasks ADD COLUMN brief TEXT NOT NULL DEFAULT ''")
+        if 'place' not in task_columns:
+            db.execute("ALTER TABLE tasks ADD COLUMN place TEXT NOT NULL DEFAULT ''")
+        if 'private' not in task_columns:   # 私密任务：只有发布者、选中的人（task_viewers）和在做的人看得到
+            db.execute('ALTER TABLE tasks ADD COLUMN private INTEGER NOT NULL DEFAULT 0')
+        if 'only_for' not in {row['name'] for row in db.execute('PRAGMA table_info(topics)')}:
+            db.execute('ALTER TABLE topics ADD COLUMN only_for TEXT')
+        if 'via' not in {row['name'] for row in db.execute('PRAGMA table_info(events)')}:
+            db.execute("ALTER TABLE events ADD COLUMN via TEXT NOT NULL DEFAULT ''")
         if 'bonus' not in {row['name'] for row in db.execute('PRAGMA table_info(honors)')}:
             db.execute('ALTER TABLE honors ADD COLUMN bonus INTEGER NOT NULL DEFAULT 0')
         if {row['name']: row['pk'] for row in db.execute('PRAGMA table_info(honors)')}.get('user_id') == 0:

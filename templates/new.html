@@ -2,6 +2,8 @@
 {% from 'components/icon.html' import icon %}
 {% from 'components/medal.html' import medal %}
 {% from 'components/ui.html' import ava, csrf, big_tag %}
+{% from 'components/plain.html' import who_sees %}
+{% from 'components/art.html' import big_sea %}
 {% block title %}发布任务 · 結 YUI{% endblock %}
 {% block body_class %}page-new{% endblock %}
 {% block content %}
@@ -16,20 +18,24 @@
       <label><input type="radio" name="kind" value="team" {% if kind == 'team' %}checked{% endif %} data-preview="kind"><b>大任务</b><small>好几个人加入，可以拆出分工</small></label>
     </div>
     <h1>发布任务</h1>
-    <p class="intro">写清楚要什么、做到什么程度算完成。发布后会出现在「发现」里，系统会推荐给做过相似任务的同学。<span class="team-only">大任务一起做的每个人都拿勋章；做着做着想分头干，可以随时拆出分工。</span></p>
-    <label class="field"><span>标题<small>用动词开头，比如「复现」「造」「整理」</small></span>
-      <input name="title" required maxlength="120" value="{{ form.get('title', '') }}" placeholder="例如：给模拟赛造数据" data-preview="title"></label>
-    <label class="field"><span>任务说明<small>背景和目标，一两句也行</small></span>
-      <textarea name="description" required maxlength="10000" placeholder="例如：周六模拟赛的 E 题还缺数据，标程在共享盘里。" data-preview="description">{{ form.get('description', '') }}</textarea></label>
-    <label class="field"><span>交付要求<small>验收时按这里判断</small></span>
-      <textarea name="requirements" required maxlength="10000" placeholder="例如：30 组数据，附生成脚本，写明每组用途。">{{ form.get('requirements', '') }}</textarea></label>
+    <p class="intro">说清楚要做什么、做到什么样算完，就能发。</p>
+    <label class="field plain-field"><span>要做什么<small>用动词开头，不熟的人也看得懂</small></span>
+      <input name="title" required maxlength="120" value="{{ form.get('title', '') }}" placeholder="例如：给模拟赛造 30 组数据" data-preview="title"></label>
+    <label class="field team-only"><span>这件事是干嘛的<small>一两句，80 字以内</small></span>
+      <input name="brief" maxlength="80" value="{{ form.get('brief', '') }}" placeholder="例如：周六办一场模拟赛，题目有了，还缺数据和验题的人。"></label>
+    <label class="field"><span>做到这样就算完<small>一行一条，最好不超过三条</small></span>
+      <textarea name="requirements" required maxlength="10000" placeholder="例如：&#10;30 组数据，附生成脚本&#10;写明每组用途">{{ form.get('requirements', '') }}</textarea></label>
+    <div class="field"><span>在哪做</span>
+      <div class="place-pick">{% for key, label in {'': '都行', 'desk': '在电脑前', 'onsite': '要到现场'}.items() %}<label class="chip"><input type="radio" name="place" value="{{ key }}"{% if form.get('place', '') == key %} checked{% endif %} data-preview="place">{{ label }}</label>{% endfor %}</div></div>
+    <label class="field"><span>完整说明<small>可不填；背景、链接、细节，给做的人和各自的 AI 看</small></span>
+      <textarea name="description" maxlength="10000" placeholder="例如：标程在共享盘里，E 题要覆盖大数据和边界。">{{ form.get('description', '') }}</textarea></label>
     <div class="two">
       <div class="field"><span>标签<small>从团队的标签表里挑，最多 5 个</small></span>
         <div class="tag-pick" data-tag-pick>
           {% for tag in team_tags %}<label class="chip" title="{{ tag.note }}"><input type="checkbox" name="tags" value="{{ tag.name }}" {% if tag.name in picked %}checked{% endif %} data-preview="tags">{{ tag.name }}</label>{% endfor %}
         </div>
         <input class="new-tags" name="new_tags" maxlength="60" value="{{ request.form.get('new_tags', '') }}" placeholder="表里没有合适的？写一个新的" aria-label="新标签，用空格分开" autocomplete="off" data-preview="tags">
-        <small class="field-note">新写的标签会加进团队的标签表，团队成员之后会整理。</small>
+        <small class="field-note">新写的标签会加进团队的标签表；私密任务的不会。</small>
       </div>
       <label class="field"><span>项目<small>可选，新项目直接输入名字</small></span>
         <input name="project" maxlength="30" value="{{ form.get('project', '') }}" list="known-projects" placeholder="例如：校赛 2026" autocomplete="off" data-preview="project">
@@ -51,6 +57,7 @@
         {% for person in people %}<label class="chip"><input type="checkbox" name="members" value="{{ person.id }}" {% if person.id|string in picked_members %}checked{% endif %}>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}
       </div>
     </div>
+    {{ who_sees(people, viewers, closed) }}
     <div class="two">
       <label class="field team-only"><span>想要几个人<small>人够了就不再招人</small></span>
         <select name="team_size">{% set size = form.get('team_size', '') %}<option value="">不限</option>{% for n in [2, 3, 4, 5, 6, 8, 10] %}<option value="{{ n }}" {% if size == n|string %}selected{% endif %}>{{ n }} 人</option>{% endfor %}</select></label>
@@ -62,15 +69,16 @@
 
   <aside class="preview-col" aria-label="预览">
     <span class="label">「发现」里会这样显示</span>
-    <article class="card" data-preview-card>
-      <div class="card-top"><span data-preview-medal>{{ medal(importance ~ '-' ~ urgency) }}</span><span class="due">刚发布</span></div>
+    <article class="need-card" data-preview-card style="--c:#2866B1;--on:#fff;--sun:#F2B700">
+      <div class="need-art"><span data-preview-art>{% if kind == 'team' %}{{ big_sea({'status': 'open'}, [], [], 360, 84, 40) }}{% else %}{{ poster(importance, 0) }}{% endif %}</span>
+        <span class="stickers"><span class="private-tag" data-out="private"{% if not closed %} hidden{% endif %}>{{ icon('lock') }}私密</span><span class="sticker" data-out="place"{% if not form.get('place') %} hidden{% endif %}><i></i><span>{{ places.get(form.get('place'), '') }}</span></span></span></div>
+      <span class="need-medal" data-preview-medal>{{ medal(importance ~ '-' ~ urgency) }}</span>
       <span class="team-only">{{ big_tag('大任务') }}</span>
-      <h3 data-out="title">{{ form.get('title') or '任务标题' }}</h3>
-      <p class="goal" data-out="description">{{ form.get('description') or '任务说明会显示在这里。' }}</p>
-      <div class="tags" data-out="tags"></div>
-      <div class="card-foot"><span class="eff" data-out="effort">{{ effort_labels[importance] }}</span><span class="xp" data-out="xp">+{{ task_xp(importance ~ '-' ~ urgency) }}</span><span class="who">{{ ava(g.user.name, g.user.id) }}{{ g.user.name }}</span></div>
+      <h3 data-out="title">{{ form.get('title') or '要做什么' }}</h3>
+      <footer>{{ ava(g.user.name, g.user.id) }}<span data-out="effort">{{ effort_labels[importance] }}</span><span class="xp" data-out="xp" style="margin-left:auto">+{{ task_xp(importance ~ '-' ~ urgency) }}</span></footer>
     </article>
     <div class="explain panel"><span data-preview-medal-big>{{ medal(importance ~ '-' ~ urgency, 'anim') }}</span><div><b data-out="medal">{{ '一起做的每个人得到' if kind == 'team' or picked_members|length > 1 else '完成的人得到' }}「{{ medals[importance ~ '-' ~ urgency].name }}」</b><p>任务越重，勋章填得越满、经验越多；加急的勋章换暖色，挂「急」角标。</p></div></div>
+    <template data-poster-template>{% for kind in effort_labels %}<span data-key="{{ kind }}">{{ poster(kind, 0) }}</span>{% endfor %}<span data-key="team">{{ big_sea({'status': 'open'}, [], [], 360, 84, 40) }}</span></template>
     <template data-medal-template>{% for key in medals %}<span data-key="{{ key }}">{{ medal(key) }}</span>{% endfor %}</template>
   </aside>
 </div>

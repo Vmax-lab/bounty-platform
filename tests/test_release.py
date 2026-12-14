@@ -84,3 +84,35 @@ class ReleaseTest(unittest.TestCase):
             self.simulate(False)
         self.assertEqual(release.verify_db(release.DB, migrated=True)['tasks'], 2)
         self.assertEqual(Path('compose.yml').read_text(), self.new)
+
+    def test_fetch_uses_only_expected_image(self):
+        from zipfile import ZipFile
+        url = b'https://productionresultssa8.blob.core.windows.net/a'
+        data = io.BytesIO()
+        with ZipFile(data, 'w') as z:
+            z.writestr('revision', 'abc\n')
+            z.writestr('image.tar.gz', b'mission')
+            z.writestr('../other', b'never extract this')
+        payload = data.getvalue()
+
+        def response(*args, **kwargs):
+            result = io.BytesIO(payload)
+            result.headers = {'Content-Length': len(payload)}
+            return result
+
+        with patch('urllib.request.OpenerDirector.open', side_effect=response) as opened:
+            with self.assertRaises(release.FetchFailed):
+                release.fetch_image(io.BytesIO(b'https://not-github.invalid/a'), Path('wrong'), 'abc', 7)
+            opened.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, 'wrong revision'):
+                release.fetch_image(io.BytesIO(url), Path('wrong'), 'def', 7)
+            path = self.run_dir / 'image.tar.gz'
+            release.fetch_image(io.BytesIO(url), path, 'abc', 7)
+            self.assertEqual(path.read_bytes(), b'mission')
+            self.assertFalse(Path('other').exists())
+            self.assertFalse(path.with_suffix('.zip').exists())
+
+    def test_fetch_timeout_allows_fallback_before_switch(self):
+        url = b'https://productionresultssa8.blob.core.windows.net/a'
+        with patch('urllib.request.OpenerDirector.open', side_effect=TimeoutError), self.assertRaises(release.FetchFailed):
+            release.fetch_image(io.BytesIO(url), Path('wrong'), 'abc', 7)
