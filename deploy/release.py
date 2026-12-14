@@ -250,6 +250,42 @@ def receive(stream, path, size):
         require(not stream.read(1), 'trailing input')
 
 
+class FetchFailed(Exception):
+    """Only transport errors before docker load may use the streamed fallback."""
+
+
+def fetch_image(stream, path, revision, size):
+    from urllib.parse import urlsplit
+    from urllib.request import HTTPRedirectHandler, build_opener
+    from zipfile import ZipFile
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    url = stream.read(8193).strip().decode('ascii')
+    parsed = urlsplit(url)
+    if not (len(url) <= 8192 and parsed.scheme == 'https'
+            and re.fullmatch(r'productionresults[a-z0-9]+\.blob\.core\.windows\.net', parsed.netloc)):
+        raise FetchFailed()
+    archive = path.with_suffix('.zip')
+    try:
+        with build_opener(NoRedirect()).open(url, timeout=35) as response:
+            length = int(response.headers['Content-Length'])
+            require(0 < length <= MAX_BYTES, 'invalid archive size')
+            receive(response, archive, length)
+        with ZipFile(archive) as bundle:
+            require(bundle.getinfo('revision').file_size <= 64, 'invalid revision size')
+            require(bundle.read('revision').strip() == revision.encode(), 'wrong revision')
+            require(bundle.getinfo('image.tar.gz').file_size == size, 'wrong image size')
+            with bundle.open('image.tar.gz') as image:
+                receive(image, path, size)
+    except (OSError, TimeoutError):
+        raise FetchFailed() from None
+    finally:
+        archive.unlink(missing_ok=True)
+
+
 def expired(signum, frame):
     raise TimeoutError('receive timeout')
 
@@ -257,12 +293,12 @@ def expired(signum, frame):
 def main():
     os.umask(0o077)
     os.chdir(ROOT)
-    match = re.fullmatch(r'([a-f0-9]{40}) ([1-9][0-9]{0,8})', os.getenv('SSH_ORIGINAL_COMMAND', ''))
+    match = re.fullmatch(r'([a-f0-9]{40}) ([1-9][0-9]{0,8})( fetch)?', os.getenv('SSH_ORIGINAL_COMMAND', ''))
     require(match and int(match[2]) <= MAX_BYTES, 'expected commit and image length')
     tag = NAME + ':' + match[1]
     with open('.mission-release.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run = ROOT / 'releases' / (time.strftime('%Y%m%dT%H%M%SZ-', time.gmtime()) + match[1][:12])
+        run = ROOT / 'releases' / (time.strftime('%Y%m%dT%H%M%SZ-', time.gmtime()) + str(time.time_ns()) + '-' + match[1][:12])
         run.mkdir()
         image = run / 'image.tar.gz'
         with (run / 'deployment.log').open('x') as log:
@@ -271,8 +307,14 @@ def main():
                 try:
                     guard()
                     signal.signal(signal.SIGALRM, expired)
-                    signal.alarm(1800)
-                    receive(sys.stdin.buffer, image, int(match[2]))
+                    if match[3]:
+                        print('receiving CI artifact', flush=True)
+                        signal.alarm(420)
+                        fetch_image(sys.stdin.buffer, image, match[1], int(match[2]))
+                    else:
+                        print('receiving image stream', flush=True)
+                        signal.alarm(1800)
+                        receive(sys.stdin.buffer, image, int(match[2]))
                     signal.alarm(0)
                     old = inspect()['Config']['Image']
                     require(re.fullmatch(NAME + ':[a-f0-9]{40}', old), 'unexpected running image')
@@ -288,6 +330,9 @@ def main():
                     guard()
                     signal.signal(signal.SIGHUP, signal.SIG_IGN)
                     switch(run, old, tag, image_id)
+                except FetchFailed:
+                    print('Fetch unavailable, no changes made.', flush=True)
+                    sys.exit(75)
                 except BaseException:
                     traceback.print_exc(file=log)
                     raise
