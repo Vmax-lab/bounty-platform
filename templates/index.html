@@ -16,7 +16,7 @@
 <div class="wrap m">
   <header class="hi">
     <div><p>{{ '早上好' if 5 <= hour < 11 else '中午好' if 11 <= hour < 14 else '下午好' if 14 <= hour < 18 else '晚上好' }}，{{ g.user.name }}</p>
-      <h1>{% if hand %}手上有<em data-count>{{ hand|length }}</em>件事{% if today %}，{{ today }} 件今天要{% elif asks %}，{{ asks }} 件等你回应{% endif %}{% else %}手上没有事，挑一件？{% endif %}</h1></div>
+      <h1>{% if hand %}手上有<em data-hand-count>{{ hand|length }}</em>件事{% if today %}，{{ today }} 件今天要{% elif asks %}，{{ asks }} 件等你回应{% endif %}{% else %}手上没有事，挑一件？{% endif %}</h1></div>
     <div class="hi-me">
       {% if mailbox %}<a class="mail-card" href="{{ url_for('honors') }}">{{ icon('mail') }}<span><b>有新勋章</b><small>去拆开看看</small></span></a>
       {% elif bit %}<a class="next-card" href="{{ url_for('honors') }}#case">{{ medal_pieces(bit.key, bit.have, next=true) }}<span><b>{{ '再交' if bit.have else '交' }} {{ bit.left }} 次</b><small>拼成一枚「{{ medals[bit.key].name }}」</small></span></a>{% endif %}

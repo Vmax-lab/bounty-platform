@@ -23,7 +23,8 @@
     watcher.observe(el);
   });
   welcome(document);
-  document.querySelectorAll('[data-count]').forEach(el => feel.countTo?.(el, Number(el.textContent), {from: 0, duration: 420}));
+  const handCount = document.querySelector('[data-hand-count]');
+  if (handCount) feel.countTo?.(handCount, Number(handCount.textContent), {from: 0, duration: 420});
 
   /* ---------- 海报跟着鼠标走：离得近的图形让得多 ---------- */
   if (matchMedia('(hover:hover) and (pointer:fine)').matches) {

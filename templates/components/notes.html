@@ -40,7 +40,7 @@
       {% if note.spawned_task_id %}<span class="spawn">{{ icon('flag') }}发成了任务 <a href="{{ url_for('detail', task_id=note.spawned_task_id) }}">#{{ note.spawned_task_id }} {{ note.spawned_title }}</a> · {{ '有人在做' if note.spawned_status in ('active', 'review') else '等人接' }}</span>
       {% elif note.mine and not note.private %}<a class="mini ghost" href="{{ url_for('new_task', title=note.head[:120], description=note.more or note.head, from_note=note.id) }}">{{ icon('flag') }}发成任务</a>{% endif %}
       <details class="solve-it">
-        <summary class="mini">{{ icon('check') }}解决了</summary>
+        <summary class="mini">{{ icon('check') }}<span>解决了</span><span class="cancel">取消</span></summary>
         <form method="post" action="{{ url_for('notes.close', note_id=note.id) }}">{{ csrf() }}
           <input name="how" maxlength="2000" placeholder="怎么解决的（可不填）" aria-label="怎么解决的">
           <button class="mini dark">好</button></form>
@@ -53,10 +53,17 @@
 
 {% macro synced(item, who=none) -%}
 <li class="ent sys"><i class="node" aria-hidden="true"></i>
-  <p class="sys-l">{% if who %}{{ ava(who.name, who.id) }}<b class="who">{{ who.name }}</b>{% endif %}<time datetime="{{ item.at }}">{{ item.at|hm }}</time>
-    {%- set all = item['items'] %}{% set shown = all[-4:] %}
-    {%- for s in shown %}{{ '；' if not loop.first }}{{ s.verb }}{{ ' ' if s.verb }}<a href="{{ url_for('detail', task_id=s.task_id) }}">{{ s.title }}</a>{{ s.tail or '' }}{% if s.medal %}{{ medal(s.medal) }}{% endif %}{% endfor %}
-    {%- if all|length > shown|length %}<span class="sys-more">，还有 {{ all|length - shown|length }} 件</span>{% endif %}</p>
+  {%- macro events(rows) -%}
+    {%- for s in rows %}{{ '；' if not loop.first }}{{ s.verb }}{{ ' ' if s.verb }}<a href="{{ url_for('detail', task_id=s.task_id) }}">{{ s.title }}</a>{{ s.tail or '' }}{% if s.medal %}{{ medal(s.medal) }}{% endif %}{% endfor %}
+  {%- endmacro -%}
+  {% set rows = item['items'] %}
+  <p class="sys-l">{% if who %}{{ ava(who.name, who.id) }}<b class="who">{{ who.name }}</b>{% endif %}<time datetime="{{ item.at }}">{{ item.at|hm }}</time>{{ events(rows[-4:]) }}</p>
+  {% if rows|length > 4 %}
+  <details class="sys-more">
+    <summary>还有 {{ rows|length - 4 }} 件</summary>
+    <p class="sys-l">{{ events(rows[:-4]) }}</p>
+  </details>
+  {% endif %}
 </li>
 {%- endmacro %}
 
