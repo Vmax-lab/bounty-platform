@@ -34,6 +34,24 @@ CREATE TABLE IF NOT EXISTS honors (
  PRIMARY KEY(task_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS honors_by_user ON honors(user_id);
+CREATE TABLE IF NOT EXISTS deliveries (
+ id INTEGER PRIMARY KEY,
+ task_id INTEGER NOT NULL REFERENCES tasks(id),
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ body TEXT NOT NULL,
+ final INTEGER NOT NULL DEFAULT 0,
+ via TEXT NOT NULL DEFAULT 'web' CHECK(via IN ('web','cli')),
+ created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS deliveries_by_task ON deliveries(task_id);
+CREATE TABLE IF NOT EXISTS delivery_people (
+ delivery_id INTEGER NOT NULL REFERENCES deliveries(id),
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ used INTEGER NOT NULL DEFAULT 0,
+ seen INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(delivery_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS delivery_people_by_user ON delivery_people(user_id);
 CREATE TABLE IF NOT EXISTS featured_honors (
  user_id INTEGER NOT NULL REFERENCES users(id),
  slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 3),
@@ -300,6 +318,11 @@ def initialize(path):
             db.execute('ALTER TABLE honors ADD COLUMN bonus INTEGER NOT NULL DEFAULT 0')
         if {row['name']: row['pk'] for row in db.execute('PRAGMA table_info(honors)')}.get('user_id') == 0:
             _honors_per_person(db)
+        if 'stage' not in {row['name'] for row in db.execute('PRAGMA table_info(honors)')}:
+            _honors_by_stage(db)
+        if 'deliveries' not in tables:   # 成果单独记一张表：以前提交过的也列进来，不补碎片
+            db.execute('''INSERT INTO deliveries (task_id,user_id,body,final,created_at)
+                SELECT task_id,user_id,body,1,created_at FROM events WHERE kind='submit' ORDER BY id''')
         user_columns = {row['name'] for row in db.execute('PRAGMA table_info(users)')}
         if 'title_key' not in user_columns:
             db.execute('ALTER TABLE users ADD COLUMN title_key TEXT')
@@ -366,6 +389,28 @@ def _honors_per_person(db):
         SELECT task_id,user_id,medal_key,awarded_at,seen_at,bonus FROM honors''')
     db.execute('DROP TABLE honors')
     db.execute('ALTER TABLE honors_people RENAME TO honors')
+    db.execute('CREATE INDEX IF NOT EXISTS honors_by_user ON honors(user_id)')
+    db.commit()
+
+
+def _honors_by_stage(db):
+    """One person can now earn several medals on one task: stage 0 is the finished task, 1, 2 … are for every few
+    stage results handed in along the way. Columns default so the previous version can still write to this table."""
+    db.commit()
+    db.execute('BEGIN IMMEDIATE')
+    db.execute('''CREATE TABLE honors_stages (
+     task_id INTEGER NOT NULL REFERENCES tasks(id),
+     user_id INTEGER NOT NULL REFERENCES users(id),
+     medal_key TEXT NOT NULL,
+     awarded_at TEXT NOT NULL, seen_at TEXT,
+     bonus INTEGER NOT NULL DEFAULT 0,
+     stage INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY(task_id,user_id,stage)
+    )''')
+    db.execute('''INSERT INTO honors_stages (task_id,user_id,medal_key,awarded_at,seen_at,bonus)
+        SELECT task_id,user_id,medal_key,awarded_at,seen_at,bonus FROM honors''')
+    db.execute('DROP TABLE honors')
+    db.execute('ALTER TABLE honors_stages RENAME TO honors')
     db.execute('CREATE INDEX IF NOT EXISTS honors_by_user ON honors(user_id)')
     db.commit()
 

@@ -41,12 +41,7 @@ html:not([data-motion="off"]) .talk-art circle:nth-of-type(3){animation-delay:18
 .post-to{font-size:12px;color:var(--sub)}
 .post-to b{color:var(--blue-text)}
 .post.fresh>div{border-left:3px solid var(--yellow);padding-left:5px;margin-left:-8px}
-.talk-body{margin-top:4px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;font-size:14px;min-width:0}
-.talk-body p{white-space:pre-wrap;overflow-wrap:anywhere}
-.talk-body a{color:var(--blue-text);text-decoration:underline;text-underline-offset:2px}
-.talk-body code{padding:1px 5px;border-radius:5px;background:var(--ground);font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.talk-body pre{margin:0;padding:12px 14px;border-radius:12px;background:var(--ink);color:#F2F3F5;overflow-x:auto}
-.talk-body pre code{padding:0;background:none;white-space:pre}
+.talk-body{margin-top:4px}
 .reply{display:grid;gap:12px;padding:20px 26px}
 .reply textarea{min-height:110px}
 .reply .btn{justify-self:end}

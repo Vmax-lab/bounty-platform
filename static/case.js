@@ -150,7 +150,9 @@
     dialog.style.setProperty('--hue', got ? d.hue : '#5A5E6E');
     dialog.style.setProperty('--edge', got ? `color-mix(in srgb, ${d.hue} 58%, #000)` : '#34374A');
     dialog.style.setProperty('--on', got && INK_ON.has(d.hue) ? '#1B1D2A' : '#fff');
-    front.innerHTML = medalSvg(key, !got);
+    // 还没拿到、但已经攒了碎片的，拿起来看到的是拼了一半的样子
+    const bits = !got && tileOf(key).querySelector('.tile-pieces');
+    front.innerHTML = bits ? `<span class="shards">${bits.innerHTML}</span>` : medalSvg(key, !got);
     back.classList.toggle('empty', !got);
     back.innerHTML = got
       ? `<span class="cb-n">NO.${String(d.count).padStart(2, '0')}</span><q>${esc(d.back.quote)}</q><small>${esc(d.back.by)}${d.back.praised ? '' : ' 验收'} · ${esc(d.back.on)}</small>`
@@ -164,12 +166,12 @@
         <div><b class="num">${esc(d.first)}</b><small>第一次拿到</small></div>
       </div>
       <h3>每一次</h3>
-      <ol class="tickets">${d.history.map(h => `<li class="ticket"><span class="stamp-date" style="--c:${d.hue}">${esc(h.on)}</span><b><a href="${esc(h.task)}">${esc(h.title)}</a>${h.debut ? '<span class="hanko n1" style="--c:#E54465" title="你的第一枚勋章"><i>初</i></span>' : ''}</b><span>${esc(h.by)} 验收${h.praise ? ` · <q>${esc(h.praise)}</q>` : ''}${h.bonus ? ` · 冷门 +${h.bonus}` : ''}${h.claps ? ` · ${h.claps} 次鼓掌` : ''}</span></li>`).join('')}</ol>
+      <ol class="tickets">${d.history.map(h => `<li class="ticket"><span class="stamp-date" style="--c:${d.hue}">${esc(h.on)}</span><b><a href="${esc(h.task)}">${esc(h.title)}</a>${h.debut ? '<span class="hanko n1" style="--c:#E54465" title="你的第一枚勋章"><i>初</i></span>' : ''}</b><span>${h.stage ? '5 块碎片拼成' : `${esc(h.by)} 验收`}${h.praise ? ` · <q>${esc(h.praise)}</q>` : ''}${h.bonus ? ` · 冷门 +${h.bonus}` : ''}${h.claps ? ` · ${h.claps} 次鼓掌` : ''}</span></li>`).join('')}</ol>
       <div class="inspect-actions"><a class="btn btn-line btn-sm" href="${esc(d.find)}">再找一个「${esc(d.name)}」任务</a></div>`
       : `
       <span class="inspect-kicker">${esc(d.kind)}</span>
       <h2 id="inspect-name">${esc(d.name)}</h2>
-      <p class="inspect-lock">还没拿到。完成一个<b>${esc(d.kind)}</b>的任务，验收通过后它会寄到你的信箱。${d.can_get ? `现在有 <b>${d.can_get}</b> 个任务能拿到它。` : '现在还没有这类任务，留意新发布的。'}</p>
+      <p class="inspect-lock">还没拿到。完成一个<b>${esc(d.kind)}</b>的任务，或者攒齐 5 块它的碎片就能拿到。${d.can_get ? `现在有 <b>${d.can_get}</b> 个任务能拿到它。` : '现在还没有这类任务，留意新发布的。'}</p>
       <div class="inspect-actions"><a class="btn btn-sm" href="${esc(d.find)}">去找这类任务</a></div>`;
     position.textContent = `${keys.indexOf(key) + 1} / ${keys.length}`;
     panel.querySelectorAll('.tile.picked').forEach(tile => tile.classList.remove('picked'));

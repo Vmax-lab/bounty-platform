@@ -4,6 +4,7 @@
 --   tasks.team_size INTEGER, tasks.parent_id INTEGER REFERENCES tasks(id) (plus the index tasks_by_parent ON tasks(parent_id))
 --   tasks.deleted_at TEXT, tasks.deleted_by INTEGER REFERENCES users(id) (plus the index tasks_by_deleted ON tasks(deleted_at))
 --   honors.bonus INTEGER NOT NULL DEFAULT 0
+--   honors.stage INTEGER NOT NULL DEFAULT 0 (0: the finished-task medal, 1+: medals for stage results; the primary key becomes task_id,user_id,stage)
 --   users.title_key TEXT, users.notes_seen_at TEXT, users.play_seen TEXT NOT NULL DEFAULT ''
 --   game_runs.mode TEXT NOT NULL DEFAULT 'normal'
 --   builds.view INTEGER NOT NULL DEFAULT 0 (older flat builds are converted to stacked parts at the same time)
@@ -35,6 +36,24 @@ CREATE TABLE IF NOT EXISTS honors (
  PRIMARY KEY(task_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS honors_by_user ON honors(user_id);
+CREATE TABLE IF NOT EXISTS deliveries (
+ id INTEGER PRIMARY KEY,
+ task_id INTEGER NOT NULL REFERENCES tasks(id),
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ body TEXT NOT NULL,
+ final INTEGER NOT NULL DEFAULT 0,
+ via TEXT NOT NULL DEFAULT 'web' CHECK(via IN ('web','cli')),
+ created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS deliveries_by_task ON deliveries(task_id);
+CREATE TABLE IF NOT EXISTS delivery_people (
+ delivery_id INTEGER NOT NULL REFERENCES deliveries(id),
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ used INTEGER NOT NULL DEFAULT 0,
+ seen INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(delivery_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS delivery_people_by_user ON delivery_people(user_id);
 CREATE TABLE IF NOT EXISTS featured_honors (
  user_id INTEGER NOT NULL REFERENCES users(id),
  slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 3),

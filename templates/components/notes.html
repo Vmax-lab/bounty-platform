@@ -31,7 +31,7 @@
       {%- endif %}
     </div>
     <p class="ent-h">{{ note|note_head }}</p>
-    {% if note.more %}<div class="ent-d" data-fold>{{ note|note_body }}</div>{% endif %}
+    {% if note.more %}<div class="ent-d rt" data-fold>{{ note|note_body }}</div>{% endif %}
     {% if problem and note.solved %}
     <p class="solve">{{ icon('check') }}<span>{% if note.solved_name %}<b>{{ note.solved_name }}</b> {% endif %}{{ note.solution or '解决了' }}</span></p>
     {% if solved == note.id %}<span class="sburst" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>{% endif %}

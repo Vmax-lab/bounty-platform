@@ -53,7 +53,7 @@
   {% if task.kind == 'team' %}<div class="card-art">{{ wave_art(task.status, task.people or 0, task.team_size, '', 'xMaxYMax slice', true, 220, 220) }}{{ team_emblem('card-emblem', label='大任务') }}</div>{% endif %}
   <div class="card-top">{{ medal(key) }}{% if wants %}<span class="newtag">新勋章</span>{% endif %}{% set waited = cold_days(task) %}{% if waited %}<span class="coldtag" title="等了 {{ waited }} 天没人接，完成后经验 +20%">冷门 +20%</span>{% endif %}{{ due(task) }}</div>
   <h3>{% if task.kind == 'team' %}{{ big_tag('大任务 · ' ~ ('想要 ' ~ task.team_size ~ ' 人' if task.team_size else '人数不限')) }}{% elif task.big_title %}{{ big_tag(task.big_title) }}{% endif %}{{ task.title }}</h3>
-  <p class="goal">{{ task.description or '大任务「' ~ task.big_title ~ '」拆出来的一份分工' }}</p>
+  <p class="goal">{{ task.description|plain or '大任务「' ~ task.big_title ~ '」拆出来的一份分工' }}</p>
   {% if tags %}<div class="tags">{% for tag in tags[:3] %}<span class="tag">{{ tag }}</span>{% endfor %}</div>{% endif %}
   <div class="card-foot"><span class="eff">{{ effort_labels[task.importance] }}</span><span class="xp">{{ '每人 ' if task.kind == 'team' or (task.people or 0) > 1 }}+{{ offer_xp(task) }}</span>{% if (task.kind == 'team' or task.people) and task.status in ('open', 'active') %}<span class="team-count">{{ task.people or 0 }}{{ ' / ' ~ task.team_size if task.team_size }} 人</span>{% endif %}<span class="who">{{ ava(task.owner_name, task.owner_id) }}{{ task.owner_name }}</span></div>
 </article>

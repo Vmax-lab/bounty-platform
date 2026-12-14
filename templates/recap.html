@@ -23,7 +23,7 @@
     </div>
   </section>
 
-  {% if not r.done %}
+  {% if not r.done and not r.steps %}
   <section class="slide slide-yellow">
     <div class="slide-in">
       <p class="lead">这学期还没有完成的任务。</p>
@@ -34,21 +34,26 @@
   {% else %}
   <section class="slide slide-yellow">
     <div class="slide-in">
-      <p class="lead">这学期你完成了</p>
-      <p class="huge"><b class="num" data-count="{{ r.done }}">{{ r.done }}</b><span>个任务</span></p>
+      {% if r.done %}<p class="lead">这学期你完成了</p>
+      <p class="huge"><b class="num" data-count="{{ r.done }}">{{ r.done }}</b><span>个任务</span></p>{% if r.steps %}<p>一路交了 <b class="num">{{ r.steps }}</b> 次成果。</p>{% endif %}
+      {% else %}<p class="lead">这学期你交了</p>
+      <p class="huge"><b class="num" data-count="{{ r.steps }}">{{ r.steps }}</b><span>次成果</span></p>{% endif %}
       <p>攒下 <b class="num">+{{ r.gained }}</b> 经验{% if r.level_to.level > r.level_from.level %}，从 Lv.{{ r.level_from.level }}「{{ r.level_from.name }}」升到了 <b>Lv.{{ r.level_to.level }}「{{ r.level_to.name }}」</b>{% else %}，现在是 Lv.{{ r.level_to.level }}「{{ r.level_to.name }}」{% endif %}。</p>
       {% if r.first %}<p class="small">第一个是「{{ r.first.title }}」，{{ r.first.on|md }} 验收通过。</p>{% endif %}
     </div>
   </section>
 
+  {% if r.got %}
   <section class="slide slide-blue">
     <div class="slide-in">
       <p class="lead">勋章柜里多了</p>
-      <p class="huge"><b class="num" data-count="{{ r.done }}">{{ r.done }}</b><span>枚勋章 · {{ r.kinds }} 种</span></p>
+      <p class="huge"><b class="num" data-count="{{ r.got }}">{{ r.got }}</b><span>枚勋章 · {{ r.kinds }} 种</span></p>
       <div class="slide-medals">{% for key, n in r.medals %}<span style="--i:{{ loop.index0 }}">{{ medal(key, label=medals[key].name) }}<b class="num">×{{ n }}</b></span>{% endfor %}</div>
     </div>
   </section>
+  {% endif %}
 
+  {% if r.helped or r.published or r.bigs %}
   <section class="slide slide-green">
     <div class="slide-in">
       <p class="lead">你搭了把手的人</p>
@@ -58,7 +63,9 @@
       {% if r.bigs %}<p>还和大家一起完成了 <b class="num">{{ r.bigs|length }}</b> 个大任务：{% for item in r.bigs %}「{{ item.title }}」{% if item.lead %}（你发布的）{% endif %}{{ '、' if not loop.last }}{% endfor %}。</p>{% endif %}
     </div>
   </section>
+  {% endif %}
 
+  {% if r.tags or r.biggest %}
   <section class="slide slide-red">
     <div class="slide-in">
       {% if r.tags %}
@@ -70,6 +77,7 @@
       {% if r.biggest %}<div class="slide-big">{{ medal(r.biggest.key) }}<div><small>这学期最重的一个</small><b>「{{ r.biggest.title }}」</b><small>{{ r.biggest.owner }} 发布 · +{{ r.biggest.xp }} 经验</small></div></div>{% endif %}
     </div>
   </section>
+  {% endif %}
 
   {% if r.praises %}
   <section class="slide slide-paper">

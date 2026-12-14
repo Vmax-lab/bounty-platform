@@ -160,6 +160,10 @@
         noise(ac, {dur: 0.05, gain: 0.06, band: 600});
         [1047, 1319, 1568].forEach((f, i) => tone(ac, {from: f, at: 0.12 + i * 0.07, dur: 0.18, gain: 0.05}));
         break;
+      case 'piece':   // 碎片嵌进去：一声脆响，越攒音越高
+        noise(ac, {dur: 0.025, gain: 0.09, band: 2600});
+        bell(ac, {freq: [784, 880, 988, 1175, 1319][(extra.n || 1) - 1], dur: 0.26, gain: 0.06});
+        break;
       case 'medal': bell(ac, {freq: 1568 * (extra.pitch || 1)}); break;
       case 'set': [523, 659, 784, 1047].forEach((f, i) => tone(ac, {from: f, at: i * 0.09, dur: i === 3 ? 0.5 : 0.14, gain: 0.06})); break;
       case 'level': [523, 784, 1047, 1568].forEach((f, i) => tone(ac, {type: i % 2 ? 'triangle' : 'sine', from: f, at: i * 0.08, dur: i === 3 ? 0.45 : 0.12, gain: 0.06})); break;
@@ -247,8 +251,12 @@
   if (receipt) {
     const action = receipt.dataset.confirmedAction;
     // 回执带音效，延到章落地那一帧
-    setTimeout(() => sfx(action === 'accept' ? 'stamp' : action === 'return' ? 'return' : action === 'submit' ? 'submit' : 'claim'), 200);
-    if (action === 'accept') {
+    const pieces = receipt.querySelector('.shards.landing');
+    if (pieces) {   // 和碎片砸进缺口那一下对齐；拼成整枚再响一串
+      setTimeout(() => sfx('piece', {n: Number(pieces.dataset.have)}), 570);
+      if (pieces.classList.contains('whole')) setTimeout(() => sfx('set'), 900);
+    } else setTimeout(() => sfx(action === 'accept' || action === 'finish' ? 'stamp' : action === 'return' ? 'return' : action === 'submit' ? 'submit' : 'claim'), 200);
+    if (action === 'accept' || action === 'finish') {
       const reward = document.querySelector('.done-card .medal');
       play(reward, [{transform: 'scale(1.12)'}, {transform: 'scale(1.12)', offset: .35}, {transform: 'scale(1)'}], {duration: 420, easing: B, delay: 260});
     }
@@ -325,7 +333,7 @@
     const counter = () => queue.length > 1 ? `<span class="award-count">${index + 1} / ${queue.length}</span>` : '';
 
     function summary(final) {
-      if (!final || queue.length < 2) return queue[index].type === 'title' ? '解锁称号' : '验收通过';
+      if (!final || queue.length < 2) return queue[index].type === 'title' ? '解锁称号' : queue[index].stage ? '碎片拼成' : '验收通过';
       const parts = [];
       if (awards.length) parts.push(`${awards.length} 枚勋章 · +${xpTotal} 经验`);
       if (fresh.length) parts.push(`${fresh.length} 个称号`);
@@ -339,8 +347,8 @@
         <div class="award-medal">${medalSvg(award.medal_key)}<div class="burst">${burstPieces(award)}</div>${award.debut ? '<span class="hanko n1 award-debut" style="--c:#E54465"><i>初</i></span>' : ''}</div>
         ${tier ? `<span class="award-tier${award.tier === 'all' ? ' gold' : ''}">${tier}</span>` : ''}
         <h2 class="award-name" id="award-title">${award.name}</h2>
-        <p class="award-kind">「${escapeHtml(award.title)}」 · ${escapeHtml(award.owner)} 验收${award.bonus ? ` · <b>冷门 +${award.bonus}</b>` : ''}</p>
-        ${award.team?.length ? `<p class="award-team"><svg class="team-emblem mini" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="#1B1D2A"/><circle cx="50" cy="40" r="19" fill="#F2B700"/>${[[64, [12, 50, 88]], [78, [31, 69]], [92, [12, 50, 88]]].map(([y, xs]) => xs.map(x => `<circle cx="${x}" cy="${y}" r="19" fill="#fff" stroke="#1B1D2A" stroke-width="4.4"/>`).join('')).join('')}</svg>大任务 · 和 ${award.team.slice(0, 4).map(escapeHtml).join('、')}${award.team.length > 4 ? ` 等 ${award.team.length} 人` : ''} 一起完成</p>` : ''}
+        <p class="award-kind">「${escapeHtml(award.title)}」 · ${award.stage ? '5 块碎片拼成' : `${escapeHtml(award.owner)} 验收`}${award.bonus ? ` · <b>冷门 +${award.bonus}</b>` : ''}</p>
+        ${award.team?.length ? `<p class="award-team">${award.big ? `<svg class="team-emblem mini" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="#1B1D2A"/><circle cx="50" cy="40" r="19" fill="#F2B700"/>${[[64, [12, 50, 88]], [78, [31, 69]], [92, [12, 50, 88]]].map(([y, xs]) => xs.map(x => `<circle cx="${x}" cy="${y}" r="19" fill="#fff" stroke="#1B1D2A" stroke-width="4.4"/>`).join('')).join('')}</svg>大任务 · ` : ''}和 ${award.team.slice(0, 4).map(escapeHtml).join('、')}${award.team.length > 4 ? ` 等 ${award.team.length} 人` : ''} 一起完成</p>` : ''}
         ${praise ? `<p class="award-praise">${escapeHtml(praise)}<cite>— ${escapeHtml(award.owner)}</cite></p>` : ''}
         <div class="award-meter" data-meter><span class="lv num" data-lv>Lv.${data.before.level}</span><span class="bar" style="--fill:var(--yellow)"><i style="width:${data.before.percent}%"></i></span><em><span data-xp>+0</span> 经验</em></div>
         ${award.opens?.length ? `<p class="award-opens"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="7" width="18" height="11" rx="5.5"/><path d="M8 10.5v4M6 12.5h4"/></svg><span>縁側解锁：${award.opens.map(escapeHtml).join('、')}</span></p>` : ''}
@@ -391,17 +399,20 @@
         return;
       }
       [name, tierTag, praise, teamLine, meter, seal, opens].forEach(el => el && (el.style.opacity = 0));
-      // 1) 先停在灰色虚线剪影，让人看清楚"要变成什么"
+      // 1) 先停在灰色虚线剪影，让人看清楚"要变成什么"；碎片拼成的，五块从四周飞拢
       svg.style.filter = 'grayscale(1) opacity(.35)';
+      const lead = award.stage ? 520 : 0;
+      const shards = award.stage ? gather(medal, award.medal_key) : [];
       later(() => {
         // 2) 打击：放大停住再落回 + 白闪，同时出声
+        shards.forEach(shard => shard.remove());
         svg.style.filter = '';
-        svg.classList.add('anim');
+        if (!award.stage) svg.classList.add('anim');
         play(medal, [{transform: 'scale(.6)'}, {transform: 'scale(1.1)', offset: .55}, {transform: 'scale(1.1)', offset: .7}, {transform: 'scale(1)'}], {duration: 540, easing: C});
         flash(medal);
         sfx('medal', {pitch: award.tier === 'plain' ? 1 : 1.12});
         if (award.tier !== 'plain' || award.debut) medal.classList.add('go');
-      }, 360);
+      }, 360 + lead);
       later(() => {
         name.style.opacity = 1;
         play(name, [{transform: 'scaleX(.2)', opacity: 0}, {transform: 'scaleX(1)', opacity: 1}], {duration: 300, easing: B});
@@ -415,18 +426,32 @@
           play(seal, [{transform: 'scale(2.2) rotate(-30deg)', opacity: 0}, {transform: 'scale(.9) rotate(-8deg)', opacity: 1, offset: .6}, {transform: 'scale(1) rotate(-8deg)'}], {duration: 380, easing: D});
           later(() => sfx('stamp'), 220);
         }
-      }, 620 + hold / 2);
-      if (award.tier === 'all') later(() => { play(medal, [{transform: 'scale(1)'}, {transform: 'scale(1.16)'}, {transform: 'scale(1)'}], {duration: 520, easing: B}); sfx('level'); }, 620 + hold / 2 + 380);
+      }, 620 + lead + hold / 2);
+      if (award.tier === 'all') later(() => { play(medal, [{transform: 'scale(1)'}, {transform: 'scale(1.16)'}, {transform: 'scale(1)'}], {duration: 520, easing: B}); sfx('level'); }, 620 + lead + hold / 2 + 380);
       later(() => {
         [teamLine, praise].forEach((el, i) => { if (el) { el.style.opacity = 1; play(el, [{opacity: 0, transform: 'translateY(8px)'}, {opacity: 1, transform: 'none'}], {duration: 280, delay: i * 80, easing: C}); } });
         meter.style.opacity = 1;
         finishMeter(meter, award, false);
-      }, 860 + hold);
+      }, 860 + lead + hold);
       if (opens) later(() => {
         opens.style.opacity = 1;
         play(opens, [{opacity: 0, transform: 'translateY(6px) scale(.96)'}, {opacity: 1, transform: 'none'}], {duration: 320, easing: B});
         sfx('tap');
-      }, 1300 + hold);
+      }, 1300 + lead + hold);
+    }
+
+    // 五块碎片（work.css 里的 sh1–sh5）从四周飞到各自的位置，一块一声
+    function gather(medal, key) {
+      return [[80, -90], [110, 50], [10, 120], [-110, 60], [-80, -90]].map(([x, y], i) => {
+        const shard = document.createElement('span');
+        shard.className = `shard sh${i + 1}`;
+        shard.innerHTML = medalSvg(key);
+        medal.append(shard);
+        play(shard, [{transform: `translate(${x}px,${y}px) rotate(${x / 2}deg) scale(.9)`, opacity: 0}, {transform: `translate(${x * .7}px,${y * .7}px) rotate(${x / 3}deg) scale(1)`, opacity: 1, offset: .4}, {transform: 'none', opacity: 1}],
+          {duration: 480, delay: i * 80, easing: D, fill: 'both'});
+        later(() => sfx('piece', {n: i + 1}), 470 + i * 80);
+        return shard;
+      });
     }
 
     // 称号：印章从高处砸下来，停一下，横向小震
@@ -505,7 +530,7 @@
       showItem();
       // 一个播完、停一拍再下一个；越稀有停得越久
       const item = queue[index];
-      const wait = item.type === 'title' ? 2300 : item.tier === 'all' ? 4300 : {plain: 1900, new: 2500, row: 3400}[item.tier] + (item.debut ? 400 : 0);
+      const wait = item.type === 'title' ? 2300 : item.tier === 'all' ? 4300 : {plain: 1900, new: 2500, row: 3400}[item.tier] + (item.debut ? 400 : 0) + (item.stage ? 520 : 0);
       if (index < queue.length - 1) later(() => { index += 1; next(); }, wait);
     }
 

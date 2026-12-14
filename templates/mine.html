@@ -23,7 +23,7 @@
 {%- else -%}{% set ball = '大家一起完成了' if many else '完成了' %}{%- endif -%}
 <a class="mrow{{ ' sub' if sub }}" href="{{ url_for('detail', task_id=task.id) }}">{{ medal(medal_key(task)) }}
   <div class="mrow-main">{% if team %}{{ big_tag('大任务') }}{% elif sub %}{{ big_tag('分工') }}{% elif task.big_title %}{{ big_tag(task.big_title) }}{% endif %}<b>{{ task.title }}</b>
-    <p>{% if task.status == 'active' and task.state_kind == 'return' %}<em class="ev-tag return">退回修改</em>{{ task.return_reason }}{% elif task.last_kind %}<em class="ev-tag {{ task.last_kind }}">{{ kinds.get(task.last_kind, '动态') }}</em>{{ who }}：{{ task.last_body }}{% else %}{{ task.created_at|md }} 发布{% endif %}</p></div>
+    <p>{% if task.status == 'active' and task.state_kind == 'return' %}<em class="ev-tag return">退回修改</em>{{ task.return_reason|plain|truncate(120) }}{% elif task.last_kind %}<em class="ev-tag {{ task.last_kind }}">{{ kinds.get(task.last_kind, '动态') }}</em>{{ who }}：{{ task.last_body|plain|truncate(120) }}{% else %}{{ task.created_at|md }} 发布{% endif %}</p></div>
   <span class="st {{ task.status }}"><i></i>{{ ball }}</span>{{ due(task) }}</a>
 {%- endmacro %}
 <div class="wrap mine">
@@ -39,7 +39,7 @@
   {% for key, title, note in [
     ('yours', '轮到你', '你在做的（包括一起做的大任务）、被退回要改的、等你验收的'),
     ('waiting', '等对方', '你提交了等验收，或者别人正在做你发布的任务'),
-    ('unclaimed', '你发布的，还没人认领', '可以在讨论区补充说明，系统也会推荐给合适的同学'),
+    ('unclaimed', '你发布的，还没人认领', '说明不清楚可以点进去改，系统也会推荐给合适的同学'),
     ('done', '已完成', '最近 10 个')] %}
   <section class="mine-group">
     <h2 class="sec">{{ title }}<span>{{ groups[key]|length }}</span><small>{{ note }}</small></h2>

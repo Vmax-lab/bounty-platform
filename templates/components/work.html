@@ -1,0 +1,33 @@
+{% from 'components/icon.html' import icon %}
+{% from 'components/medal.html' import medal_pieces %}
+{% from 'components/ui.html' import ava %}
+
+{# 正文：认一部分 Markdown；太长先折起来，不用脚本也能展开 #}
+{% macro rich_body(text, cls='') -%}
+<div class="rt{{ ' ' ~ cls if cls }}{{ ' folded' if text is long_text }}">{{ text|rich }}</div>
+{%- if text is long_text %}<label class="unfold-box"><input type="checkbox" class="sr-only"><span></span></label>{% endif %}
+{%- endmacro %}
+
+{# 攒了几块碎片，下一块补在哪 #}
+{% macro piece_row(state, key) -%}
+<div class="piece-row">{{ medal_pieces(key, state.have, next=true) }}
+  <div><b>「{{ medals[key].name }}」碎片 <span class="num">{{ state.have }} / {{ state.size }}</span></b><small>再交 {{ state.left }} 次拼成一枚，+{{ task_xp(key) }} 经验</small></div></div>
+{%- endmacro %}
+
+{% macro work_tab(task_id, key, label, count, view) -%}
+<a href="{{ url_for('detail', task_id=task_id, view=key) }}#work" data-open-pane="{{ key }}"{% if key == view %} aria-current="true"{% endif %}>{{ label }}{% if count %}<span class="num">{{ count }}</span>{% endif %}</a>
+{%- endmacro %}
+
+{# 成果一条：一次交付，或者一次验收 / 退回 #}
+{% macro result_item(item) -%}
+{% if item.type == 'verdict' %}
+<li class="verdict {{ item.kind }}"><em class="ev-tag {{ item.kind }}">{{ '验收通过' if item.kind == 'accept' else '退回修改' }}</em><div><span>{{ item.name }} · {{ item.created_at|date }}</span>{% if item.body != '成果验收通过。' %}{{ rich_body(item.body) }}{% endif %}</div></li>
+{% else %}
+{% set others = item.people|rejectattr('id', 'equalto', item.user_id)|map(attribute='name')|list %}
+<li class="result">{{ ava(item.name, item.user_id) }}<div>
+  <div class="ev-meta"><b>{{ item.name }}</b>{% if others %}<span>和 {{ others|join('、') }}</span>{% endif %}{% if item.via == 'cli' %}<span class="ai-tag" title="从命令行交的">AI</span>{% endif %}{% if item.final %}<em>全部做完</em>{% endif %}
+    {% if item.people %}<strong class="gain">碎片 +1</strong>{% endif %}<time>{{ item.created_at|date }}</time></div>
+  {{ rich_body(item.body) }}
+</div></li>
+{% endif %}
+{%- endmacro %}

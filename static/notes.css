@@ -13,7 +13,7 @@
 .ngrid.theirs{grid-template-rows:auto;grid-template-areas:"log side"}
 .jot{grid-area:jot}
 .log{grid-area:log}
-.nside{grid-area:side;display:grid;gap:18px}
+.nside{grid-area:side;display:grid;grid-template-columns:minmax(0,1fr);gap:18px;min-width:0}
 
 /* ---------- 记一笔：第一行就是标题 ---------- */
 .jot{padding:16px 20px 14px;transition:box-shadow 200ms var(--arrive)}
@@ -81,11 +81,6 @@
 .tlink:hover{color:var(--blue-text)}
 .ent-h{margin-top:1px;font-size:15.5px;font-weight:800;line-height:1.6;overflow-wrap:anywhere}
 .ent-d{margin-top:2px;max-width:64ch;font-size:14px;line-height:1.75;color:var(--ink-2);overflow-wrap:anywhere}
-.ent-d p+p,.ent-d pre{margin-top:6px}
-.ent-d code{padding:1px 5px;border-radius:5px;background:var(--ground);font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.ent-d pre{overflow:auto;padding:10px 12px;border-radius:10px;background:var(--ink);color:#F2F3F5}
-.ent-d pre code{padding:0;background:none;color:inherit}
-.ent-d a{color:var(--blue-text);text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
 .ent-d.folded{max-height:5.25em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 60%,transparent);mask-image:linear-gradient(#000 60%,transparent)}
 .unfold{margin-top:2px;padding:0;border:0;background:none;font-size:12.5px;font-weight:800;color:var(--blue-text);cursor:pointer}
 .mref{color:var(--blue-text);font-weight:800}

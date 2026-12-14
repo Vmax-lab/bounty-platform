@@ -55,6 +55,29 @@ class Fixture(unittest.TestCase):
 
 
 class APITest(Fixture):
+    def test_results_phases_and_edits(self):
+        tid = self.call('/tasks', data={**self.data, 'kind': 'team', 'members': [2, 3]}, status=201)['id']
+        path = f'/tasks/{tid}'
+        got = self.call(path + '/deliveries', uid=2, data={'body': '第一段', 'people': [3]}, status=201)
+        self.assertEqual((got['status'], got['reward']['key'], got['reward']['have'], got['reward']['left']), ('active', 'standard-normal', 1, 4))
+        self.assertEqual((got['deliveries'][0]['body'], got['deliveries'][0]['via']), ('第一段', 'cli'))
+        self.call(path + '/deliveries', uid=1, data={'body': '没在做'}, status=400)
+        self.call(path + '/deliveries', uid=2, data={'body': '一段', 'people': 'ann'}, status=400)
+
+        def patch_task(uid, data, status=200):
+            response = self.api.patch('/api/v1' + path, json=data, headers={'Authorization': 'Bearer ' + self.tokens[uid]})
+            self.assertEqual(response.status_code, status, response.text)
+            return response.json.get('data')
+        self.assertEqual(patch_task(1, {'title': '新标题', 'tags': ['讲解', '代码']})['title'], '新标题')
+        patch_task(2, {'title': '抢改'}, 400)
+        patch_task(1, {}, 400)
+        self.call(path + '/phase', data={'deadline': '2099-01-01T00:00:00'}, status=400)
+        follow = self.call(path + '/phase', data={'deadline': '2099-01-01T00:00:00Z', 'body': '辛苦'}, status=201)
+        self.assertEqual((follow['title'], follow['status'], len(follow['members'])), ('新标题（第 2 期）', 'active', 2))
+        self.assertEqual(self.call(path)['status'], 'done')
+        done = self.call(f"/tasks/{follow['id']}/actions", uid=2, data={'action': 'submit', 'body': '完成', 'people': [3]})
+        self.assertEqual((done['status'], done['reward']['have']), ('review', 2))
+
     def test_assignment_extension_and_review_use_existing_roles(self):
         task = self.call('/tasks', data={**self.data, 'assignee': 2, 'owner_id': 3, 'future_option': True}, status=201)
         tid = task['id']; path = f'/tasks/{tid}'
@@ -182,6 +205,26 @@ class CLITest(Fixture):
         self.assertEqual(self.command('logout')[0], 0)
         self.assertEqual(self.command('me')[0], 3)
         self.assertNotIn(self.url, json.loads(self.config.read_text())['tokens'])
+
+    def test_results_edit_phase_and_delete_from_the_command_line(self):
+        ann = self.tokens[2]
+        self.command('login', '--token-stdin', stdin=self.tokens[1])
+        tid = str(self.command('task', 'create', '--kind', 'team', '--member', '2', '--member', '3', '--input', '-',
+                               stdin=json.dumps(self.data))[1]['data']['id'])
+        code, result, _ = self.command('task', 'deliver', tid, '--with', '3', '--body', '第一段', token=ann)
+        self.assertEqual((code, result['data']['reward']['have']), (0, 1), result)
+        out = io.StringIO()
+        with patch.dict(os.environ, {'MISSION_TOKEN': ann}), contextlib.redirect_stdout(out):
+            main(['--server', self.url, '--config', str(self.config), 'task', 'show', tid])
+        self.assertIn('[阶段成果]  worker：第一段', out.getvalue())
+        self.assertEqual(self.command('task', 'edit', tid, '--title', '抢改', token=ann)[0], 4)
+        code, result, _ = self.command('task', 'edit', tid, '--title', '新标题', '--tag', '代码')
+        self.assertEqual((code, result['data']['title'], result['data']['tags']), (0, '新标题', ['代码']))
+        code, result, _ = self.command('task', 'phase', tid, '--deadline', '2099-01-01T00:00:00Z', '--body', '辛苦')
+        self.assertEqual((code, result['data']['title']), (0, '新标题（第 2 期）'))
+        follow = str(result['data']['id'])
+        self.assertEqual(self.command('task', 'delete', follow, token=ann)[0], 4)
+        self.assertTrue(self.command('task', 'delete', follow)[1]['data']['deleted'])
 
     def test_offline_schema_usage_errors_and_server_isolation(self):
         self.assertEqual(self.command('schema')[1]['data']['version'], 1)

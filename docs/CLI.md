@@ -46,11 +46,14 @@ mission task list --kind team
 mission task show 12
 mission task events 12 --limit 50
 mission task claim 12
-mission task submit 12 --body-file deliverable.md
+mission task deliver 12 --body '基线跑通了，代码在 exp/base-a'   # 做出一段就交，得一块勋章碎片
+mission task submit 12 --body-file deliverable.md               # 全部做完
 mission task return 12 --body '补充边界样例'
 mission task accept 12 --body '结果完整'
 mission task comment 12 --body-file -
 ```
+
+`deliver` 交一段阶段成果，任务接着做；`submit` 表示全部做完，等发布者验收（只有发布者自己在做时直接完成）。两者都可以用 `--with 成员编号` 带上一起做的人，每交一次各得一块勋章碎片，同一种攒齐 5 块拼成一枚。返回的 `reward` 写明是哪种（`key`、`name`）、手上有几块（`have`）、还差几块（`left`），`medal` 为真表示这次刚好拼成。
 
 `members` 返回已进入 Mission 的成员及本地业务编号，不读取身份目录里的所有账号。使用返回的编号指定成员，不猜测用户名对应的 ID。列表通过 `limit`/`offset` 分页，JSON 中 `next_offset` 为下一页起点；历史通过 `after` 分页，`next_after` 为空表示结束。任务详情只附最近 50 条历史，完整历史用 `task events` 获取。
 
@@ -68,7 +71,10 @@ mission task join 15
 mission task leave 15
 mission task split 15 --title '准备例题' --tag 讲解 --kind standard-normal --body '三道图论题'
 mission task accept 15 --credit 2 --credit 3
+mission task phase 15 --deadline '2027-02-20T18:00:00+08:00' --body '第一期辛苦了'
 mission task clap 15
+mission task edit 15 --title '准备第二场例题' --tag 讲解
+mission task delete 15                                          # 移入回收站，7 天内可在网页恢复
 ```
 
 `task.json` 示例：
@@ -87,7 +93,7 @@ mission task clap 15
 
 默认发布小任务，分量 `standard`、紧急程度 `normal`；分量还可选 `light`、`major`，紧急程度还可选 `urgent`。`--input -` 从标准输入读取 JSON，显式命令参数覆盖文件中同名字段。截止时间必须包含时区，避免 AI 将本地时间当成服务器时间；支持 `Z`。示例日期按实际任务调整。
 
-小任务不限人数：`claim` 和 `join` 都是加入，有人在做也能加入；在做的人都能提交、`leave` 退出；验收时可用 `--credit` 选发给谁，未传时发给所有在做的人。`--team-size` 只对大任务有效。发布时用 `--member` 指定一个或几个人（旧的 `--assignee` 也当作指定一个人），不能指定自己；发布者想参与用 `--join-self`。`--assignee-id` 查询某人在做的任务。分工的 `--kind` 为勋章类型，例如 `light-normal`、`major-urgent`；不是任务类型。没有增加任务删除、任意转派或管理员操作。
+小任务不限人数：`claim` 和 `join` 都是加入，有人在做也能加入；在做的人都能提交、`leave` 退出；验收时可用 `--credit` 选发给谁，未传时发给所有在做的人。`--team-size` 只对大任务有效。发布时用 `--member` 指定一个或几个人（旧的 `--assignee` 也当作指定一个人），不能指定自己；发布者想参与用 `--join-self`。`--assignee-id` 查询某人在做的任务。分工的 `--kind` 为勋章类型，例如 `light-normal`、`major-urgent`；不是任务类型。`phase` 给大任务收一期：现在就发勋章，并开出下一期，成员和没做完的分工转过去；返回的是下一期任务。`edit` 只改标题、说明、交付要求、项目和标签，`--tag` 会换掉原来的标签。修改和删除只有发布者能做。没有转派或管理员操作。
 
 ## 延期
 
@@ -179,7 +185,10 @@ mission task create --input - --json < task.json
 | `GET/POST /todos`、`POST /todos/{id}` | 自己的待办：列、加（title、task_id、private）、改状态（todo、doing、done、dropped） |
 | `GET /tasks/{id}`、`/tasks/{id}/events` | 详情和交付历史 |
 | `POST /tasks` | 发布；字段见上面的 JSON，支持 assignee、members、team_size、join_self |
-| `POST /tasks/{id}/actions` | `action` 为 claim/join/leave/submit/accept/return/comment，正文为 body，发奖名单为 credit |
+| `PATCH /tasks/{id}` | 发布者修改 title、description、requirements、project、tags，只传要改的 |
+| `POST /tasks/{id}/actions` | `action` 为 claim/join/leave/submit/accept/return/comment，正文为 body，发奖名单为 credit，submit 可带一起做的人 people |
+| `POST /tasks/{id}/deliveries` | 交阶段成果：body，可选 people；返回任务和 reward |
+| `POST /tasks/{id}/phase` | 大任务收一期：deadline，可选 body、credit；返回下一期任务 |
 | `POST /tasks/{id}/extensions/{move}` | move 为 ask/approve/reject/push，字段 deadline、body |
 | `POST /tasks/{id}/pieces` | 拆分工：title、note、tag、kind，可选 deadline |
 | `POST /tasks/{id}/clap` | 鼓掌 |

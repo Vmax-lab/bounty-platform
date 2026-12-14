@@ -30,5 +30,10 @@ def task_xp(key):
     return base + base // 2 if urgency == 'urgent' else base
 
 
+def award_xp(row):
+    """一枚勋章带来的经验；碎片拼成的和做完任务得到的一样。"""
+    return task_xp(row['medal_key']) + row['bonus']
+
+
 def cold_bonus(key):
     return round(task_xp(key) * COLD_BONUS)
