@@ -6,23 +6,17 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 from urllib.parse import unquote
-from flask import Flask, abort, flash, g, redirect, render_template, render_template_string, request, session, url_for, jsonify
+from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for, jsonify
 from werkzeug.security import check_password_hash, generate_password_hash
-from bounty import alerts, archive, blocks, cleanup, discover, extend, games, notes, progress, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks
+from bounty import alerts, archive, art, blocks, cleanup, discover, extend, games, home, notes, private, progress, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks
 from bounty.db import connect, initialize
 from bounty.honors import COLD_DAYS, EFFORT, IMPORTANCE, URGENCY, MEDALS, award_xp, cold_bonus, medal_key, task_xp
-from bounty.service import (CATEGORIES, STATUSES, KINDS, MAX_INTERESTS, MAX_TEAM, TEAM_TZ, InvalidAction, act, clap,
-                            create_task, dismiss, is_cold, now, on_own, required, set_interests, waited_days, zone)
+from bounty.service import (CATEGORIES, STATUSES, KINDS, MAX_INTERESTS, MAX_TEAM, PLACES, TEAM_TZ, InvalidAction, act, clap,
+                            create_task, crumb, dismiss, is_cold, now, on_own, plain_title, required, set_interests, short_title,
+                            waited_days, zone)
 
 PAGE_SIZE = 12
-# 轮到这个人的事（表别名 t，参数 :me）：自己加入了在做的任务、等他验收或回复延期的任务
-# （自己发布的，以及自己发布的大任务里拆出去、交上来的分工）
-CHECKER = alerts.CHECKER
-MY_TURN = f'''(t.deleted_at IS NULL AND ((t.status='active' AND t.id IN (SELECT task_id FROM task_members WHERE user_id=:me))
-    OR (t.status='review' AND {CHECKER.format(" AND status<>'done'")})
-    OR (t.status='active' AND EXISTS (SELECT 1 FROM extensions x WHERE x.task_id=t.id AND x.status='pending')
-        AND {CHECKER.format('')}
-        AND (t.parent_id IS NULL OR t.id NOT IN (SELECT task_id FROM task_members WHERE user_id=:me)))))'''
+FILTERS = ('q', 'tag', 'category', 'project', 'status', 'effort', 'place', 'medal', 'unlock', 'scope')   # 带了这些就是在找任务
 
 
 def due_label(deadline):
@@ -159,7 +153,8 @@ def create_app(config=None):
                                  task_xp=progress.task_xp, praise_options=PRAISE, due_label=due_label, tag_look=tag_look,
                                  max_interests=MAX_INTERESTS, local_now=lambda: datetime.now(g.tz), offer_xp=offer_xp,
                                  cold_days=cold_days, is_cold=is_cold, title_names=titles.BY_KEY,
-                                 block_data=blocks.page_data(), wave_art=teams.wave_art)
+                                 block_data=blocks.page_data(), wave_art=teams.wave_art,
+                                 places=PLACES, plain_title=plain_title, big_field=teams.field, sea=art.sea, poster=art.poster)
 
     def page_url(**changes):
         """Same page, same filters, with a few changed; empty values drop out of the URL."""
@@ -170,7 +165,7 @@ def create_app(config=None):
 
     @app.context_processor
     def context():
-        extra = dict(current_time=now(), mailbox=0, me=None, my_turn=0, play_new=0, my_title=None)
+        extra = dict(current_time=now(), mailbox=0, me=None, play_new=0, my_title=None)
         if g.get('user'):
             with database() as db:
                 # 信箱里装三种东西：还没拆的勋章，刚解锁、还没庆祝过的称号，和还没看过的勋章碎片
@@ -180,8 +175,6 @@ def create_app(config=None):
                 extra['play_new'] = unlocks.new_count(db, g.user['id'])
                 extra['my_title'] = titles.chosen_title(db, g.user['id'])
                 extra['me'] = progress.person_progress(db, g.user['id'])
-                # 轮到我的事：我在做的、等我验收的
-                extra['my_turn'] = db.execute(f'SELECT COUNT(*) FROM tasks t WHERE {MY_TURN}', dict(me=g.user['id'])).fetchone()[0]
         return extra
 
     def local(value):
@@ -192,10 +185,16 @@ def create_app(config=None):
     def date(value):
         return f'{local(value):%m/%d %H:%M}' if value else ''
 
+    app.jinja_env.filters.update(short=short_title, crumb=crumb)
+
     @app.template_filter('md')
     def month_day(value):
         moment = local(value) if value else None
         return f'{moment.month}/{moment.day}' if moment else ''
+
+    @app.template_filter('clock')
+    def clock(value):
+        return f'{local(value):%H:%M}'
 
     def back():
         # Only follow a referrer from this same site, so a crafted Referer cannot bounce people elsewhere.
@@ -241,26 +240,52 @@ def create_app(config=None):
     @app.get('/')
     @login_required
     def index():
+        """发现：什么事等我、哪里缺人手、大家在推进什么。带着筛选条件来的，是在找任务。"""
+        if any(name in request.args for name in FILTERS):
+            return find_tasks()
+        where = request.args.get('need', '')
+        uid = g.user['id']
+        with database() as db:
+            chosen = [row['tag'] for row in db.execute('SELECT tag FROM interests WHERE user_id=? ORDER BY rowid', (uid,))]
+            bits = {key: state for key, state in stages.all_pieces(db, uid).items() if state['have']}
+            seen = private.see(db, uid)
+            hand, needs = home.turn(db, uid, g.tz), home.needs(db, uid, where, chosen)
+            # 离拼成最近的那一枚；还没有碎片时，说手上第一件事能攒的那种
+            key = max(bits, key=lambda key: bits[key]['have'], default=medal_key(hand[0]) if hand else None)
+            return render_template(
+                'index.html', hand=hand, needs=needs, moving=home.moving(db, uid),
+                where=where, where_labels=home.WHERE, chosen=chosen, feed=discover.team_feed(db, uid, 10),
+                directions=sorted((dict(item, count=needs['tags'][item['tag']]) for item in discover.directions(db, chosen, uid)),
+                                  key=lambda item: not (item['chosen'] or item['count'])),   # 有活的方向排前面
+                bit=dict(stages.pieces(db, uid, key), key=key) if key else None, notes=clap_notes(db),
+                open_total=db.execute(f'SELECT COUNT(*) FROM tasks t WHERE {teams.CAN_TAKE} AND {teams.NOT_IN} AND {seen}', (uid,)).fetchone()[0],
+                done_total=db.execute(f"SELECT COUNT(*) FROM tasks t WHERE status='done' AND parent_id IS NULL AND deleted_at IS NULL AND {seen}").fetchone()[0],
+                archived_count=archive.archived_count(db, uid))
+
+    def find_tasks():
+        """找任务：搜索、按标签、项目、时间、在哪做筛。"""
         scope = request.args.get('scope', 'all')
         tag = request.args.get('tag') or request.args.get('category', '')
-        project, query, effort = (request.args.get(k, '') for k in ('project', 'q', 'effort'))
+        project, query, effort, place, medal = (request.args.get(k, '') for k in ('project', 'q', 'effort', 'place', 'medal'))
         status = request.args.get('status', 'open')
         unlock = request.args.get('unlock') == '1'
-        batch, want_batch = (int(value) if value.isdigit() else 0
-                             for value in (request.args.get('batch', '0'), request.args.get('wb', '0')))
+        page = int(request.args['page']) if request.args.get('page', '').isdecimal() else 1
         ts = now()
-        clauses, params = ['t.parent_id IS NULL', 't.deleted_at IS NULL'], []   # 大任务拆出来的分工只在大任务里面列
-        if scope in ('published', 'claimed'):
-            if scope == 'published':
-                clauses.append('t.owner_id=?'); params.append(g.user['id'])
-            else:   # 我接的：自己加入了在做的
-                clauses.append('t.id IN (SELECT task_id FROM task_members WHERE user_id=?)'); params.append(g.user['id'])
+        clauses, params = ['t.deleted_at IS NULL'], []
+        if status != 'open':   # 在做的、做完的分工在大任务里面看；没人接的分工和小任务一样列出来
+            clauses.append('t.parent_id IS NULL')
+        if scope == 'published':
+            clauses.append('t.owner_id=?'); params.append(g.user['id'])
+        elif scope == 'claimed':   # 我接的：自己加入了在做的
+            clauses.append('t.id IN (SELECT task_id FROM task_members WHERE user_id=?)'); params.append(g.user['id'])
         if tag:
             clauses.append('t.id IN (SELECT task_id FROM task_tags WHERE tag=?)'); params.append(tag)
         if project:
             clauses.append('t.project=?'); params.append(project)
-        if status == 'open':   # 能接手的：未过期、没人做的小任务，和还缺人的大任务
-            clauses.append(teams.JOINABLE)
+        if status == 'open':   # 能接手的：未过期、没人做的小任务和分工，和还缺人的大任务；自己已经在做的不算
+            clauses.append(teams.CAN_TAKE)
+            if scope != 'claimed':
+                clauses.append(teams.NOT_IN); params.append(g.user['id'])
         elif status in ('active', 'review'):
             clauses.extend(['t.status=?', 't.deadline>?']); params.extend([status, ts])
         elif status == 'done':
@@ -269,52 +294,42 @@ def create_app(config=None):
             clauses.append("(t.status='done' OR t.deadline>?)"); params.append(ts)
         if effort in IMPORTANCE:
             clauses.append('t.importance=?'); params.append(effort)
-        medal = request.args.get('medal', '')
+        if place in PLACES:
+            clauses.append('t.place=?'); params.append(place)
         if medal in MEDALS:
             importance, urgency = medal.split('-')
             clauses.extend(['t.importance=?', 't.urgency=?', 't.owner_id<>?', 't.deadline>?'])
             params.extend([importance, urgency, g.user['id'], ts])
         if query:
-            clauses.append('(t.title LIKE ? OR t.description LIKE ?)'); params.extend([f'%{query}%'] * 2)
+            clauses.append('(t.title LIKE ? OR t.brief LIKE ? OR t.description LIKE ?)'); params.extend([f'%{query}%'] * 3)
         with database() as db:
-            earned = discover.earned_keys(db, g.user['id'])
+            seen = private.see(db, g.user['id'])
+            clauses.append(seen)
             tasks = db.execute('SELECT t.*,u.name owner_name,b.title big_title,'
-                               '(SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people '
-                               'FROM tasks t JOIN users u ON u.id=t.owner_id LEFT JOIN tasks b ON b.id=t.parent_id' +
-                               (' WHERE ' + ' AND '.join(clauses) if clauses else '') +
-                               " ORDER BY t.status='done', t.urgency='urgent' DESC, t.deadline, t.id DESC", params).fetchall()
+                               '(SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people,'
+                               f'NOT {teams.NOT_IN} member '
+                               'FROM tasks t JOIN users u ON u.id=t.owner_id LEFT JOIN tasks b ON b.id=t.parent_id '
+                               'WHERE ' + ' AND '.join(clauses) +
+                               " ORDER BY t.status='done', t.urgency='urgent' DESC, t.deadline, t.id DESC", [g.user['id'], *params]).fetchall()
             if unlock:
+                earned = discover.earned_keys(db, g.user['id'])
                 tasks = [task for task in tasks if medal_key(task) not in earned]
             counts = {row['status']: row['n'] for row in db.execute(
-                "SELECT status,COUNT(*) n FROM tasks WHERE parent_id IS NULL AND deleted_at IS NULL AND (status='done' OR deadline>?) GROUP BY status",
+                f"SELECT status,COUNT(*) n FROM tasks t WHERE {seen} AND parent_id IS NULL AND deleted_at IS NULL AND (status='done' OR deadline>?) GROUP BY status",
                 (ts,))}
-            counts['open'] = db.execute(f'SELECT COUNT(*) FROM tasks t WHERE {teams.JOINABLE}').fetchone()[0]
-            archived_count = archive.archived_count(db)
+            counts['open'] = db.execute(f'SELECT COUNT(*) FROM tasks t WHERE {teams.CAN_TAKE} AND {teams.NOT_IN} AND {seen}', (g.user['id'],)).fetchone()[0]
             # 筛选条从现有任务里长出来：新标签、新项目一出现就能点
-            top_tags = [row['tag'] for row in db.execute('''SELECT tag,COUNT(*) n FROM task_tags JOIN tasks t ON t.id=task_id
-                WHERE t.deleted_at IS NULL AND t.status='open' AND t.deadline>? AND t.parent_id IS NULL
-                GROUP BY tag ORDER BY n DESC,tag LIMIT 10''', (ts,))]
-            projects = [row['project'] for row in db.execute('''SELECT project,MAX(created_at) latest FROM tasks
-                WHERE project IS NOT NULL AND deleted_at IS NULL GROUP BY project ORDER BY latest DESC''')]
-            tags_of = discover.tags_by_task(db)
-            lanes = picks_for(db, want_batch, batch)
-            hand = db.execute(f'SELECT t.* FROM tasks t WHERE {MY_TURN} AND t.parent_id IS NULL AND t.deadline>:now ORDER BY t.deadline LIMIT 3',
-                              dict(me=g.user['id'], now=ts)).fetchall()
-            big_list = teams.listing(db, g.user['id'])
-            feed = discover.team_feed(db, g.user['id'])
-            week = discover.week_summary(db, g.tz)
-            bundles = progress.team_bundles(db)
-            notes = clap_notes(db)
-            term = recap.term_of(datetime.now(timezone.utc))
-            term_left = recap.days_left(term)
-        zones = [tasks[i:i + PAGE_SIZE] for i in range(0, len(tasks), PAGE_SIZE)] or [[]]
-        unlockable = sum(1 for task in tasks if task['status'] == 'open' and medal_key(task) not in earned)
-        return render_template('index.html', tasks=tasks, zones=zones, scope=scope, tag=tag, project=project, status=status,
-                               query=query, effort=effort, unlock=unlock, batch=batch, want_batch=want_batch, counts=counts,
-                               archived_count=archived_count, hand=hand, feed=feed, week=week, bundles=bundles,
-                               earned_keys=earned, unlockable=unlockable, top_tags=top_tags, projects=projects,
-                               tags_of=tags_of, notes=notes, big_list=big_list, term=term, term_label=recap.label(term),
-                               term_left=term_left, **lanes)
+            top_tags = [row['tag'] for row in db.execute(f'''SELECT tag,COUNT(*) n FROM task_tags JOIN tasks t ON t.id=task_id
+                WHERE {teams.CAN_TAKE} AND {seen} GROUP BY tag ORDER BY n DESC,tag LIMIT 10''')]
+            projects = [row['project'] for row in db.execute(f'''SELECT project,MAX(created_at) latest FROM tasks t
+                WHERE {seen} AND project IS NOT NULL AND deleted_at IS NULL GROUP BY project ORDER BY latest DESC''')]
+            archived_count = archive.archived_count(db, g.user['id'])
+        pages = max(-(-len(tasks) // PAGE_SIZE), 1)
+        page = min(max(page, 1), pages)
+        return render_template('find.html', tasks=tasks[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], page=page, pages=pages,
+                               status=status, tag=tag, project=project, query=query, effort=effort, place=place,
+                               medal_filter=medal if medal in MEDALS else '', unlock=unlock, counts=counts, top_tags=top_tags,
+                               projects=projects, archived_count=archived_count)
 
     def clap_notes(db):
         """鼓掌的回声：自上次来过之后，队友又为你完成的任务鼓了掌，就在首页留一张纸条（看过就收起来）。"""
@@ -330,33 +345,6 @@ def create_app(config=None):
                 writer.execute('UPDATE users SET notes_seen_at=? WHERE id=?', (now(), g.user['id']))
         return notes
 
-    def picks_for(db, want_batch=0, past_batch=0):
-        """The two recommendation lanes: what you picked as directions, and what you have done before. Never the same task twice."""
-        interests = [row['tag'] for row in db.execute('SELECT tag FROM interests WHERE user_id=? ORDER BY rowid', (g.user['id'],))]
-        want = discover.recommend(db, g.user['id'], batch=want_batch, lane='want') if interests else []
-        past = discover.recommend(db, g.user['id'], batch=past_batch, lane='past', exclude={pick['task']['id'] for pick in want})
-        chosen = discover.directions(db, interests)
-        chosen.sort(key=lambda option: not option['chosen'])   # 上次选的排在最前面，不用翻找
-        history = discover.past_tags(db, g.user['id'])
-        # 还没有任何和自己经历有关的推荐时，第二排叫「先上手试试」
-        starter = not history and not any(pick['reasons'][0][0] in ('skill', 'project', 'similar') for pick in past)
-        return dict(interests=interests, want=want, past=past, directions=chosen, history=history, starter=starter)
-
-    # 换一批、改方向、不感兴趣之后，只重画对应那一排推荐
-    LANE = "{% from 'components/picks.html' import lane_body %}{{ lane_body(lane, picks, interests) }}"
-
-    @app.get('/picks/<lane>')
-    @login_required
-    def lane_picks(lane):
-        if lane not in ('want', 'past'):
-            abort(404)
-        page, want_page = (int(value) if value.isdigit() else 0
-                           for value in (request.args.get('batch', '0'), request.args.get('wb', '0')))
-        with database() as db:
-            # 「按你做过的」要避开第一排此刻正显示的那几张，所以带上第一排翻到了第几批
-            lanes = picks_for(db, page if lane == 'want' else want_page, page if lane == 'past' else 0)
-        return render_template_string(LANE, lane=lane, picks=lanes[lane], interests=lanes['interests'])
-
     @app.post('/me/interests')
     @login_required
     def interests():
@@ -370,15 +358,18 @@ def create_app(config=None):
             return back()
         if wants_json:
             return jsonify(interests=tags)
-        return redirect(url_for('index') + '#dirs')
+        return redirect(url_for('index') + '#need')
 
     @app.get('/mine')
     @login_required
     def mine():
         with database() as db:
             groups = discover.my_tasks(db, g.user['id'])
-            my_archived = archive.archived_count(db, g.user['id'])
+            hand = home.turn(db, g.user['id'], g.tz, groups['yours'])   # 和首页是同一份，同一个顺序
+            my_archived = archive.archived_count(db, g.user['id'], mine=True)
             my_trash = archive.trash_count(db, g.user['id'])
+        ids = {task['id'] for task in hand}
+        groups.update(crews=[task for task in groups['yours'] if task['id'] not in ids], yours=hand)
         return render_template('mine.html', groups=groups, my_archived=my_archived, my_trash=my_trash)
 
     @app.route('/tasks/new', methods=['GET', 'POST'])
@@ -389,6 +380,7 @@ def create_app(config=None):
             payload = request.form.to_dict()
             payload['tags'] = ' '.join(request.form.getlist('tags') + [request.form.get('new_tags', '')])
             payload['members'] = request.form.getlist('members')
+            payload['viewers'] = request.form.getlist('viewers')
             payload.pop('assignee', None)   # 表单只有多选的 members
             try:
                 task_id = create_task(app.config['DATABASE'], g.user['id'], payload, g.tz)
@@ -404,26 +396,35 @@ def create_app(config=None):
                     message = '任务已发布，指定的人已经加进来了。'
                 else:
                     message = '任务已发布。'
+                if payload.get('private'):
+                    message = '私密任务已发布，只有你选的人看得到。' if payload['viewers'] or payload['members'] else '私密任务已发布，现在只有你自己看得到。'
                 flash(message, 'success')
                 return redirect(url_for('detail', task_id=task_id))
             except InvalidAction as error:
                 flash(str(error), 'error')
         with database() as db:
-            team_tags = tags.listing(db)
-            projects = [row['project'] for row in db.execute('SELECT DISTINCT project FROM tasks WHERE project IS NOT NULL AND deleted_at IS NULL ORDER BY project')]
+            team_tags = tags.listing(db, g.user['id'])
+            projects = stages.projects(db, g.user['id'])
             people = db.execute('SELECT id,name FROM users WHERE id<>? ORDER BY name', (g.user['id'],)).fetchall()
+            closed, viewers = request.form.get('private') == '1', request.form.getlist('viewers')
+            if request.method == 'GET' and request.args.get('from_note', '').isdigit():
+                # 私密任务上遇到的问题发成新任务：默认还是给那几个人看
+                note = db.execute('SELECT task_id FROM notes WHERE id=? AND user_id=?', (int(request.args['from_note']), g.user['id'])).fetchone()
+                chosen = private.people(db, note['task_id']) if note and note['task_id'] else None
+                if chosen:
+                    closed, viewers = True, [str(person['id']) for person in chosen]
         kind = request.form.get('kind') or ('team' if request.args.get('kind') == 'team' else 'solo')
         return render_template('new.html', team_tags=team_tags, projects=projects, picked=request.form.getlist('tags'),
-                               kind=kind, max_team=MAX_TEAM, people=people, picked_members=request.form.getlist('members'))
+                               kind=kind, max_team=MAX_TEAM, people=people, picked_members=request.form.getlist('members'), closed=closed, viewers=viewers)
 
     # ---------------- 团队共同维护标签 ----------------
     @app.get('/tags')
     @login_required
     def team_tags():
         with database() as db:
-            listing = tags.listing(db)
-            loose = [row['tag'] for row in db.execute('''SELECT DISTINCT x.tag FROM task_tags x JOIN tasks t ON t.id=x.task_id
-                WHERE t.deleted_at IS NULL AND t.status<>'done' AND x.tag NOT IN (SELECT name FROM org_tags) ORDER BY x.tag''')]
+            listing = tags.listing(db, g.user['id'])
+            loose = [row['tag'] for row in db.execute(f'''SELECT DISTINCT x.tag FROM task_tags x JOIN tasks t ON t.id=x.task_id
+                WHERE {private.see(db, g.user['id'])} AND t.deleted_at IS NULL AND t.status<>'done' AND x.tag NOT IN (SELECT name FROM org_tags) ORDER BY x.tag''')]
         return render_template('team_tags.html', listing=listing, loose=loose, note_limit=tags.NOTE_LIMIT)
 
     def tag_action(action, message):
@@ -490,6 +491,8 @@ def create_app(config=None):
             for person in team:
                 person['build'] = shown_builds.get(person['id'])
             bundles = progress.team_bundles(db)
+            week = discover.week_summary(db, g.tz)
+            feed = [item for item in discover.team_feed(db, g.user['id'], limit=12) if item['kind'] == 'done'][:6]
             interests = [row['tag'] for row in db.execute('SELECT tag FROM interests WHERE user_id=? ORDER BY rowid', (g.user['id'],))]
             title_board = titles.board(db, g.user['id'])
             bits = stages.all_pieces(db, g.user['id'])
@@ -523,7 +526,7 @@ def create_app(config=None):
                               praise=award['praise'] if award['praise'] and award['praise'] != '成果验收通过。' else '',
                               task=url_for('detail', task_id=award['task_id'])) for award in got])
         return render_template('honors.html', awards=awards, by_key=by_key, featured=featured, plate_medals=plate_medals,
-                               stats=stats, team=team, bundles=bundles, rows=progress.ROWS, case=case, bits=bits, interests=interests,
+                               stats=stats, team=team, bundles=bundles, week=week, feed=feed, rows=progress.ROWS, case=case, bits=bits, interests=interests,
                                title_board=title_board, term=recap.term_of(datetime.now(timezone.utc)), together=together,
                                my_build=shown_builds.get(g.user['id']))
 
@@ -625,9 +628,9 @@ def create_app(config=None):
     @login_required
     def big_list():
         with database() as db:
-            active = teams.listing(db, g.user['id'])
+            active = home.moving(db, g.user['id'])
             done = teams.listing(db, g.user['id'], ('done',))
-            archived_big = archive.archived_count(db, kind='team')
+            archived_big = archive.archived_count(db, g.user['id'], kind='team')
         return render_template('big_list.html', active=active, done=done, archived_big=archived_big)
 
     @app.get('/big/new')
@@ -641,13 +644,15 @@ def create_app(config=None):
     @app.post('/tasks/<int:task_id>/split')
     @login_required
     def split_task(task_id):
-        row = {key: request.form.get(key, '') for key in ('title', 'tag', 'kind', 'note', 'deadline')}
+        row = {key: request.form.get(key, '') for key in ('tag', 'kind', 'note', 'place', 'deadline')}
+        titles = [line for line in request.form.get('title', '').splitlines() if line.strip()]   # 一行一份
         try:
-            teams.split(app.config['DATABASE'], task_id, g.user['id'], row, g.tz)
-            flash(f'拆出了一份分工「{row["title"].strip()}」，谁都能接。', 'success')
+            teams.split_many(app.config['DATABASE'], task_id, g.user['id'], titles, row, g.tz)
+            flash(f'拆出了 {len(titles)} 份分工，谁都能接。' if len(titles) > 1 else f'拆出了一份分工「{titles[0].strip()}」，谁都能接。', 'success')
         except InvalidAction as error:
             flash(str(error), 'error')
-        return redirect(url_for('detail', task_id=task_id, view='pieces') + '#work')
+            return detail(task_id)   # 留在原地，填过的还在
+        return redirect(url_for('detail', task_id=task_id) + '#pieces')
 
     # ---------------- 縁側（游戏角）：全都随便玩；勋章解锁积木的颜色和零件、游戏的玩法和印章，解锁了就一直在 ----------------
     def json_error(error):
@@ -887,8 +892,7 @@ def create_app(config=None):
                     big = dict(big, members=teams.members_by_task(db, [big['id']])[big['id']])
             # 一起做的人、拆出来的分工（只有大任务有）和各自在做的人、这次发了勋章的人
             members = teams.members_by_task(db, [task_id])[task_id]
-            pieces = db.execute('''SELECT t.*,u.name owner_name FROM tasks t JOIN users u ON u.id=t.owner_id
-                WHERE t.parent_id=? AND t.deleted_at IS NULL ORDER BY t.id''', (task_id,)).fetchall() if team and not trashed else []
+            pieces = teams.shares(db, [task_id])[task_id] if team and not trashed else []
             piece_crews = teams.members_by_task(db, [piece['id'] for piece in pieces])
             credited = [dict(row) for row in db.execute('''SELECT h.user_id id,u.name,h.awarded_at FROM honors h
                 JOIN users u ON u.id=h.user_id WHERE h.task_id=? AND h.stage=0 ORDER BY h.user_id''', (task_id,))]
@@ -907,7 +911,6 @@ def create_app(config=None):
                 'SELECT 1 FROM honors h JOIN tasks t ON t.id=h.task_id WHERE h.user_id=? AND t.deleted_at IS NULL '
                 'AND (h.awarded_at<? OR (h.awarded_at=? AND h.task_id<?))',
                 (person['id'], person['awarded_at'], person['awarded_at'], task_id)).fetchone()]
-            piece_tags = discover.tags_by_task(db, [piece['id'] for piece in pieces])
             team_tags = [row[0] for row in db.execute('SELECT name FROM org_tags ORDER BY position,name')] if team else []
             ext_pending = None if trashed else extend.pending(db, task_id)
             ext_done = extend.approved(db, task_id)
@@ -917,11 +920,12 @@ def create_app(config=None):
             shame_candidates = shame.candidates(db, task, g.user['id']) if shame_can_manage else []
             shame_default_kind = shame.default_kind(db, task) if shame_can_manage else 'overdue'
             topics = talk.for_task(db, task_id)
+            chosen = private.people(db, task_id)   # 公开的任务是 None
             work = stages.board(db, task, events, g.user['id'])
             why = []
             if not trashed and task['owner_id'] != g.user['id'] and task['status'] in ('open', 'active'):
                 # 详情页按分量从高到低说理由（推荐卡上为了三张不重样，第一句会换）
-                why = next((pick['ranked'] for pick in discover.recommend(db, g.user['id'], limit=100)
+                why = next((pick['reasons'] for pick in discover.recommend(db, g.user['id'], limit=None)
                             if pick['task']['id'] == task_id), [])
         feedback = session.pop('task_feedback', None)
         if feedback and feedback['task_id'] != task_id:
@@ -933,8 +937,8 @@ def create_app(config=None):
         return render_template('detail.html', task=task, events=events, award=award, feedback=feedback, tags=tags, big=big,
                                claps=claps, new_kind=medal_key(task) not in earned, why=why[:3], newcomers=newcomers,
                                debuts=debuts, team=team, members=members, member=member, seat_open=seat_open,
-                               pieces=pieces, piece_crews=piece_crews, piece_tags=piece_tags, team_tags=team_tags,
-                               credited=credited, topics=topics, work=work, view=request.args.get('view', ''),
+                               pieces=pieces, piece_crews=piece_crews, team_tags=team_tags,
+                               credited=credited, topics=topics, chosen=chosen, work=work, view=request.args.get('view', ''),
                                on_own=on_own(task, big, [person['id'] for person in members]), ext_pending=ext_pending, ext_done=ext_done, ext_checker=ext_checker,
                                ext_ask=not trashed and task['status'] == 'active' and member and not ext_checker,
                                ext_push=not trashed and ext_checker and task['status'] in ('open', 'active'),
@@ -1011,7 +1015,7 @@ def create_app(config=None):
         except InvalidAction as error:
             flash(str(error), 'error')
         if action == 'comment':
-            return redirect(url_for('detail', task_id=task_id, view='talk') + '#work')
+            return redirect(url_for('detail', task_id=task_id, view='talk') + '#talk')
         return redirect(url_for('detail', task_id=task_id))
 
     @app.errorhandler(400)
@@ -1025,6 +1029,7 @@ def create_app(config=None):
     if app.config.get('TEAM_ACCOUNTS_DATABASE') or os.environ.get('TEAM_ACCOUNTS_DATABASE'):
         from bounty.team_auth import install
         install(app, app.config.get('TEAM_ACCOUNTS_DATABASE') or os.environ['TEAM_ACCOUNTS_DATABASE'])
+    private.install(app)
     from bounty.api import install as install_api
     install_api(app)
     talk.install(app)

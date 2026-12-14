@@ -28,36 +28,3 @@
 {% macro crew_art(task, n, cls='', fit='xMaxYMid slice', inside=false) -%}
 {{ wave_art(task.status, n, task.team_size or none, cls, fit, inside) }}
 {%- endmacro %}
-
-{# 大任务卡左下角：大任务的标志，右上角挂着这次每个人能拿的勋章 #}
-{% macro team_badge(key, status='open') -%}
-<div class="team-badge">{{ team_emblem('team-badge-mark', label='大任务') }}{{ medal(key, 'team-badge-medal', label=('每个人得了 ' if status == 'done' else '一起做的每个人得 ') ~ medals[key].name) }}</div>
-{%- endmacro %}
-
-{# 大任务卡：首页那一排和大任务列表用，样子和推荐卡一样 #}
-{% macro team_card(item, i=0) -%}
-{%- set key = medal_key(item) -%}{%- set left = due_label(item.deadline) -%}
-<article class="pick team-card{{ ' done' if item.status == 'done' }}" style="--i:{{ i }};--hue:{{ medals[key].hue }}">
-  <a class="cover" href="{{ url_for('detail', task_id=item.id) }}" aria-label="大任务：{{ item.title }}"></a>
-  <div class="pick-field">{{ crew_art(item, item.members|length) }}
-    <span class="sticker" style="--sticker:#1B1D2A"><i></i>{{ crew_text(item, item.members) }}</span>
-  </div>
-  {{ team_badge(key, item.status) }}
-  <div class="pick-body">
-    <span class="kicker">{% if item.project %}{{ item.project }}<span>·</span>{% endif %}{{ '想要 ' ~ item.team_size ~ ' 人' if item.team_size else '人数不限' }}{% if item.status == 'done' %}{% if item.pieces_done %}<span>·</span>{{ item.pieces_done }} 份分工{% endif %}{% elif item.pieces %}<span>·</span>分工 {{ item.pieces_done }}/{{ item.pieces }}{% if item.pieces_waiting %}，{{ item.pieces_waiting }} 份等人接{% endif %}{% endif %}<span>·</span>{% if item.status == 'done' %}{{ item.done_at|md }} 完成{% else %}<span class="{{ 'soon' if left[1] }}">{{ left[0] }}</span>{% endif %}</span>
-    <h3>{{ item.title }}</h3>
-    <p class="goal">{{ item.description|plain }}</p>
-    <div class="pick-foot">{{ ava(item.owner_name, item.owner_id) }}<span>{{ item.owner_name }}</span><span class="xp">每人 +{{ offer_xp(item) }} 经验</span>
-      {%- if item.joined %}<em class="big-flag yours">你在里面</em>
-      {%- elif item.status == 'done' %}
-      {%- elif item.open_seat and not item.mine %}<form method="post" action="{{ url_for('task_action', task_id=item.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-sm">加入</button></form>
-      {%- elif item.open_seat %}<form method="post" action="{{ url_for('task_action', task_id=item.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-line btn-sm">我也一起做</button></form>
-      {%- elif item.mine %}<em class="big-flag">你发布的</em>{% endif %}</div>
-  </div>
-</article>
-{%- endmacro %}
-
-{# 发一个新的大任务：一张虚线卡，跟在大任务卡后面补位 #}
-{% macro team_new() -%}
-<a class="pick-new" href="{{ url_for('new_task', kind='team') }}"><span class="plus">{{ icon('plus') }}</span><b>发大任务</b><small>要好几个人一起做的事，发出来等大家加入；发布者自己也能一起做</small></a>
-{%- endmacro %}

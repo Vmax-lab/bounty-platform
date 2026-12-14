@@ -4,11 +4,12 @@ import sqlite3
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import archive, cli_auth, discover, extend, notes, progress, stages, tags, talk, teams
+from . import archive, cli_auth, discover, extend, notes, private, progress, stages, tags, talk, teams
 from .db import connect
 from .service import InvalidAction, act, clap, create_task, edit_task, now, STATUSES
 
 api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
+SHORT_TITLE = 30   # 标题不超过这么多字，就当它本身是一句人话
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
 
 
@@ -37,6 +38,7 @@ def authenticate():
         if request.view_args and key in request.view_args:
             integer(request.view_args[key], key)
     g.cli_token = token
+    private.guard(database())
 
 
 @api.errorhandler(InvalidAction)
@@ -98,11 +100,14 @@ def task(db, task_id):
     row = db.execute('''SELECT t.*,o.name owner_name FROM tasks t JOIN users o ON o.id=t.owner_id
         WHERE t.id=? AND t.deleted_at IS NULL''', (task_id,)).fetchone()
     if not row:
-        abort(404, description='任务不存在。')
+        abort(404, description='任务不存在，或者没有开放给你。')
     result = dict(row)
     result['tags'] = discover.tags_by_task(db, [task_id])[task_id]
     result['members'] = teams.members_by_task(db, [task_id])[task_id]
     result['archived'] = archive.is_expired(row)
+    result['private'] = bool(row['private'])
+    if row['private']:
+        result['viewers'] = [dict(id=person['id'], name=person['name']) for person in private.people(db, task_id)]
     return result
 
 
@@ -140,7 +145,7 @@ def members():
 @api.get('/tags')
 def tag_list():
     with connect(database()) as db:
-        return ok(tags.listing(db))
+        return ok(tags.listing(db, g.user['id']))
 
 
 @api.get('/mine')
@@ -180,8 +185,8 @@ def task_list():
         clauses.append('t.id IN (SELECT task_id FROM task_tags WHERE tag=?)'); values.append(request.args['tag'])
     if request.args.get('q'):
         clauses.append('(t.title LIKE ? OR t.description LIKE ?)'); values.extend(['%' + request.args['q'] + '%'] * 2)
-    where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
     with connect(database()) as db:
+        where = ' WHERE ' + ' AND '.join([*clauses, private.see(db, g.user['id'])])
         total = db.execute('SELECT COUNT(*) FROM tasks t' + where, values).fetchone()[0]
         ids = [r[0] for r in db.execute('SELECT t.id FROM tasks t' + where + ' ORDER BY t.id DESC LIMIT ? OFFSET ?',
                                       [*values, limit, offset])]
@@ -219,7 +224,7 @@ def tag_text(data):
 @api.post('/tasks')
 def publish():
     data = payload()
-    fields = ('title', 'description', 'requirements', 'project', 'importance', 'urgency', 'kind')
+    fields = ('title', 'description', 'requirements', 'project', 'importance', 'urgency', 'kind', 'brief', 'place')
     values = {key: text(data, key) for key in fields if key in data}
     for key, value in dict(kind='solo', importance='standard', urgency='normal').items():
         values.setdefault(key, value)
@@ -234,8 +239,28 @@ def publish():
     if 'join_self' in data and not isinstance(data['join_self'], bool):
         raise InvalidAction('join_self 需要是 true 或 false。')
     values['join_self'] = '1' if data.get('join_self') else ''
+    values.update(who_sees(data))
+    say_it_plainly(values['title'], values.get('brief'))
     task_id = create_task(database(), g.user['id'], values, timezone.utc)
     return ok(detail(task_id), 201)
+
+
+def who_sees(data):
+    """private 和 viewers：给了名单就是私密的；只改名单或只改公开与否都行。什么都没给，返回空。"""
+    if 'private' in data and not isinstance(data['private'], bool):
+        raise InvalidAction('private 需要是 true 或 false。')
+    if 'private' not in data and 'viewers' not in data:
+        return {}
+    viewers = people(data, 'viewers')
+    if viewers and data.get('private') is False:
+        raise InvalidAction('公开的任务不用写 viewers；要限定谁能看，就把 private 设成 true。')
+    return dict(private=data.get('private', True), viewers=viewers)
+
+
+def say_it_plainly(title, brief):
+    """AI 写的标题常常是给自己看的；太长时要再给一句人话，页面上先显示这一句。标题本身够短就不用。"""
+    if len(title.strip()) > SHORT_TITLE and not (brief or '').strip():
+        raise InvalidAction(f'标题缩到 {SHORT_TITLE} 字以内，或者用 brief 再写一句给人看的话：要做什么、做完是什么样，不带编号、代码名和路径。')
 
 
 @api.post('/tasks/<int:task_id>/actions')
@@ -275,11 +300,15 @@ def phase(task_id):
 @api.patch('/tasks/<int:task_id>')
 def edit(task_id):
     data = payload()
-    values = {key: text(data, key) for key in ('title', 'description', 'requirements', 'project') if key in data}
+    values = {key: text(data, key) for key in ('title', 'brief', 'place', 'description', 'requirements', 'project') if key in data}
     if 'tags' in data:
         values['tags'] = tag_text(data)
+    if 'private' in data and 'viewers' not in data and data['private'] is True:   # 已经私密的，名单照旧
+        with connect(database()) as db:
+            data['viewers'] = [person['id'] for person in private.people(db, task_id) or ()]
+    values.update(who_sees(data))
     if not values:
-        raise InvalidAction('写上要改的内容：title、description、requirements、project 或 tags。')
+        raise InvalidAction('写上要改的内容：title、brief、place、description、requirements、project、tags、private 或 viewers。')
     edit_task(database(), task_id, g.user['id'], values)
     return ok(detail(task_id))
 
@@ -301,7 +330,8 @@ def extension(task_id, move):
 @api.post('/tasks/<int:task_id>/pieces')
 def split(task_id):
     data = payload()
-    values = {key: text(data, key) for key in ('title', 'note', 'tag', 'kind')}
+    values = {key: text(data, key) for key in ('title', 'brief', 'place', 'note', 'tag', 'kind')}
+    say_it_plainly(values['title'], values['brief'])
     values['deadline'] = deadline(data, optional=True)
     piece_id = teams.split(database(), task_id, g.user['id'], values, timezone.utc)
     return ok(detail(piece_id), 201)
@@ -403,7 +433,8 @@ def note_json(note):
 
 def one_note(note_id):
     with connect(database()) as db:
-        rows = db.execute(f"{notes.NOTE_SELECT} WHERE n.id=? AND (n.private=0 OR n.user_id=?)", (note_id, g.user['id'])).fetchall()
+        rows = db.execute(f"{notes.note_select(db, g.user['id'])} WHERE n.id=:id AND {notes.visible(db, g.user['id'])}",
+                          dict(id=note_id, viewer=g.user['id'])).fetchall()
         if not rows:
             abort(404, description='记录不存在。')
         return note_json(notes._decorate(db, rows, g.user['id'])[0])

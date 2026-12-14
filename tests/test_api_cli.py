@@ -120,6 +120,23 @@ class APITest(Fixture):
         with connect(self.path) as db:
             self.assertEqual([r[0] for r in db.execute('SELECT user_id FROM honors WHERE task_id=?', (task['id'],))], [2])
 
+    def test_long_titles_need_one_plain_sentence(self):
+        long = {**self.data, 'title': 'R07 设备固定命名、CAN 开机服务、左右身份核对与只读开机自检'}
+        self.assertIn('brief', self.call('/tasks', data=long, status=400)['message'])
+        made = self.call('/tasks', data={**long, 'brief': '给两只手臂起好名字', 'place': 'onsite', 'description': ''}, status=201)
+        self.assertEqual((made['brief'], made['place'], made['description']), ('给两只手臂起好名字', 'onsite', ''))
+        self.call('/tasks', data={**self.data, 'place': 'moon'}, status=400)
+        self.call('/tasks', data={**self.data, 'title': None}, status=400)
+        big = self.call('/tasks', data={**self.data, 'kind': 'team', 'members': [2]}, status=201)['id']
+        share = dict(title=long['title'], note='', tag='讲解', kind='light-normal')
+        self.call(f'/tasks/{big}/pieces', uid=2, data=share, status=400)
+        piece = self.call(f'/tasks/{big}/pieces', uid=2, data={**share, 'brief': '核对左右手', 'place': 'desk'}, status=201)
+        self.assertEqual((piece['brief'], piece['place']), ('核对左右手', 'desk'))
+        said = self.call(f'/tasks/{big}/actions', uid=2, data={'action': 'comment', 'body': '第 3 轮跑完'})
+        self.assertEqual(said['status'], 'active')
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT via FROM events WHERE body='第 3 轮跑完'").fetchone()[0], 'cli')
+
     def test_bearer_required_even_with_browser_cookie_and_web_csrf_stays(self):
         with self.browser.session_transaction() as session:
             session['user_id'] = 1
@@ -220,6 +237,17 @@ class CLITest(Fixture):
         self.assertEqual(self.command('task', 'edit', tid, '--title', '抢改', token=ann)[0], 4)
         code, result, _ = self.command('task', 'edit', tid, '--title', '新标题', '--tag', '代码')
         self.assertEqual((code, result['data']['title'], result['data']['tags']), (0, '新标题', ['代码']))
+        code, result, _ = self.command('task', 'edit', tid, '--brief', '办好这次分享', '--place', 'onsite')
+        self.assertEqual((code, result['data']['brief'], result['data']['place']), (0, '办好这次分享', 'onsite'))
+        code, result, _ = self.command('task', 'edit', tid, '--viewer', '2')
+        self.assertEqual((code, result['data']['private'], sorted(person['id'] for person in result['data']['viewers'])), (0, True, [1, 2, 3]), result)
+        self.assertEqual(self.command('task', 'edit', tid, '--public', '--private')[0], 2)
+        self.assertFalse(self.command('task', 'edit', tid, '--public')[1]['data']['private'])
+        hidden = self.command('task', 'create', '--input', '-', '--private', stdin=json.dumps(self.data))[1]['data']
+        self.assertEqual(([person['id'] for person in hidden['viewers']], self.command('task', 'show', str(hidden['id']), token=ann)[0]), ([1], 4))
+        code, result, _ = self.command('task', 'split', tid, '--title', '借教室', '--tag', '讲解', '--kind', 'light-normal',
+                                       '--place', 'onsite', '--brief', '借好周六下午的教室', '--body', '要有投影')
+        self.assertEqual((code, result['data']['brief'], result['data']['place']), (0, '借好周六下午的教室', 'onsite'), result)
         code, result, _ = self.command('task', 'phase', tid, '--deadline', '2099-01-01T00:00:00Z', '--body', '辛苦')
         self.assertEqual((code, result['data']['title']), (0, '新标题（第 2 期）'))
         follow = str(result['data']['id'])

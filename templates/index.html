@@ -1,192 +1,72 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
-{% from 'components/medal.html' import medal %}
-{% from 'components/ui.html' import ava, due, task_card, csrf, team_emblem %}
-{% from 'components/picks.html' import lane_body %}
-{% from 'components/directions.html' import direction_bar with context %}
-{% from 'components/team.html' import team_card, team_new %}
+{% from 'components/medal.html' import medal, medal_pieces %}
+{% from 'components/ui.html' import ava %}
+{% from 'components/plain.html' import need_card, big_card, lock %}
+{% from 'components/art.html' import wave_key, level_card, direction_bar with context %}
 {% block title %}发现 · 結 YUI{% endblock %}
 {% block body_class %}page-home{% endblock %}
-
 {% block content %}
 {% set hour = local_now().hour %}
-<div class="wrap home">
-  <section class="hello">
-    <div class="hello-text">
-      <h1>{{ '早上好' if 5 <= hour < 11 else '中午好' if 11 <= hour < 14 else '下午好' if 14 <= hour < 18 else '晚上好' }}，{{ g.user.name }}</h1>
-      <p>{% if unlockable %}有 <b>{{ counts.get('open', 0) }}</b> 个任务等人搭把手，其中 <b>{{ unlockable }}</b> 个能给你带来新勋章。{% else %}有 <b>{{ counts.get('open', 0) }}</b> 个任务等人搭把手。{% endif %}</p>
+{% set today = hand|selectattr('verb', 'equalto', 'today')|list|length %}
+{% set asks = hand|selectattr('verb', 'in', ['check', 'reply', 'redo'])|list|length %}
+{% set late = hand|selectattr('verb', 'equalto', 'late')|list|length %}
+{% set verbs = {'today': ('今天', 'red', '交成果'), 'check': ('验收', 'ink', '去验收'), 'reply': ('回复', 'ink', '去回复'),
+                'redo': ('要改', 'red', '去改'), 'doing': ('在做', 'blue', '交成果'), 'late': ('过期', 'grey', '去处理')} %}
+<div class="wrap m">
+  <header class="hi">
+    <div><p>{{ '早上好' if 5 <= hour < 11 else '中午好' if 11 <= hour < 14 else '下午好' if 14 <= hour < 18 else '晚上好' }}，{{ g.user.name }}</p>
+      <h1>{% if hand %}手上有<em data-count>{{ hand|length }}</em>件事{% if today %}，{{ today }} 件今天要{% elif asks %}，{{ asks }} 件等你回应{% endif %}{% else %}手上没有事，挑一件？{% endif %}</h1></div>
+    <div class="hi-me">
+      {% if mailbox %}<a class="mail-card" href="{{ url_for('honors') }}">{{ icon('mail') }}<span><b>有新勋章</b><small>去拆开看看</small></span></a>
+      {% elif bit %}<a class="next-card" href="{{ url_for('honors') }}#case">{{ medal_pieces(bit.key, bit.have, next=true) }}<span><b>{{ '再交' if bit.have else '交' }} {{ bit.left }} 次</b><small>拼成一枚「{{ medals[bit.key].name }}」</small></span></a>{% endif %}
+      {{ level_card() }}
     </div>
-    <div class="hello-me">
-      {% if mailbox %}
-      <a class="mail-card" href="{{ url_for('honors') }}">{{ icon('mail') }}<span><b>信箱里有 {{ mailbox }} 枚新勋章</b><small>去拆开看看</small></span></a>
-      {% endif %}
-      <a class="level-card" href="{{ url_for('honors') }}#case" aria-label="Lv.{{ me.level }} {{ me.name }}，勋章柜里 {{ me.total }} 枚勋章">
-        <span class="lv">Lv.{{ me.level }}</span>
-        <span class="level-text"><b>{{ me.name }}</b><small>再 {{ me.to_next }} 经验升到 Lv.{{ me.level + 1 }}</small></span>
-        <span class="bar" style="--p:{{ me.percent }}%"><i></i></span>
-        <span class="mini-case" aria-hidden="true">
-          {% for key in medals %}{% set n = me.counts[key] %}<span class="mc{{ ' got' if n }}" style="--i:{{ loop.index0 }}">{{ medal(key, ghost=not n) }}{% if n > 1 %}<b class="num">{{ n }}</b>{% endif %}</span>{% endfor %}
-          <em><b class="num">{{ me.total }}</b>枚</em>
-        </span>
-      </a>
-      {% if hand %}
-      <div class="hand"><span>手上的 {{ hand|length }} 件</span>
-        {% for task in hand %}<a href="{{ url_for('detail', task_id=task.id) }}"><span class="st {{ task.status }}"><i></i></span><span>{{ task.title }}</span><em>{{ '等你验收' if task.status == 'review' else due_label(task.deadline)[0] }}</em></a>{% endfor %}
-      </div>
-      {% endif %}
-    </div>
-  </section>
+  </header>
 
-  {% if notes or term_left <= 21 %}
-  <div class="pinboard">
-    {# 鼓掌的回声：上次来过之后，又有人为你完成的任务鼓掌。看过一次就收起来。 #}
-    {% for note in notes %}{% set names = note.names.split('、') %}
-    <a class="note-card" href="{{ url_for('detail', task_id=note.id) }}" style="--r:{{ [-2, 1.5, -1][loop.index0 % 3] }}deg;--i:{{ loop.index0 }}">
-      <i class="tape" aria-hidden="true"></i>{{ icon('clap') }}
-      <span><b>{{ names[:3]|join('、') }}{% if names|length > 3 %} 等 {{ names|length }} 人{% endif %}为你鼓掌</b>
-      <small>「{{ note.title }}」一共收到 {{ note.total }} 次鼓掌</small></span>
-    </a>
+  {% for note in notes %}{% set names = note.names.split('、') %}
+  <a class="echo" href="{{ url_for('detail', task_id=note.id) }}">{{ icon('clap') }}<span><b>{{ names[:3]|join('、') }}{% if names|length > 3 %} 等 {{ names|length }} 人{% endif %}为你鼓掌</b> · {{ note.title|short }}</span></a>
+  {% endfor %}
+
+  {% if hand %}
+  <div class="turn">
+    {% for task in hand[:3] %}{% set verb = verbs[task.verb] %}
+    <a href="{{ url_for('detail', task_id=task.id) }}" style="--i:{{ loop.index0 }}" data-enter><span class="verb v-{{ verb[1] }}"><em>{{ verb[0] }}</em>{{ medal(medal_key(task)) }}</span>
+      <span><b>{{ plain_title(task) }}{{ lock(task) }}</b><small>{% if task.verb == 'check' %}{{ task.last_name }} 交的{% elif task.verb == 'reply' %}想延期{% elif task.verb == 'redo' %}退回来了，看看要改什么{% elif task.verb == 'today' %}{{ task.deadline|clock }} 前{% else %}{{ due_label(task.deadline)[0] }}{% endif %}{% if task.big_title %} · {{ task.big_title|crumb }}{% endif %}</small></span>
+      <span class="btn{{ ' btn-line' if verb[1] in ('blue', 'grey') }}">{{ verb[2] }}</span></a>
     {% endfor %}
-    {% if term_left <= 21 %}
-    <a class="note-card recap-note" href="{{ url_for('recap_page') }}" style="--r:1deg;--i:{{ notes|length }}">
-      <i class="tape" aria-hidden="true"></i>{{ icon('book') }}
-      <span><b>{{ term_label }}还剩 {{ term_left }} 天</b><small>你的学期绘卷已经能看了 →</small></span>
-    </a>
-    {% endif %}
   </div>
+  {% if hand|length > 3 %}<a class="m-more" href="{{ url_for('mine') }}">还有 {{ hand|length - 3 }} 件{% if late %}，{{ late }} 件已经过期{% endif %}{{ icon('arrow') }}</a>{% endif %}
   {% endif %}
 
-  {# 大任务：好几个人一起做的任务。你在里面的、你发布的排前面，然后是还能加入的 #}
-  {% if big_list %}
-  <section class="lane lane-team" aria-labelledby="big-title">
-    <header class="sec-head">{{ team_emblem('sec-emblem') }}<h2 id="big-title">大任务</h2>
-      <span class="lane-why">好几个人一起做，做完每个人都拿勋章</span>
-      <a class="shuffle" href="{{ url_for('big_list') }}">全部 {{ big_list|length }} 个{{ icon('arrow') }}</a></header>
-    <div class="pick-row">{% for item in big_list[:3] %}{{ team_card(item, loop.index0) }}{% endfor %}{% if big_list|length < 3 %}{{ team_new() }}{% endif %}</div>
+  <section aria-labelledby="need">
+    <h2 id="need">缺人手
+      <nav class="seg2" aria-label="筛选"><a href="{{ url_for('index') }}#need"{% if not where %} aria-current="true"{% endif %}>全部 {{ needs.total }}</a>
+        {%- for key, label in where_labels.items() if needs.counts[key] or where == key %}<a href="{{ url_for('index', need=key) }}#need"{% if where == key %} aria-current="true"{% endif %}>{{ label }} {{ needs.counts[key] }}</a>{% endfor %}</nav></h2>
+    {{ direction_bar(directions, chosen) }}
+    {% if needs.tasks %}
+    <div class="need" data-need>{% for task in needs.tasks %}{{ need_card(task, hide=true, i=loop.index0) }}{% endfor %}</div>
+    {% else %}<div class="empty panel"><b>现在没有缺人的活</b><a class="btn btn-sm" href="{{ url_for('new_task') }}">{{ icon('plus') }}发布任务</a></div>{% endif %}
+    <div class="m-row">
+      <a class="m-more" href="{{ url_for('index', status='open') }}">全部能接的 {{ open_total }} 件{{ icon('arrow') }}</a>
+    </div>
+  </section>
+
+  {% if moving %}
+  <section aria-labelledby="push">
+    <h2 id="push">大家在推进<small class="key">{{ wave_key() }}</small></h2>
+    <div class="projs">{% for item in moving[:4] %}{{ big_card(item, item.state, loop.index0) }}{% endfor %}</div>
+    <div class="m-row"><a class="m-more" href="{{ url_for('big_list') }}">全部大任务 {{ moving|length }} 个{{ icon('arrow') }}</a></div>
   </section>
   {% endif %}
-
-  {{ direction_bar(directions, interests) }}
-
-  <section class="lane lane-want" aria-labelledby="want-title">
-    <header class="sec-head"><h2 id="want-title">按你选的方向</h2>
-      <span class="lane-why" data-want-tags>{% for tag in interests %}<span class="tag" style="--tone:{{ tag_look(tag).hue }}">{{ tag }}</span>{% endfor %}</span>
-      <a class="shuffle" href="{{ page_url(wb=want_batch + 1) }}#want-title" data-lane-more="want" data-batch="{{ want_batch }}" {% if not want %}hidden{% endif %}>{{ icon('shuffle') }}换一批</a></header>
-    {{ lane_body('want', want, interests) }}
-  </section>
-
-  <section class="lane lane-past" aria-labelledby="past-title">
-    <header class="sec-head"><h2 id="past-title">{{ '先上手试试' if starter else '按你做过的' }}</h2>
-      <span class="lane-why">{% if history %}你常做 {% for tag, n in history %}<span class="tag">{{ tag }}<i class="num">×{{ n }}</i></span>{% endfor %}{% elif not starter %}按你参与过的项目和手上的任务挑{% else %}做完第一个任务后，这一排会按你的经历来挑{% endif %}</span>
-      <a class="shuffle" href="{{ page_url(batch=batch + 1) }}#past-title" data-lane-more="past" data-batch="{{ batch }}" {% if not past %}hidden{% endif %}>{{ icon('shuffle') }}换一批</a></header>
-    {{ lane_body('past', past, interests) }}
-  </section>
 
   {% if feed %}
-  <div class="ticker" aria-label="团队动态">
-    {% set row %}{% for item in feed %}<a class="tk" href="{{ url_for('detail', task_id=item.task_id) }}">{{ ava(item.who) }}{% if item.kind == 'done' %}{{ item.who }} 完成了「{{ item.title }}」{{ medal(item.medal_key) }}{% if item.claps %}<em>鼓掌 {{ item.claps }}</em>{% endif %}{% else %}{{ item.who }} 发布了「{{ item.title }}」{% if item.medal_key.endswith('urgent') %}<em class="urgent">急</em>{% endif %}{% endif %}</a>{% endfor %}{% endset %}
-    <div class="ticker-in"><div>{{ row }}</div><div aria-hidden="true">{{ row }}</div></div>
+  <div class="ticker" aria-label="刚刚">
+    {% set row %}{% for item in feed %}<a class="tk" href="{{ url_for('detail', task_id=item.task_id) }}">{{ ava(item.who) }}<b>{{ item.who }}</b>{{ '做完了' if item.kind == 'done' else '发了' }}「{{ item.plain }}」{{ medal(item.medal_key) }}{% if item.claps %}<em>{{ item.claps }} 次鼓掌</em>{% endif %}</a>{% endfor %}{% endset %}
+    <div class="ticker-in"><div>{{ row }}</div><div aria-hidden="true" inert>{{ row }}</div></div>
   </div>
   {% endif %}
 
-  {% set b = bundles.current %}
-  <section class="bundle panel{{ ' is-done' if b.done }}" aria-labelledby="bundle-title">
-    <div class="bundle-art">
-      <svg viewBox="0 0 440 240" aria-hidden="true">
-        {% set shapes = [
-          '<circle cx="300" cy="96" r="70" fill="#E54465"/>',
-          '<rect x="150" y="120" width="104" height="104" fill="#2866B1"/>',
-          '<path d="M268 226A86 86 0 0 1 354 140V226Z" fill="#F2B700"/>',
-          '<path d="M80 226 150 156V226Z" fill="#00A27A"/>',
-          '<rect x="366" y="36" width="14" height="190" rx="7" fill="#00AEE0"/>',
-          '<circle cx="206" cy="78" r="18" fill="#1B1D2A"/>',
-          '<circle cx="404" cy="214" r="10" fill="#F39800"/>',
-          '<rect x="96" y="60" width="38" height="38" rx="2" fill="#00AEE0"/>'] %}
-        {% for shape in shapes %}<g class="piece{{ ' on' if loop.index <= bundles.pieces else '' }}" style="--i:{{ loop.index0 }}">{{ shape|safe }}</g>{% endfor %}
-      </svg>
-    </div>
-    <div class="bundle-body">
-      <span class="label">本周团队收集包</span>
-      <h2 id="bundle-title">{{ b.name }}<small>{{ b.count }} / {{ b.slots|length }}</small></h2>
-      <p>谁拿到勋章，就往包里放一枚。集满一包，左边的图就拼上一块；团队已经拼了 {{ bundles.pieces }} / {{ bundles.piece_count }} 块。</p>
-      <ol class="slots">
-        {% for slot in b.slots %}
-        <li class="slot{{ ' filled' if slot.honor }}">
-          {% if slot.honor %}{{ medal(slot.honor.medal_key) }}<small>{{ slot.honor.who }}</small>{% else %}<span class="slot-need">{{ slot.label }}</span><small>空着</small>{% endif %}
-        </li>
-        {% endfor %}
-      </ol>
-    </div>
-  </section>
-
-  <section class="browse" aria-labelledby="browse-title">
-    <div class="browse-main">
-      <header class="sec-head">
-        <h2 id="browse-title">{{ {'open': '全部可认领', 'active': '进行中', 'review': '待验收', 'done': '已完成'}.get(status, '全部任务') }}</h2><span class="count">{{ tasks|length }}</span>
-        <nav class="timeseg right" aria-label="想花多少时间">
-          <a href="{{ page_url(effort='') }}" {% if not effort %}aria-current="true"{% endif %}>不限</a>
-          {% for key, label in effort_labels.items() %}<a href="{{ page_url(effort=key) }}" {% if effort == key %}aria-current="true"{% endif %}>{{ medal(key ~ '-normal') }}{{ label }}</a>{% endfor %}
-        </nav>
-      </header>
-      <form class="frow" method="get" action="{{ url_for('index') }}" role="search">
-        {% for name in ('status', 'effort', 'tag', 'project') %}{% if request.args.get(name) %}<input type="hidden" name="{{ name }}" value="{{ request.args.get(name) }}">{% endif %}{% endfor %}
-        <label class="search">{{ icon('search') }}<input type="search" name="q" value="{{ query }}" placeholder="搜标题或说明" aria-label="搜索任务"></label>
-        {% if projects %}<select name="project" aria-label="项目" onchange="this.form.submit()"><option value="">全部项目</option>{% for name in projects %}<option {% if project == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select>{% endif %}
-        <a class="toggle{{ ' on' if unlock }}" href="{{ page_url(unlock='' if unlock else '1') }}" role="switch" aria-checked="{{ 'true' if unlock else 'false' }}"><i></i>只看能拿新勋章的</a>
-        {% if archived_count %}<a class="btn btn-line btn-sm archive-entry" href="{{ url_for('archive.board') }}">{{ icon('archive') }}归档任务 {{ archived_count }}</a>{% endif %}
-      </form>
-      <div class="chips tag-row">
-        <a class="chip" href="{{ page_url(tag='') }}" {% if not tag %}aria-current="true"{% endif %}>全部标签</a>
-        {% for name in top_tags %}<a class="chip" href="{{ page_url(tag=name) }}" {% if tag == name %}aria-current="true"{% endif %}>#{{ name }}</a>{% endfor %}
-        {% if tag and tag not in top_tags %}<a class="chip" aria-current="true" href="{{ page_url(tag='') }}">#{{ tag }}</a>{% endif %}
-      </div>
-
-      <div class="wall">
-        <div class="wall-toolbar" {% if zones|length < 2 %}hidden{% endif %}>
-          <button type="button" class="btn btn-line btn-sm" data-wall-prev aria-label="上一页">{{ icon('back') }}</button>
-          <span class="num"><span data-wall-position>1</span> / <span data-wall-count>{{ zones|length }}</span></span>
-          <button type="button" class="btn btn-line btn-sm" data-wall-next aria-label="下一页">{{ icon('arrow') }}</button>
-        </div>
-        <div class="wall-viewport">
-          <div class="wall-canvas" data-zone="0">
-            {% for zone in zones %}
-            <section class="wall-zone" data-zone-index="{{ loop.index0 }}" {% if not loop.first %}hidden{% endif %} aria-label="第 {{ loop.index }} 页">
-              {% if zone %}<div class="cards">{% for task in zone %}{{ task_card(task, tags_of[task.id], earned_keys, loop.index0) }}{% endfor %}</div>
-              {% else %}<div class="empty panel"><b>没有符合条件的任务</b><span>换个标签或时间看看。</span><a class="btn btn-line btn-sm" href="{{ url_for('index') }}">清除筛选</a></div>{% endif %}
-            </section>
-            {% endfor %}
-          </div>
-        </div>
-      </div>
-      <p class="also">也看看：
-        {% for key, label in statuses.items() %}{% if key != status %}<a href="{{ page_url(status=key) }}">{{ label }} {{ counts.get(key, 0) }}</a>{% endif %}{% endfor %}
-        <a class="also-archive" href="{{ url_for('archive.board') }}">{{ icon('archive') }}归档任务 {{ archived_count }}</a>
-      </p>
-    </div>
-
-    <aside class="team" aria-label="团队">
-      {% set top_day = (week.days|max) or 1 %}
-      <section class="week panel">
-        <span class="label">本周团队</span>
-        <div class="bigrow"><b class="big num">{{ week.count }}</b><span>个任务完成</span></div>
-        <small>{% if week.count > week.previous %}比上周多 <b>{{ week.count - week.previous }}</b> 个{% elif week.previous %}上周完成了 {{ week.previous }} 个{% else %}新的一周，从第一个开始{% endif %}</small>
-        <div class="days">{% for n in week.days %}<i class="{{ 'today' if loop.index0 == week.today }}" style="--h:{{ (n / top_day * 56)|round|int + 6 }}px;--c:{{ '#00A27A' if n else 'var(--ground)' }}" title="{{ n }} 个"></i>{% endfor %}</div>
-        <div class="days-l">{% for d in '一二三四五六日' %}<span>{{ d }}</span>{% endfor %}</div>
-      </section>
-      <section class="feed panel">
-        <h3>刚刚</h3>
-        {% for item in feed if item.kind == 'done' %}
-        <div class="fi">{{ ava(item.who) }}<div><p><b>{{ item.who }}</b> 完成了「<a href="{{ url_for('detail', task_id=item.task_id) }}">{{ item.title }}</a>」</p>
-          <div class="meta">{{ medal(item.medal_key) }}<time>{{ item.at|md }}</time>
-            {% if item.mine %}<span class="clap-count">{{ icon('clap') }}{{ item.claps }}</span>
-            {% else %}<form method="post" action="{{ url_for('clap_task', task_id=item.task_id) }}" data-clap>{{ csrf() }}<button class="clap{{ ' on' if item.clapped }}" {% if item.clapped %}aria-pressed="true"{% endif %} title="鼓掌">{{ icon('clap') }}<span>{{ item.claps }}</span></button></form>{% endif %}
-          </div></div></div>
-        {% else %}
-        <p class="feed-empty">还没有人完成任务。第一个完成的人会出现在这里。</p>
-        {% endfor %}
-      </section>
-      <a class="wall-link panel" href="{{ url_for('honors') }}#team">团队名牌墙{{ icon('arrow') }}</a>
-    </aside>
-  </section>
+  <p class="m-foot"><a href="{{ url_for('index', status='open') }}">{{ icon('search') }}找任务</a><a href="{{ url_for('index', status='done') }}">已完成 {{ done_total }}</a><a href="{{ url_for('archive.board') }}">归档任务 {{ archived_count }}</a></p>
 </div>
 {% endblock %}

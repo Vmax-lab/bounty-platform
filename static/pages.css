@@ -1,0 +1,191 @@
+/* 发现、找任务、大任务、任务页：先一眼看懂，想细看再展开。全站部件在 style.css。 */
+.m{padding-top:44px;padding-bottom:90px;max-width:calc(1180px + var(--gutter) * 2)}
+.m.one{max-width:calc(860px + var(--gutter) * 2)}
+.page-detail .m,.page-find .m,.page-bigs .m{padding-top:26px}
+.m h1{font-size:36px;line-height:1.35;font-weight:800}
+.m section>h2{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;margin:56px 0 18px;font-size:21px;font-weight:800;scroll-margin-top:calc(var(--top) + 16px)}
+.m-more{display:inline-flex;align-items:center;gap:6px;min-height:40px;font-size:14px;font-weight:800;color:var(--ink-2)}
+.m-more svg{width:16px;height:16px;transition:transform 220ms var(--pop)}
+.m-more:hover svg{transform:translateX(3px)}
+.m-row{display:flex;align-items:flex-start;flex-wrap:wrap;gap:10px 20px;margin-top:12px}
+.m-row small{align-self:center;font-size:13px;color:var(--sub)}
+.m-row>.m-more{margin-left:auto}
+.m-foot{display:flex;flex-wrap:wrap;gap:8px 24px;margin-top:56px;padding-top:18px;border-top:1px solid var(--line-2);font-size:13.5px;font-weight:700;color:var(--sub)}
+.m-foot a{display:inline-flex;align-items:center;gap:6px;min-height:32px}
+.m-foot a:hover{color:var(--ink)}
+.m-foot svg{width:16px;height:16px}
+.m .soon{color:var(--red-text)}
+
+/* ---------- 招呼和下一枚勋章 ---------- */
+.hi{display:flex;align-items:flex-end;justify-content:space-between;gap:30px}
+.hi p{margin-bottom:4px;font-size:15px;font-weight:600;color:var(--sub)}
+.hi h1 em{padding:0 5px;font:800 44px/1 var(--num)}
+.echo{display:flex;align-items:center;gap:10px;width:fit-content;max-width:100%;margin-top:14px;padding:9px 18px 9px 12px;border-radius:999px;background:var(--yellow);font-size:13.5px}
+.echo svg{width:20px;height:20px;flex:none}
+.echo span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---------- 手上的事 ---------- */
+/* ---------- 缺人手 ---------- */
+.seg2{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+.seg2 a{display:inline-flex;align-items:center;height:34px;padding:0 14px;border-radius:999px;background:var(--paper);font-size:13px;font-weight:700;color:var(--sub)}
+.seg2 a[aria-current]{background:var(--ink);color:#fff}
+.need{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+/* ---------- 大任务：一块颜色，一个点一份分工 ---------- */
+.key{display:flex;flex-wrap:wrap;gap:4px 16px;margin-left:auto;font-size:13px;font-weight:600;color:var(--sub)}
+.key span,.legend span{display:inline-flex;align-items:center;gap:6px}
+.faces{display:inline-flex;flex:none;align-items:center;padding-left:7px}
+.faces .ava,.faces .num{margin-left:-7px;box-shadow:0 0 0 2px var(--paper)}
+.faces .num{display:grid;place-items:center;min-width:28px;height:28px;padding:0 5px;border-radius:999px;background:var(--ink);color:#fff;font-style:normal;font-size:11px;font-weight:800}
+/* ---------- 任务页顶上那一块 ---------- */
+.credit-pick+.praise{margin-top:14px}
+.m .donewhen{margin-top:14px;padding:24px 28px 16px;border-radius:22px;background:var(--paper)}
+.m .donewhen h2{margin:0 0 6px;font-size:15px;color:var(--sub)}
+.donewhen li{display:flex;gap:14px;padding:8px 0;font-size:17px;font-weight:700;line-height:1.6;overflow-wrap:anywhere}
+.donewhen li i{width:20px;height:20px;flex:none;margin-top:3px;border:2px solid var(--line-2);border-radius:50%}
+.donewhen .m-more{margin-left:34px;font-size:13.5px;color:var(--sub)}
+.m>.receipt,.m>.act,.m>.done-card,.m>.shame-stage{margin-top:14px}
+.go{display:flex;align-items:center;gap:22px;margin-top:22px}
+.go .btn{height:58px;padding:0 44px;font-size:17px;flex:none}
+.go span{font-size:14px;font-weight:600;color:var(--sub)}
+.go small{display:block;font-size:13px;color:var(--faint)}
+.state-note{margin-top:22px;font-size:15px;font-weight:700;color:var(--sub)}
+.m .hand-box{margin-top:14px;padding:22px 28px 24px;scroll-margin-top:calc(var(--top) + 16px)}
+.m .hand-box h2{margin:0 0 12px;font-size:18px}
+.m .hand-in{margin:0;padding:0;background:none}
+.m .hand-in textarea{background:var(--ground);border-color:transparent}
+.m .hand-in textarea:focus{border-color:var(--ink)}
+.m .hand-in .shards{--crack:var(--paper)}
+.act .handed{padding:16px 18px;border-radius:16px;background:var(--ground)}
+.act .handed small{display:block;margin-top:8px;font-size:12.5px;color:var(--sub)}
+.act textarea{min-height:72px;margin:10px 0}
+.send-back summary{display:inline-flex;align-items:center;min-height:40px;font-size:13.5px;font-weight:800;color:var(--sub);cursor:pointer}
+
+/* ---------- 分工 ---------- */
+.shares-board{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;align-items:start;margin-top:16px;scroll-margin-top:calc(var(--top) + 16px)}
+.shares-board>div{display:grid;gap:16px}
+.shares-board.single{grid-template-columns:minmax(0,1fr)}
+.col{padding:20px 24px 10px;border-radius:22px;background:var(--paper)}
+.col h3{display:flex;align-items:center;gap:9px;margin-bottom:6px;font-size:16px}
+.col h3 .num{color:var(--sub)}
+.ln{display:flex;align-items:center;gap:12px;min-height:54px;padding:9px 0;border-top:1px solid var(--line);font-size:15px;font-weight:700}
+.ln:first-child{border-top:0}
+.ln>a:not(.btn){flex:1;min-width:0;line-height:1.5;overflow-wrap:anywhere}
+.ln>a:not(.btn):hover{text-decoration:underline;text-underline-offset:4px}
+.ln em{font-style:normal;font-size:12.5px;font-weight:600;color:var(--sub);white-space:nowrap}
+.ln em:empty{display:none}
+.ln.done>a{color:var(--sub)}
+.col-more summary{display:flex;align-items:center;gap:6px;min-height:46px;border-top:1px solid var(--line);font-size:13.5px;font-weight:800;color:var(--sub);cursor:pointer;list-style:none}
+.col-more summary::-webkit-details-marker{display:none}
+.col-more summary svg{width:15px;height:15px}
+.col-more[open] summary svg{transform:rotate(180deg)}
+
+/* ---------- 想细看再展开 ---------- */
+.folds{margin-top:34px;border-radius:22px;background:var(--paper);overflow:clip}
+.fold{scroll-margin-top:calc(var(--top) + 16px)}
+.folds .fold+.fold{border-top:1px solid var(--line)}
+.m>.fold{margin-top:14px;border-radius:22px;background:var(--paper)}
+.fold>summary{display:flex;align-items:center;gap:10px;min-height:60px;padding:0 26px;font-size:15px;cursor:pointer;list-style:none;transition:background 160ms}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary:hover{background:rgba(27,29,42,.03)}
+.fold>summary b,.fold>summary .num{flex:none;white-space:nowrap}
+.fold>summary .num{color:var(--faint);font-weight:800}
+.fold>summary small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px;color:var(--sub)}
+.fold>summary svg{width:18px;height:18px;flex:none;margin-left:auto;color:var(--faint);transition:transform 240ms var(--arrive)}
+.fold[open]>summary svg{transform:rotate(180deg)}
+.fold-in{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:4px 26px 26px}
+html:not([data-motion="off"]) .fold[open]>.fold-in{animation:fold-in 260ms var(--arrive)}
+@keyframes fold-in{from{opacity:0;transform:translateY(-6px)}}
+.fold-in h4{font-size:15px}
+.fold-in .tbl{padding:0}
+.fold-in .tbl .medal{width:24px;height:24px}
+.fold-in .timeline{grid-template-columns:minmax(0,1fr)}
+.fold-in .timeline .ev{grid-template-columns:32px minmax(0,1fr)}
+.fold-in .say{margin:0}
+.fold-in>.btn{justify-self:start}
+.split-form{display:grid;gap:14px}
+.split-form textarea{min-height:110px;background:var(--ground);border-color:transparent}
+.split-form textarea.short{min-height:60px}
+.split-form textarea:focus{border-color:var(--ink)}
+.split-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end;gap:12px}
+.split-row label{display:grid;gap:5px;font-size:13px;font-weight:800}
+.split-row label small{font-weight:600;color:var(--faint)}
+.split-row :is(select,input){width:100%;height:44px}
+.manage{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;margin-top:26px}
+.manage .add-piece{margin:0;border-radius:20px;background:none}
+.manage .add-piece[open]{flex:1 1 100%;background:var(--paper)}
+.m-act,.manage .add-piece summary{display:inline-flex;align-items:center;gap:7px;min-height:40px;padding:0 14px;border:0;border-radius:999px;background:none;font-size:13.5px;font-weight:700;color:var(--sub);cursor:pointer}
+a.m-act:hover,button.m-act:hover,.manage .add-piece summary:hover{background:var(--paper);color:var(--ink)}
+.m-act svg,.manage .add-piece summary svg{width:16px;height:16px}
+
+/* ---------- 找任务、大任务列表 ---------- */
+.find-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;margin:8px 0 20px}
+.find-tags{margin-bottom:20px}
+.find-tags .medal{width:18px;height:18px}
+.pager{display:flex;align-items:center;justify-content:center;gap:16px;margin-top:26px;font-weight:800}
+
+/* ---------- 发布、改任务：给人看的那一句 ---------- */
+.plain-field input{font-size:17px;font-weight:700}
+.place-pick{display:flex;flex-wrap:wrap;gap:8px}
+.place-pick .chip{height:42px;padding:0 18px;font-size:14px}
+
+/* ---------- 私密任务：谁能看到 ---------- */
+.private-tag{display:inline-flex;align-items:center;gap:4px;width:fit-content;padding:0 10px 0 7px;border-radius:999px;background:var(--ink);color:#fff;font-size:12px;font-weight:800;line-height:24px;white-space:nowrap}
+.private-tag[hidden]{display:none}
+.private-tag svg{width:13px;height:13px}
+:is(.turn,.mrow) b .private-tag{margin-left:8px;padding:0 8px 0 5px;font-size:11px;line-height:20px;vertical-align:2px}
+.on .private-tag{background:var(--on);color:var(--c)}
+.band .private-tag{margin-right:4px}
+.who-line{display:flex;align-items:flex-start;gap:8px;margin-top:14px;padding:0 4px;font-size:13.5px;font-weight:600;line-height:1.7;color:var(--sub)}
+.who-line svg{width:16px;height:16px;flex:none;margin-top:3px}
+.who-line a{flex:none;font-weight:800;color:var(--ink);text-decoration:underline;text-underline-offset:4px}
+.who-sees{scroll-margin-top:calc(var(--top) + 16px)}
+.who-sees .place-pick svg{width:16px;height:16px}
+.who-list{display:grid;gap:8px;margin-top:10px}
+.who-sees:not(:has(input[name=private][value="1"]:checked)) .who-list,.who-sees:has(input[name=private][value="1"]:checked) .who-open{display:none}
+.who-sees .chip:has(input:disabled){cursor:default;opacity:.75}
+
+/* ---------- 我的：一次收掉几个 ---------- */
+.mlist .pick-row-box{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center}
+.pick-row-box>input{width:20px;height:20px;margin:0 0 0 18px;accent-color:var(--ink)}
+.clear-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin-top:10px;font-size:13px;color:var(--sub)}
+
+/* ---------- 成就页：本周大家 ---------- */
+.week-row{display:grid;grid-template-columns:280px minmax(0,1fr);gap:16px;align-items:start;margin-bottom:34px}
+
+@media(max-width:980px){
+  .need{grid-template-columns:1fr 1fr}
+  .shares-board{grid-template-columns:minmax(0,1fr)}
+  .split-row{grid-template-columns:1fr 1fr}
+}
+@media(max-width:760px){
+  .m,.page-detail .m,.page-find .m,.page-bigs .m{padding-top:20px;padding-bottom:110px}
+  .m h1{font-size:26px}
+  .m section>h2{margin:40px 0 14px}
+  .hi h1 em{font-size:32px}
+  .seg2{margin-left:0;width:100%}
+  .seg2 a,.m-foot a,.m-more{min-height:44px;height:auto}
+  .key{width:100%;margin-left:0}
+  .m .donewhen{padding:20px 20px 12px}
+  .donewhen li{font-size:16px}
+  .go{display:grid;gap:12px}
+  .go .btn{width:100%}
+  .m .hand-box{padding:18px 18px 20px}
+  .col{padding:18px 18px 8px}
+  .ln{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:10px 0}
+  .ln:has(>.faces){grid-template-columns:auto minmax(0,1fr) auto}
+  .ln>.faces,.ln>form,.ln>.btn{grid-row:1 / span 2;align-self:center}
+  .ln>a:not(.btn){grid-row:1}
+  .ln>em{grid-row:2;justify-self:start}
+  .ln>form,.ln>.btn{grid-column:-2}
+  .fold>summary{padding:0 18px}
+  .fold-in{padding:2px 18px 22px}
+  .split-row{grid-template-columns:minmax(0,1fr)}
+  .m-act,.manage .add-piece summary{min-height:44px}
+  .find-head .timeseg{width:100%;overflow-x:auto}
+  .find-tags{flex-wrap:nowrap;overflow-x:auto;margin-left:calc(var(--gutter) * -1);margin-right:calc(var(--gutter) * -1);padding:0 var(--gutter);scrollbar-width:none}
+  .find-tags>*{flex:none}
+  .page-bigs .key{margin-bottom:14px}
+  .find-head .timeseg a{flex:1;justify-content:center;height:44px;padding:0 8px}
+  .place-pick .chip{height:44px}
+  .week-row{grid-template-columns:minmax(0,1fr)}
+}

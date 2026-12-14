@@ -7,8 +7,8 @@ from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, flash, g, redirect, render_template, request, url_for
 
-from . import discover
 from .db import connect
+from .private import can_see, people, see
 from .service import InvalidAction, STATUSES, now
 
 TRASH_DAYS = 7
@@ -37,23 +37,34 @@ def days_left_in_trash(deleted_at, at=None):
 
 def soft_delete(path, task_id, user_id):
     """发布人删除任务：移入 7 天回收站并记录操作；若是大任务，未删的分工一并移入。"""
+    return soft_delete_many(path, [task_id], user_id)[0]
+
+
+def soft_delete_many(path, task_ids, user_id):
+    """一次移走几个自己发布的任务，有一个不行就都不动；返回每个的 (标题, 所属大任务)。"""
+    if not task_ids:
+        raise InvalidAction('先勾上要收起来的任务。')
     with connect(path, write=True) as db:
-        task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()
-        if not task:
-            raise InvalidAction('任务不存在。')
-        if task['owner_id'] != user_id:
-            raise InvalidAction('只有任务发布人才能删除这个任务。')
-        ts = now()
-        db.execute('UPDATE tasks SET deleted_at=?,deleted_by=? WHERE id=?', (ts, user_id, task_id))
-        db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                   (task_id, user_id, 'delete', '把任务移入了回收站（7 天内可恢复）。', ts))
-        if task['kind'] == 'team':
-            pieces = db.execute('SELECT id FROM tasks WHERE parent_id=? AND deleted_at IS NULL', (task_id,)).fetchall()
-            for row in pieces:
-                db.execute('UPDATE tasks SET deleted_at=?,deleted_by=? WHERE id=?', (ts, user_id, row['id']))
-                db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                           (row['id'], user_id, 'delete', '随所属大任务一起移入回收站。', ts))
-        return task['title'], task['parent_id']
+        return [_to_trash(db, task_id, user_id) for task_id in dict.fromkeys(task_ids)]
+
+
+def _to_trash(db, task_id, user_id):
+    task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()
+    if not task or not can_see(db, user_id, task_id):
+        raise InvalidAction('任务不存在。')
+    if task['owner_id'] != user_id:
+        raise InvalidAction('只有任务发布人才能删除这个任务。')
+    ts = now()
+    db.execute('UPDATE tasks SET deleted_at=?,deleted_by=? WHERE id=?', (ts, user_id, task_id))
+    db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+               (task_id, user_id, 'delete', '把任务移入了回收站（7 天内可恢复）。', ts))
+    if task['kind'] == 'team':
+        pieces = db.execute('SELECT id FROM tasks WHERE parent_id=? AND deleted_at IS NULL', (task_id,)).fetchall()
+        for row in pieces:
+            db.execute('UPDATE tasks SET deleted_at=?,deleted_by=? WHERE id=?', (ts, user_id, row['id']))
+            db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+                       (row['id'], user_id, 'delete', '随所属大任务一起移入回收站。', ts))
+    return task['title'], task['parent_id']
 
 
 def restore(path, task_id, user_id):
@@ -99,13 +110,24 @@ def _purge_ids(db, task_ids):
     affected_users = [row[0] for row in db.execute(
         f'SELECT DISTINCT user_id FROM honors WHERE task_id IN ({marks})', all_ids)]
 
+    # 私密任务清掉以后，挂在它上面的话题、手帳和待办仍旧不公开
+    secret = [row[0] for row in db.execute(f'''SELECT t.id FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+        WHERE r.private=1 AND t.id IN ({marks})''', all_ids)]
+    closed = ','.join('?' * len(secret))
+    for task_id in secret:
+        db.execute('UPDATE topics SET only_for=? WHERE task_id=?',
+                   (',' + ','.join(str(person['id']) for person in people(db, task_id)) + ',', task_id))
+    db.execute(f'DELETE FROM note_mentions WHERE note_id IN (SELECT id FROM notes WHERE task_id IN ({closed}))', secret)
+    db.execute(f'UPDATE notes SET private=1 WHERE task_id IN ({closed})', secret)
+    db.execute(f'UPDATE todos SET private=1 WHERE task_id IN ({closed})', secret)
+
     db.execute(f'UPDATE topics SET task_id=NULL WHERE task_id IN ({marks})', all_ids)
     db.execute(f'UPDATE notes SET task_id=NULL WHERE task_id IN ({marks})', all_ids)
     db.execute(f'UPDATE notes SET spawned_task_id=NULL WHERE spawned_task_id IN ({marks})', all_ids)
     db.execute(f'UPDATE todos SET task_id=NULL WHERE task_id IN ({marks})', all_ids)
 
     db.execute(f'DELETE FROM delivery_people WHERE delivery_id IN (SELECT id FROM deliveries WHERE task_id IN ({marks}))', all_ids)
-    for table in ('deliveries', 'shame_pins', 'extensions', 'task_members', 'claps', 'dismissals', 'task_tags', 'honors', 'events'):
+    for table in ('deliveries', 'shame_pins', 'extensions', 'task_members', 'task_viewers', 'claps', 'dismissals', 'task_tags', 'honors', 'events'):
         db.execute(f'DELETE FROM {table} WHERE task_id IN ({marks})', all_ids)
 
     # 先删子分工再删父任务，避免自引用外键 parent_id 冲突
@@ -146,12 +168,12 @@ def purge_expired(db, moment):
 
 
 # ---------------- 读 ----------------
-def archived_count(db, user_id=None, kind=None):
-    clauses = ["t.deleted_at IS NULL", "t.parent_id IS NULL", "t.status<>'done'", "t.deadline<=?"]
+def archived_count(db, viewer, mine=False, kind=None):
+    clauses = ["t.deleted_at IS NULL", "t.parent_id IS NULL", "t.status<>'done'", "t.deadline<=?", see(db, viewer)]
     params = [now()]
-    if user_id is not None:
+    if mine:
         clauses.append('(t.owner_id=? OR EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=?))')
-        params.extend([user_id, user_id])
+        params.extend([viewer, viewer])
     if kind in ('solo', 'team'):
         clauses.append('t.kind=?')
         params.append(kind)
@@ -159,7 +181,7 @@ def archived_count(db, user_id=None, kind=None):
 
 
 def archived_listing(db, user_id, scope='all', status='', kind='', query=''):
-    clauses = ["t.deleted_at IS NULL", "t.parent_id IS NULL", "t.status<>'done'", "t.deadline<=?"]
+    clauses = ["t.deleted_at IS NULL", "t.parent_id IS NULL", "t.status<>'done'", "t.deadline<=?", see(db, user_id)]
     params = [now()]
     if scope == 'published':
         clauses.append('t.owner_id=?')
@@ -232,12 +254,10 @@ def install(app):
         query = request.args.get('q', '').strip()[:100]
         with connect(path) as db:
             tasks = archived_listing(db, g.user['id'], scope=scope, status=status, kind=kind, query=query)
-            tags_of = discover.tags_by_task(db, [row['id'] for row in tasks])
-            earned = discover.earned_keys(db, g.user['id'])
-            total = archived_count(db)
-            mine_total = archived_count(db, g.user['id'])
+            total = archived_count(db, g.user['id'])
+            mine_total = archived_count(db, g.user['id'], mine=True)
             my_trash = trash_count(db, g.user['id'])
-        return render_template('archive.html', tasks=tasks, tags_of=tags_of, earned_keys=earned,
+        return render_template('archive.html', tasks=tasks,
                                scope=scope, status=status, kind=kind, query=query,
                                total=total, mine_total=mine_total, my_trash=my_trash,
                                archived_statuses={k: STATUSES[k] for k in ARCHIVED_STATUSES})
@@ -246,7 +266,7 @@ def install(app):
     def trash():
         with connect(path) as db:
             items = trash_listing(db, g.user['id'])
-            archived_total = archived_count(db, g.user['id'])
+            archived_total = archived_count(db, g.user['id'], mine=True)
         return render_template('trash.html', items=items, archived_total=archived_total)
 
     @page.post('/tasks/<int:task_id>/delete')
@@ -260,6 +280,16 @@ def install(app):
         except InvalidAction as error:
             flash(str(error), 'error')
             return redirect(url_for('detail', task_id=task_id))
+
+    @page.post('/tasks/delete-many')
+    def delete_many():
+        """「我的」里一次收掉几个重复的、不用做了的任务。"""
+        try:
+            gone = soft_delete_many(path, [int(i) for i in request.form.getlist('ids') if i.isdecimal()], g.user['id'])
+            flash(f'{len(gone)} 个任务移入了回收站，{TRASH_DAYS} 天内可以恢复。', 'success')
+        except InvalidAction as error:
+            flash(str(error), 'error')
+        return redirect(url_for('mine'))
 
     @page.post('/tasks/<int:task_id>/restore')
     def restore_task(task_id):

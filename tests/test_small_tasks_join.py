@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from app import MY_TURN, create_app
-from bounty import discover, extend, teams, titles
+from app import create_app
+from bounty import discover, extend, home, teams, titles
 from bounty.db import connect, initialize
 from bounty.service import InvalidAction, act, clap, create_task
 
@@ -103,15 +103,14 @@ class SmallTaskJoinTest(unittest.TestCase):
         task = create_task(self.path, 1, {**self.data, 'members': ['2']})
         with connect(self.path) as db:
             self.assertIn(task, [row['id'] for row in discover.open_tasks(db, 3)])
-            reasons = [r for p in discover.recommend(db, 3, limit=10) if p['task']['id'] == task for r in p['ranked']]
-            self.assertIn(('team', '1 人在做 · 可以一起'), reasons)
+            self.assertIn(task, [p['task']['id'] for p in discover.recommend(db, 3, limit=10)])
             self.assertIn(task, [t['id'] for t in discover.my_tasks(db, 2)['yours']])
-            self.assertIn(task, [t['id'] for t in db.execute(f'SELECT t.id FROM tasks t WHERE {MY_TURN}', {'me': 2})])
+            self.assertIn(task, [t['id'] for t in home.turn(db, 2, timezone.utc)])
         extend.ask(self.path, task, 2, (datetime.now(timezone.utc) + timedelta(days=6)).isoformat(), '数据晚到', None)
         with self.assertRaises(InvalidAction):          # 自己不能批自己的
             extend.decide(self.path, task, 2, True, '')
         with connect(self.path) as db:
-            self.assertIn(task, [t['id'] for t in db.execute(f'SELECT t.id FROM tasks t WHERE {MY_TURN}', {'me': 1})])
+            self.assertIn(task, [t['id'] for t in home.turn(db, 1, timezone.utc)])
         extend.decide(self.path, task, 1, True, '好')
         act(self.path, task, 2, 'submit', '好了')
         with connect(self.path) as db:
@@ -126,7 +125,8 @@ class SmallTaskJoinTest(unittest.TestCase):
         self.assertEqual(self.members(piece), [3, 4])
         self.assertEqual(self.members(big), [2, 3, 4])             # 接下分工也就加入了大任务
         page = self.clients[0].get(f'/tasks/{big}').text
-        self.assertIn('2 人', page.split('class="share-list"')[1])
+        row = page.split('id="pieces"')[1].split('造数据</a>')[0]
+        self.assertEqual(row.count('class="ava"'), 2)
         act(self.path, piece, 4, 'submit', '数据好了')
         act(self.path, piece, 2, 'accept')                          # 拆分工的人验收
         with connect(self.path) as db:
@@ -161,19 +161,22 @@ class SmallTaskJoinTest(unittest.TestCase):
         with connect(self.path) as db:
             task = db.execute('SELECT MAX(id) FROM tasks').fetchone()[0]
         page = bob.get(f'/tasks/{task}').text
-        self.assertIn('一起做这个任务？', page)
+        self.assertIn('加入，一起做', page)
         self.assertIn(f'/tasks/{task}/join', page)
-        self.assertNotIn('拆出一份分工', page)
+        self.assertNotIn('拆出分工', page)
         self.assertNotIn('大任务', page.split('<main')[1].split('</main>')[0])
         self.post(bob, f'/tasks/{task}/join', {})
         self.assertIn('退出这个任务', bob.get(f'/tasks/{task}').text)
         self.assertIn('你们 2 人在做', ann.get('/mine').text)
         self.assertIn(f'/tasks/{task}"', ann.get('/?scope=claimed&status=').text)
-        self.assertIn('2 人', bob.get('/').text.split(f'data-task="{task}"')[1].split('</article>')[0])
+        card = bob.get('/?status=active').text.split(f'data-task="{task}"')[1].split('</article>')[0]
+        self.assertIn('2 人在做', card)
+        self.assertIn('你在做', card)
+        self.assertNotIn(f'/tasks/{task}/join', card)
+        self.assertNotIn(f'data-task="{task}"', bob.get('/?status=open').text)   # 自己已经在做的，不算能接的
         empty = create_task(self.path, 1, {**self.data, 'title': '还没人接'})
         fresh = bob.get(f'/tasks/{empty}').text
-        self.assertIn('想接这个任务？', fresh)
-        self.assertIn('接下，我来做', fresh)
+        self.assertIn('我来做', fresh)
 
 
 if __name__ == '__main__':

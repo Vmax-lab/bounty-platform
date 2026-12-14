@@ -1,0 +1,49 @@
+{% from 'components/icon.html' import icon %}
+{% from 'components/medal.html' import medal %}
+{% from 'components/ui.html' import ava, csrf %}
+{% from 'components/art.html' import big_sea, sticker %}
+
+{% macro faces(people, limit=6) -%}
+<span class="faces" aria-label="{{ people|map(attribute='name')|join('、') }}">{% for person in people[:limit] %}{{ ava(person.name, person.id) }}{% endfor %}{% if people|length > limit %}<i class="num">+{{ people|length - limit }}</i>{% endif %}</span>
+{%- endmacro %}
+
+{# 私密任务的小锁：看得到它的人才会看见这个标记 #}
+{% macro lock(task) -%}
+{% if task.private %}<span class="private-tag" title="私密，只有选中的人看得到">{{ icon('lock') }}私密</span>{% endif %}
+{%- endmacro %}
+
+{# 发布、改任务：谁能看到。选了「只有选中的人」才露出名单，不靠脚本。fixed 是在做的人，不能从名单里拿掉 #}
+{% macro who_sees(people, picked, closed, fixed=(), was=false) -%}
+<div class="field who-sees" id="who"><span>谁能看到</span>
+  <div class="place-pick"><label class="chip"><input type="radio" name="private" value=""{% if not closed %} checked{% endif %} data-preview="private">所有人</label><label class="chip"><input type="radio" name="private" value="1"{% if closed %} checked{% endif %} data-preview="private">{{ icon('lock') }}只有选中的人</label></div>
+  <div class="who-list"><div class="tag-pick assign-pick">{% for person in people %}{% if person.id in fixed %}<label class="chip" title="在做的人一直看得到"><input type="checkbox" checked disabled>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% else %}<label class="chip"><input type="checkbox" name="viewers" value="{{ person.id }}"{% if person.id|string in picked %} checked{% endif %}>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endif %}{% endfor %}</div>
+    <small class="field-note">没选到的人在哪里都看不到它。你自己和来做的人不用选。</small></div>
+  {% if was %}<small class="field-note who-open">改成所有人以后，之前的讨论和成果也会一起公开。</small>{% endif %}
+</div>
+{%- endmacro %}
+
+{# 一张任务海报：上面是这件事的构图（点＝半天、线＝一两天、面＝一周），下面一句话。首页「缺人手」、找任务和归档都用它 #}
+{% macro need_card(task, hide=false, i=0) -%}
+{%- set left = due_label(task.deadline) -%}{%- set team = task.kind == 'team' -%}{%- set look = big_field(task) -%}{%- set key = medal_key(task) -%}
+<article class="need-card{{ ' done' if task.status == 'done' }}" data-task="{{ task.id }}" style="--c:{{ look.hue }};--on:{{ look.on }};--sun:{{ look.sun }};--i:{{ i }}" data-enter>
+  <a class="cover" href="{{ url_for('detail', task_id=task.id) }}" aria-label="{{ plain_title(task) }}"></a>
+  <div class="need-art">{% if team %}{{ big_sea(task, [], range(task.people or 0), 360, 84, 40) }}{% else %}{{ poster(task.importance, task.id) }}{% endif %}
+    <span class="stickers">{{ lock(task) }}{% if task.place %}{{ sticker(places[task.place], {'onsite': '#F39800', 'desk': '#00AEE0'}[task.place]) }}{% endif %}{% if cold_days(task) %}{{ sticker('冷门 +20%', '#9C6B3F', '等了 ' ~ cold_days(task) ~ ' 天没人接') }}{% endif %}</span></div>
+  {% if hide %}<form class="need-x" method="post" action="{{ url_for('dismiss_task', task_id=task.id) }}">{{ csrf() }}<button title="不感兴趣，少推这类" aria-label="不感兴趣：{{ plain_title(task) }}">{{ icon('close') }}</button></form>{% endif %}
+  {{ medal(key, 'need-medal', label='做完得「' ~ medals[key].name ~ '」') }}
+  <h3>{{ plain_title(task) }}</h3>
+  <p class="need-of">{% if team %}大任务 · {{ task.people or 0 }} 人在做{% elif task.big_title %}{{ task.big_title|crumb }}{% elif task.project %}{{ task.project }}{% endif %}</p>
+  <footer>{{ ava(task.owner_name, task.owner_id) }}<span>{% if task.status == 'done' %}做完了{% elif task.status == 'review' %}等验收{% else %}{{ effort_labels[task.importance] }} · <span class="{{ 'soon' if left[1] }}">{{ left[0] }}</span>{% if not team and task.people %} · {{ task.people }} 人在做{% endif %}{% endif %}</span>
+    {% if task.member %}<small class="in">你在做</small>{% elif task.status in ('open', 'active') and left[0] != '已截止' %}<form method="post" action="{{ url_for('task_action', task_id=task.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-sm{{ ' btn-line' if task.people }}">{{ '一起做' if task.people or team else '我来' }}</button></form>{% endif %}</footer>
+</article>
+{%- endmacro %}
+
+{# 一个大任务：一片海。谁在做、现在怎么样写在天上，一份分工一道浪 #}
+{% macro big_card(item, state='', i=0) -%}
+{%- set look = big_field(item) -%}
+<a class="proj on" href="{{ url_for('detail', task_id=item.id) }}" style="--c:{{ look.hue }};--on:{{ look.on }};--sun:{{ look.sun }};--i:{{ i }}" data-enter>
+  {{ big_sea(item, item.shares, item.members) }}
+  <b>{{ plain_title(item) }}</b>{{ lock(item) }}
+  <span class="proj-foot">{% if item.members %}{{ faces(item.members, 5) }}{% endif %}<small>{% if item.status == 'done' %}{{ item.done_at|md }} 完成 · {{ item.members|length }} 人{% else %}{{ state }}{% endif %}</small></span>
+</a>
+{%- endmacro %}

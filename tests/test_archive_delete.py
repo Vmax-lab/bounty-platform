@@ -243,7 +243,7 @@ class ArchiveDeleteTest(unittest.TestCase):
         # 归档任务详情页显示「已归档」「回到归档任务」；发布者延期到未来后自动恢复到发现页
         exp_detail = owner.get(f'/tasks/{exp_open}').text
         self.assertIn('已归档', exp_detail)
-        self.assertIn('回到归档任务', exp_detail)
+        self.assertIn('归档任务</a>', exp_detail)
         self.post(owner, f'/tasks/{exp_open}/extend/push', {'deadline': self.future(5)})
         self.assertIn('过期的待认领任务', other.get('/').text)
         self.assertNotIn('过期的待认领任务', other.get('/tasks/archive').text)
