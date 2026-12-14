@@ -6,15 +6,41 @@
 
 公共包来自 [STARGATE 的 accounts 目录](https://github.com/Jarv1sP/stargate/tree/main/accounts)，实际构建版本以 `requirements-cloud.txt` 固定提交为准。身份服务及视图由其维护者配置；日常业务发布保留已有身份配置，不重复提取或迁移账号。
 
-## 发布规则与当前进度
+## 自动发布与回退
 
-遵守 [开发守则](../AGENTS.md)。生产镜像只使用成功 CI 的 main 提交制品，不在 VPS 构建、临时叠加镜像或修改运行中的源码。
+`mission-ci` 在 PR 和 push 上运行测试、差异检查与离线镜像构建。只有本仓库 main 的 push 在
+`test-and-build` 成功后才能进入 `production`。部署任务下载同一次运行的 `mission-<完整提交号>`
+（保留 14 天），核对 revision 与 main 当前提交，通过专用 SSH 强制命令只传 `image.tar.gz`。
+不在 VPS 构建，不传应用源码、Compose 配置或待执行脚本。合并提交消息含「【手动】」时跳过上线。
+GitHub 串行运行部署，不中断正在切换的实例。只重跑失败的部署任务可复用未过期的同一制品。
+如果已有更新的 main，旧任务跳过，不用重跑旧任务做降级。
 
-现有 [CI 工作流](../.github/workflows/ci.yml) 在 PR 和 main 上执行完整后端测试、差异检查和镜像构建；main 另导出 `mission-<完整提交号>` 制品，包含镜像、提交号及部署文件，保留 14 天。**目前没有自动部署步骤，也没有自动浏览器检查。** 合并成功不代表生产已更新。
+一次性接入由维护者在生产主机上完成。保留现有 `/opt/bounty-platform` 的 Compose、环境、
+业务库、身份视图和反向代理网络。要求 Docker Compose 支持 `!override`，现役镜像标记为
+`bounty-platform:<完整提交号>`。以 root 安装本仓库 `deploy/release.py` 为
+`/opt/bounty-platform/release.py`，仅 root 可写。以后改入口要单独审核安装。
+为 Mission 单独生成发布身份，在 root 的 authorized_keys 追加如下受限条目。
 
-目标是测试通过后合并 main 自动上线，失败保留上一版。接通部署通路、服务器凭据和工作流需要所有者或指定总控确认后单独实施。当前已获授权的发布，由维护者通过现有运维入口取对应 CI 制品、备份业务数据、维护窗口停旧起新、检查健康和登录后恢复流量。不要为普通功能或文档提交顺手修改 `.github/workflows`。
+```text
+restrict,command="/usr/bin/python3 -I -B /opt/bounty-platform/release.py" ssh-ed25519 PUBLIC_KEY
+```
 
-上线前准备相应回退版本。恢复访问之前失败可以恢复旧服务及对应业务备份；开放访问之后不能直接覆盖新写入的数据。发布只操作 Mission，不重启或部署身份服务、GPU 平台与节点。真实服务器地址、凭据和现场发布记录放在私有运维资料中。
+GitHub 的 production 环境只允许 main 分支，不允许同名标签。环境 secrets 使用
+`DEPLOY_HOST`、`DEPLOY_KNOWN_HOSTS` 和 `DEPLOY_SSH_KEY`，主机记录从已验证运维通路取得。
+不复用运维身份或其它应用的密钥。SSH 命令参数为提交号和镜像压缩字节数，接收上限 256 MiB。
+入口使用 `.mission-release.lock`，无交互 shell 和转发。运行日志和备份仅保存在服务器的
+`releases/<UTC时间>-<提交前12位>/`。GitHub 显示部署结果，排错到对应目录查看 `deployment.log`。
+
+切换前检查可用内存至少 200 MiB 且 swap 没有持续增长。旧站运行时先接收并载入镜像。
+维护窗口停旧，使用 SQLite 在线备份接口保存一致的 `bounty.sqlite3`，验完整性、外键和
+任务、勋章数，保存旧版 Compose、环境文件和原镜像。新站独占业务库，在独立且可出站的
+Docker 网络内检查实际镜像、数据库升级、业务计数、健康与登录跳转。通过后接入原反向代理
+网络并检查公网健康。切换期间会短暂不可用，不重放请求。登录后的页面由 CI 使用临时用户
+和临时库检查，真实登录验收需使用正常的 OIDC 登录，不在正式库创建演示内容。
+
+开放前失败会停候选，恢复旧配置和本次备份库，再拉起旧镜像。开始开放后若无法确定是否已有
+请求写入，保留当前数据并报错，先核对新写入，禁止拿旧备份直接覆盖。身份、GPU 平台和节点
+均不参与。日常备份定时器不处理这里的回退资料，维护者按需要保留最近可用的回退版本。
 
 ## CI 离线构建输入
 

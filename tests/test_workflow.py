@@ -36,6 +36,12 @@ class WorkflowTest(unittest.TestCase):
             csrf = session['csrf']
         return client.post(path, data={**data, 'csrf': csrf}, follow_redirects=True)
 
+    def test_member_release_pages(self):
+        for path in ("/", f"/tasks/{self.task_id}", "/honors"):
+            with self.subTest(path=path):
+                self.assertEqual(self.clients[0].get(path).status_code, 200)
+
+
     def test_workflow_through_pages(self):
         owner, worker, other = self.clients
         base = f'/tasks/{self.task_id}'
