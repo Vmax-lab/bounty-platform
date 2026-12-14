@@ -211,8 +211,26 @@ def build_parser():
         sub.add_argument('id', type=int)
         if name in ('submit', 'accept', 'return', 'comment'):
             body_flags(sub)
+        if name == 'submit':
+            sub.add_argument('--with', dest='people', type=int, action='append', help='和谁一起做的（成员编号），可重复')
         if name == 'accept':
             sub.add_argument('--credit', type=int, action='append', help='大任务获奖成员编号，可重复；不传则按原规则发奖')
+    deliver = task.add_parser('deliver', help='交一次阶段成果：得一块勋章碎片，任务接着做；全部做完才用 submit')
+    deliver.add_argument('id', type=int)
+    deliver.add_argument('--with', dest='people', type=int, action='append', help='和谁一起做的（成员编号），可重复')
+    body_flags(deliver)
+    phase = task.add_parser('phase', help='大任务收一期：现在就发勋章，没做完的分工转到下一期')
+    phase.add_argument('id', type=int)
+    phase.add_argument('--deadline', required=True, help='下一期的截止时间')
+    phase.add_argument('--credit', type=int, action='append', help='获奖成员编号，可重复；不传则一起做的人都发')
+    body_flags(phase)
+    edit = task.add_parser('edit', help='发布者改任务的文字、标签和项目')
+    edit.add_argument('id', type=int)
+    edit.add_argument('--input', help='JSON 文件；- 表示从标准输入读取；显式参数覆盖文件字段')
+    for name in ('title', 'description', 'requirements', 'project'):
+        edit.add_argument('--' + name)
+    edit.add_argument('--tag', dest='tags', action='append', help='可重复传入；会换掉原来的标签')
+    task.add_parser('delete', help='发布者把任务移入回收站，7 天内可在网页上恢复').add_argument('id', type=int)
     split = task.add_parser('split', help='从大任务拆出分工')
     split.add_argument('id', type=int)
     for name in ('title', 'tag', 'kind'):
@@ -432,9 +450,23 @@ def perform(args, global_args, parser):
                            note=body_value(args), deadline=args.deadline or ''))
     if operation == 'clap':
         return client.call('POST', path + '/clap', {})
+    if operation == 'deliver':
+        return client.call('POST', path + '/deliveries', dict(body=body_value(args), people=args.people or []))
+    if operation == 'phase':
+        data = dict(body=body_value(args), deadline=args.deadline)
+        return client.call('POST', path + '/phase', dict(data, credit=args.credit) if args.credit else data)
+    if operation == 'edit':
+        data = json_input(args.input)
+        fields = ('title', 'description', 'requirements', 'project', 'tags')
+        data.update({k: getattr(args, k) for k in fields if getattr(args, k) is not None})
+        return client.call('PATCH', path, data)
+    if operation == 'delete':
+        return client.call('DELETE', path)
     data = dict(action=operation, body=body_value(args))
     if getattr(args, 'credit', None) is not None:
         data['credit'] = args.credit
+    if getattr(args, 'people', None):
+        data['people'] = args.people
     return client.call('POST', path + '/actions', data)
 
 
@@ -518,6 +550,10 @@ def display(result, machine):
     elif isinstance(data, dict) and 'post' in data:
         print(f"已发在话题 #{data['topic_id']}，帖子 {data['post']['id']}")
     elif isinstance(data, dict) and 'title' in data and 'deadline' in data:
+        reward = data.get('reward')
+        if reward:
+            print(f"碎片齐了，拼成一枚「{reward['name']}」，去网页的「成就」收下。" if reward['medal'] else
+                  f"得到一块「{reward['name']}」碎片，{reward['have']}/{reward['size']}，再交 {reward['left']} 次拼成一枚。")
         print(f"#{data['id']}  {data['title']}  [{data['status']}]")
         print('截止：' + data['deadline'])
         people = '、'.join(person['name'] for person in data.get('members') or [])
@@ -525,6 +561,10 @@ def display(result, machine):
         print('发布：' + data['owner_name'] + doing)
         print(data['description'])
         print('交付要求：' + data['requirements'])
+        for item in (data.get('deliveries') or [])[:5]:
+            line = next((line for line in item['body'].splitlines() if line.strip()), '')[:80]
+            mark = '全部做完' if item['final'] else '阶段成果'
+            print(f"成果  [{mark}]  {item['name']}：{line}")
     elif isinstance(data, dict) and 'items' in data and all('title' in item for item in data['items']):
         for item in data['items']:
             if 'status' in item:

@@ -11,7 +11,8 @@ from markupsafe import Markup, escape
 from .db import connect
 from .honors import medal_key
 from .service import InvalidAction, now, zone
-from .talk import _named, mentions_of, render
+from .richtext import render
+from .talk import _named, mentions_of
 
 BODY_LIMIT = 10000
 TODO_LIMIT = 200
@@ -21,7 +22,7 @@ QUIET_DAYS = 7
 KINDS = ('progress', 'problem')
 STATES = ('todo', 'doing', 'done', 'dropped')
 # 自动排进时间线的任务动态：发布（不含分工）、加入、拆分工、提交；拿到勋章另从 honors 里取
-SYNCED = {'claim': '接下', 'join': '加入', 'split': '拆出分工', 'submit': '提交了'}
+SYNCED = {'claim': '接下', 'join': '加入', 'split': '拆出分工', 'submit': '提交了', 'deliver': '交了成果'}
 
 
 def _parse(value):
@@ -161,7 +162,7 @@ def _decorate(db, rows, viewer):
     doers = defaultdict(list)
     if spawned:
         for row in db.execute(f'''SELECT h.task_id,u.name FROM honors h JOIN users u ON u.id=h.user_id
-                WHERE h.task_id IN ({','.join('?' * len(spawned))}) ORDER BY h.user_id''', spawned):
+                WHERE h.stage=0 AND h.task_id IN ({','.join('?' * len(spawned))}) ORDER BY h.user_id''', spawned):
             doers[row['task_id']].append(row['name'])
     for note in notes:
         head, _, more = note['body'].strip().partition('\n')
@@ -191,9 +192,9 @@ def _synced(db, user_id, since, until):
             items.append(dict(at=row['created_at'], verb='在', task_id=row['id'], title=row['title'], tail=f'里拆出分工「{row["body"]}」'))
         else:
             items.append(dict(at=row['created_at'], verb=SYNCED[row['kind']], task_id=row['id'], title=row['title']))
-    for row in db.execute('''SELECT h.awarded_at,t.id,t.title,t.importance,t.urgency FROM honors h JOIN tasks t ON t.id=h.task_id
+    for row in db.execute('''SELECT h.awarded_at,h.stage,t.id,t.title,t.importance,t.urgency FROM honors h JOIN tasks t ON t.id=h.task_id
             WHERE h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at>? AND h.awarded_at<=?''', (user_id, since, until)):
-        items.append(dict(at=row['awarded_at'], verb='', task_id=row['id'], title=row['title'], tail='验收通过',
+        items.append(dict(at=row['awarded_at'], verb='', task_id=row['id'], title=row['title'], tail='碎片拼成一枚勋章' if row['stage'] else '验收通过',
                           medal=medal_key(row)))
     return items
 
@@ -371,7 +372,7 @@ def mark_seen(path, user_id, note_ids=None):
 
 
 def body_html(text, named, viewer):
-    """Same plain-text rendering as 寄合 (links, `code`, fenced blocks), with @names picked out."""
+    """Same rendering as 寄合 (see richtext.py), with @names picked out."""
     html = str(render(text))
     for person in sorted(named, key=lambda p: -len(p['name'])):
         tag = escape('@' + person['name'])

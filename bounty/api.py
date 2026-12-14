@@ -4,9 +4,9 @@ import sqlite3
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import archive, cli_auth, discover, extend, notes, progress, tags, talk, teams
+from . import archive, cli_auth, discover, extend, notes, progress, stages, tags, talk, teams
 from .db import connect
-from .service import InvalidAction, act, clap, create_task, now, STATUSES
+from .service import InvalidAction, act, clap, create_task, edit_task, now, STATUSES
 
 api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
@@ -33,7 +33,7 @@ def authenticate():
     g.user = provider['authenticate'](token) if provider and 0 < len(token) <= 2048 else None
     if not g.user:
         return failure('unauthorized', '请运行 mission login 登录，或重新生成命令行访问凭据。', 401)
-    for key in ('task_id', 'topic_id'):
+    for key in ('task_id', 'topic_id', 'delivery_id'):
         if request.view_args and key in request.view_args:
             integer(request.view_args[key], key)
     g.cli_token = token
@@ -112,6 +112,7 @@ def detail(task_id):
         result['events'] = [dict(r) for r in db.execute('''SELECT e.*,u.name user_name FROM events e
             JOIN users u ON u.id=e.user_id WHERE task_id=? ORDER BY e.id DESC LIMIT 50''', (task_id,))][::-1]
         result['extensions'] = [dict(r) for r in db.execute('SELECT * FROM extensions WHERE task_id=? ORDER BY id', (task_id,))]
+        result['deliveries'] = stages.listing(db, task_id)[:50]
         pieces = [dict(r) for r in db.execute('SELECT id,title,status FROM tasks WHERE parent_id=? AND deleted_at IS NULL ORDER BY id', (task_id,))]
         crews = teams.members_by_task(db, [piece['id'] for piece in pieces])
         result['pieces'] = [dict(piece, members=crews[piece['id']]) for piece in pieces]
@@ -206,6 +207,15 @@ def events(task_id):
     return ok(dict(items=items, next_after=items[-1]['id'] if more else None))
 
 
+def tag_text(data):
+    raw = data.get('tags', '')
+    if isinstance(raw, list) and all(isinstance(tag, str) for tag in raw):
+        raw = ' '.join(raw)
+    if not isinstance(raw, str):
+        raise InvalidAction('tags 需要是文字或文字数组。')
+    return raw
+
+
 @api.post('/tasks')
 def publish():
     data = payload()
@@ -213,12 +223,7 @@ def publish():
     values = {key: text(data, key) for key in fields if key in data}
     for key, value in dict(kind='solo', importance='standard', urgency='normal').items():
         values.setdefault(key, value)
-    raw_tags = data.get('tags', '')
-    if isinstance(raw_tags, list) and all(isinstance(tag, str) for tag in raw_tags):
-        raw_tags = ' '.join(raw_tags)
-    if not isinstance(raw_tags, str):
-        raise InvalidAction('tags 需要是文字或文字数组。')
-    values.update(tags=raw_tags, deadline=deadline(data))
+    values.update(tags=tag_text(data), deadline=deadline(data))
     for key in ('assignee', 'team_size'):
         if data.get(key) is not None:
             values[key] = str(integer(data[key], key))
@@ -238,12 +243,44 @@ def action(task_id):
     data = payload(); name = text(data, 'action')
     if name not in ACTIONS:
         raise InvalidAction('action 无效。')
-    credit = data.get('credit')
-    if credit is not None:
-        if not isinstance(credit, list):
-            raise InvalidAction('credit 需要是成员编号数组。')
-        credit = [integer(uid, 'credit') for uid in credit]
-    act(database(), task_id, g.user['id'], name, text(data, 'body'), credit)
+    act(database(), task_id, g.user['id'], name, text(data, 'body'), credited(data), people(data, 'people'), 'cli')
+    return ok(rewarded(task_id) if name == 'submit' else detail(task_id))
+
+
+def credited(data):
+    return people(data, 'credit') if data.get('credit') is not None else None
+
+
+def rewarded(task_id):
+    """任务详情，加上刚交的这一次得到哪种勋章的碎片、攒到第几块。"""
+    with connect(database()) as db:
+        reward = stages.receipt(db, task_id, g.user['id'])
+    return dict(detail(task_id), reward=reward)
+
+
+@api.post('/tasks/<int:task_id>/deliveries')
+def deliver(task_id):
+    data = payload()
+    stages.deliver(database(), task_id, g.user['id'], text(data, 'body'), people(data, 'people'), 'cli')
+    return ok(rewarded(task_id), 201)
+
+
+@api.post('/tasks/<int:task_id>/phase')
+def phase(task_id):
+    data = payload()
+    follow = stages.settle(database(), task_id, g.user['id'], text(data, 'body'), deadline(data), credited(data), timezone.utc)
+    return ok(detail(follow), 201)
+
+
+@api.patch('/tasks/<int:task_id>')
+def edit(task_id):
+    data = payload()
+    values = {key: text(data, key) for key in ('title', 'description', 'requirements', 'project') if key in data}
+    if 'tags' in data:
+        values['tags'] = tag_text(data)
+    if not values:
+        raise InvalidAction('写上要改的内容：title、description、requirements、project 或 tags。')
+    edit_task(database(), task_id, g.user['id'], values)
     return ok(detail(task_id))
 
 
@@ -281,11 +318,11 @@ def applaud(task_id):
     return ok(dict(claps=clap(database(), task_id, g.user['id'])))
 
 
-def people(data):
-    to = data.get('to', [])
-    if not isinstance(to, list):
-        raise InvalidAction('to 需要是成员编号数组。')
-    return [integer(uid, 'to') for uid in to]
+def people(data, name='to'):
+    ids = data.get(name, [])
+    if not isinstance(ids, list):
+        raise InvalidAction(f'{name} 需要是成员编号数组。')
+    return [integer(uid, name) for uid in ids]
 
 
 def thread(topic_id, after=0, limit=-1):

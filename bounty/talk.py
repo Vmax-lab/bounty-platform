@@ -4,10 +4,9 @@ marked as coming from the command line. Naming someone (explicit ids, or @名字
 import re
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
-from jinja2.utils import urlize
-from markupsafe import Markup
 
 from .db import connect
+from .richtext import render  # noqa: F401  (正文排版在 richtext.py)
 from .service import InvalidAction, now
 
 TITLE_LIMIT = 120
@@ -212,35 +211,9 @@ def for_task(db, task_id):
         JOIN posts p ON p.topic_id=t.id WHERE t.task_id=? GROUP BY t.id ORDER BY MAX(p.id) DESC''', (task_id,)).fetchall()
 
 
-FENCE = re.compile(r'^```[^\n`]*\n(.*?)(?:^```[ \t]*$|\Z)', re.M | re.S)
-
-
-def _prose(text):
-    text = text.strip('\n')
-    if not text.strip():
-        return Markup('')
-    pieces = re.split(r'`([^`\n]+)`', text)
-    html = Markup('').join(Markup('<code>{}</code>').format(piece) if i % 2 else
-                           Markup(urlize(piece, trim_url_limit=64, rel='noopener noreferrer', target='_blank'))
-                           for i, piece in enumerate(pieces))
-    return Markup('<p>{}</p>').format(html)
-
-
-def render(body):
-    """Escaped plain text with links, `inline code` and ``` fenced blocks; nothing else is interpreted."""
-    parts, last = [], 0
-    for block in FENCE.finditer(body):
-        parts.append(_prose(body[last:block.start()]))
-        parts.append(Markup('<pre><code>{}</code></pre>').format(block.group(1).rstrip('\n')))
-        last = block.end()
-    parts.append(_prose(body[last:]))
-    return Markup('').join(parts)
-
-
 def install(app):
     path = app.config['DATABASE']
     page = Blueprint('talk', __name__, url_prefix='/talk')
-    app.jinja_env.filters['talk_body'] = render
 
     @app.context_processor
     def talk_badge():

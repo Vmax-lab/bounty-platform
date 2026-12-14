@@ -16,7 +16,7 @@ STATUSES = {'open': '待认领', 'active': '进行中', 'review': '待验收', '
 KINDS = {'claim': '认领任务', 'submit': '提交成果', 'accept': '验收通过', 'return': '退回修改', 'comment': '讨论', 'settle': '历史结算记录',
          'join': '加入', 'leave': '退出', 'split': '拆出分工', 'extend_ask': '申请延期', 'extend': '延期',
          'extend_no': '没同意延期', 'assign': '指定', 'shame_pin': '钉上耻辱柱', 'shame_unpin': '拔出耻辱柱',
-         'delete': '移入回收站', 'restore': '恢复任务'}
+         'delete': '移入回收站', 'restore': '恢复任务', 'deliver': '阶段成果', 'phase': '收一期', 'edit': '改了任务'}
 # 谁在做都记在 task_members：小任务谁看到了想做就加入，不限人数；大任务也是加入，可以限人数（在这个范围里），
 # 还能拆出分工。一起做的任何一个人都能交，发布者验收时选给谁发勋章
 MAX_TEAM = 20
@@ -94,12 +94,16 @@ def insert_task(db, user_id, title, description, requirements, tags, project, im
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
         (title, description, tags[0], project or None, importance, urgency, deadline, requirements, user_id, now(),
          kind, team_size, parent_id))
-    db.executemany('INSERT INTO task_tags (task_id,tag) VALUES (?,?)', [(cursor.lastrowid, tag) for tag in tags])
+    tag_task(db, cursor.lastrowid, user_id, tags)
+    return cursor.lastrowid
+
+
+def tag_task(db, task_id, user_id, tags):
+    db.executemany('INSERT INTO task_tags (task_id,tag) VALUES (?,?)', [(task_id, tag) for tag in tags])
     # 发布者写了表里没有的标签：加进团队的标签表末尾，之后团队成员可以写说明、合并或删掉
     for tag in tags:
         db.execute('''INSERT OR IGNORE INTO org_tags (name,position,created_by,created_at)
             SELECT ?,COALESCE(MAX(position),0)+1,?,? FROM org_tags''', (tag, user_id, now()))
-    return cursor.lastrowid
 
 
 def create_task(path, user_id, data, tz=None):
@@ -179,11 +183,38 @@ def _join(db, task, user_id):
         db.execute("UPDATE tasks SET status='active', cold=? WHERE id=?", (int(waited_days(task) >= COLD_DAYS), task['id']))
 
 
-def act(path, task_id, user_id, action, body='', credit=None):
+def on_own(task, parent, members):
+    """只有发布者自己在做、也没有别人能验收：交上来直接算完成。"""
+    return members == [task['owner_id']] and not (parent and parent['owner_id'] != task['owner_id'])
+
+
+def finish(db, task, user_id, body='', credit=None, alone=False):
+    """任务完成：给选中的人（默认一起做的每个人）发勋章，关掉没回复的延期申请。
+    自己做的不能自己验收；alone 是例外：只有发布者自己在做，没有别人能验收。"""
+    members = members_of(db, task['id'])
+    people = members if credit is None else [uid for uid in members if uid in set(credit)]
+    if not people:
+        raise InvalidAction('至少给一个一起做的人发勋章。')
+    if set(people) == {user_id} and not alone:
+        raise InvalidAction('还有别人一起做，至少也要发给其中一个人。' if len(members) > 1 else '自己做的不能自己验收，等另一位能验收的人来。')
+    key = medal_key(task)
+    bonus = cold_bonus(key) if task['cold'] else 0
+    db.executemany('INSERT INTO honors (task_id,user_id,medal_key,awarded_at,bonus) VALUES (?,?,?,?,?)',
+                   [(task['id'], uid, key, now(), bonus) for uid in people])
+    db.execute("UPDATE extensions SET status='closed' WHERE task_id=? AND status='pending'", (task['id'],))
+    db.execute("UPDATE tasks SET status='done' WHERE id=?", (task['id'],))
+    db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+               (task['id'], user_id, 'accept', body or '成果验收通过。', now()))
+    return 'done'
+
+
+def act(path, task_id, user_id, action, body='', credit=None, people=(), via='web'):
     """One step of a task: people join (or leave) → anyone in it submits → the publisher accepts, choosing who gets
     the medal (credit: user ids, default everyone in it), or returns it. A small task has no seat limit and claiming
     it is joining it; a big task may cap its seats. A share split off a big task is checked by whoever split it or by
-    the big task's publisher, and joining it also joins the big task."""
+    the big task's publisher, and joining it also joins the big task. Submitting also counts as one delivery
+    (people: who did it with you, see stages.py); a task only its own publisher works on is done right away.
+    Handing in and accepting return the status the task ends up in."""
     body = body.strip()
     if len(body) > 10000:
         raise InvalidAction('内容不能超过 10000 字。')
@@ -207,7 +238,9 @@ def act(path, task_id, user_id, action, body='', credit=None):
                 raise InvalidAction('你已经在里面了。')
             if parent and parent['status'] == 'done':
                 raise InvalidAction('大任务已经完成，这份分工不用再做了。')
-            if status not in ('open', 'active') or task['deadline'] <= now():
+            # 分工过了自己的截止，只要大任务还在做就还能接
+            running = parent and parent['status'] in ('open', 'active') and parent['deadline'] > now()
+            if status not in ('open', 'active') or (task['deadline'] <= now() and not running):
                 raise InvalidAction('已经交上去或截止了，不再加人。')
             if task['team_size'] and len(members) >= task['team_size']:
                 raise InvalidAction('人已经够了。')
@@ -227,29 +260,26 @@ def act(path, task_id, user_id, action, body='', credit=None):
             if user_id not in members or status != 'active' or not body:
                 raise InvalidAction('只有一起做的人能提交，成果说明不能为空。')
             if db.execute("SELECT 1 FROM tasks WHERE parent_id=? AND deleted_at IS NULL AND status IN ('active','review')", (task_id,)).fetchone():
-                raise InvalidAction('还有拆出去的分工在做，等它们交上来再提交。')
-            if members == [task['owner_id']] and not (parent and parent['owner_id'] != task['owner_id']):
-                raise InvalidAction('只有你自己在做，交上来没人能给你验收；等别人加入再交。')
+                raise InvalidAction('还有拆出去的分工在做，等它们交上来再提交；做得久的大任务，发布者可以先收一期。')
+            if any(uid not in members for uid in people):
+                raise InvalidAction('只能写上一起做这个任务的人。')
+            from .stages import record
+            record(db, task, user_id, body, people, final=True, via=via)
+            db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+                       (task_id, user_id, 'submit', body, now()))
+            if on_own(task, parent, members):
+                return finish(db, task, user_id, alone=True)
             db.execute("UPDATE tasks SET status='review' WHERE id=?", (task_id,))
             db.execute("UPDATE extensions SET status='closed' WHERE task_id=? AND status='pending'", (task_id,))
+            return 'review'
         elif action in ('accept', 'return'):
             if not (owner or lead) or status != 'review':
                 raise InvalidAction('仅发布者（或大任务的发布者）可验收待验收的任务。')
             if action == 'return' and not body:
                 raise InvalidAction('请填写退回原因。')
             if action == 'accept':
-                people = members if credit is None else [uid for uid in members if uid in set(credit)]
-                if not people:
-                    raise InvalidAction('至少给一个一起做的人发勋章。')
-                if set(people) == {user_id}:
-                    raise InvalidAction('你自己也在里面时，至少还要发给一个一起做的人。')
-                key = medal_key(task)
-                bonus = cold_bonus(key) if task['cold'] else 0
-                db.executemany('INSERT INTO honors (task_id,user_id,medal_key,awarded_at,bonus) VALUES (?,?,?,?,?)',
-                               [(task_id, uid, key, now(), bonus) for uid in people])
-                db.execute("UPDATE extensions SET status='closed' WHERE task_id=? AND status='pending'", (task_id,))
-            db.execute('UPDATE tasks SET status=? WHERE id=?', ('done' if action == 'accept' else 'active', task_id))
-            body = body or '成果验收通过。'
+                return finish(db, task, user_id, body, credit)
+            db.execute("UPDATE tasks SET status='active' WHERE id=?", (task_id,))
         elif action == 'comment':
             if not body:
                 raise InvalidAction('讨论内容不能为空。')
@@ -257,6 +287,56 @@ def act(path, task_id, user_id, action, body='', credit=None):
             raise InvalidAction('未知操作。')
         db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                    (task_id, user_id, action, body, now()))
+
+
+EDITABLE = {'title': '标题', 'description': '说明', 'requirements': '交付要求', 'project': '项目', 'tags': '标签'}
+
+
+def edit_task(path, task_id, user_id, data):
+    """发布者（分工也可以是大任务的发布者）改任务的文字、项目和标签；分量和紧急程度关系到奖励，不能改。
+    只改 data 里给了的几项，原来的文字留在动态里。返回改了哪几项。"""
+    with connect(path, write=True) as db:
+        task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()
+        if not task:
+            raise InvalidAction('任务不存在。')
+        lead = task['parent_id'] and db.execute('SELECT 1 FROM tasks WHERE id=? AND owner_id=?', (task['parent_id'], user_id)).fetchone()
+        if task['owner_id'] != user_id and not lead:
+            raise InvalidAction('只有发布者能改任务。')
+        if task['status'] == 'done':
+            raise InvalidAction('已经完成的任务不能再改。')
+        changed, before = {}, []
+        for field, limit in (('title', 120), ('description', 10000), ('requirements', 10000), ('project', 30)):
+            if data.get(field) is None:
+                continue
+            value = data[field].replace('\r\n', '\n').strip()
+            # 拆出来的分工本来就可以不写说明和要求
+            if field != 'project' and not (task['parent_id'] and field != 'title'):
+                required({field: value}, field, EDITABLE[field], limit)
+            if len(value) > limit:
+                raise InvalidAction(f'{EDITABLE[field]}不能超过 {limit} 字。')
+            if value != (task[field] or ''):
+                changed[field] = value or (None if field == 'project' else '')
+                if task[field]:
+                    before.append(f'原来的{EDITABLE[field]}：{task[field]}')
+        if data.get('tags') is not None:
+            tags = parse_tags(data['tags'])
+            if not tags:
+                raise InvalidAction('至少写一个标签，方便同学找到这个任务。')
+            old = [row[0] for row in db.execute('SELECT tag FROM task_tags WHERE task_id=? ORDER BY rowid', (task_id,))]
+            if set(tags) != set(old):
+                changed['tags'] = tags
+                before.append('原来的标签：' + '、'.join(old))
+                db.execute('DELETE FROM task_tags WHERE task_id=?', (task_id,))
+                tag_task(db, task_id, user_id, tags)
+                db.execute('UPDATE tasks SET category=? WHERE id=?', (tags[0], task_id))
+        fields = [field for field in changed if field != 'tags']
+        if fields:
+            db.execute(f"UPDATE tasks SET {','.join(field + '=?' for field in fields)} WHERE id=?",
+                       [*(changed[field] for field in fields), task_id])
+        if changed:
+            db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+                       (task_id, user_id, 'edit', '\n\n'.join(['改了' + '、'.join(EDITABLE[field] for field in changed) + '。', *before]), now()))
+        return list(changed)
 
 
 def clap(path, task_id, user_id):

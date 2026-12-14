@@ -121,9 +121,9 @@ def standing(db, user_id):
 
 
 def team_count(db, user_id):
-    """Team tasks this person got a medal for."""
+    """Finished team tasks this person got a medal for."""
     return db.execute('''SELECT COUNT(*) FROM honors h JOIN tasks t ON t.id=h.task_id
-        WHERE h.user_id=? AND t.kind='team' AND t.deleted_at IS NULL''', (user_id,)).fetchone()[0]
+        WHERE h.user_id=? AND h.stage=0 AND t.kind='team' AND t.deleted_at IS NULL''', (user_id,)).fetchone()[0]
 
 
 def unlocked(db, user_id):

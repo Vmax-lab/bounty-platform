@@ -108,7 +108,7 @@
     <div class="bundle-body">
       <span class="label">本周团队收集包</span>
       <h2 id="bundle-title">{{ b.name }}<small>{{ b.count }} / {{ b.slots|length }}</small></h2>
-      <p>谁的任务验收通过，就往包里放一枚对应的勋章。集满一包，左边的图就拼上一块；团队已经拼了 {{ bundles.pieces }} / {{ bundles.piece_count }} 块。</p>
+      <p>谁拿到勋章，就往包里放一枚。集满一包，左边的图就拼上一块；团队已经拼了 {{ bundles.pieces }} / {{ bundles.piece_count }} 块。</p>
       <ol class="slots">
         {% for slot in b.slots %}
         <li class="slot{{ ' filled' if slot.honor }}">

@@ -1,0 +1,191 @@
+/* 任务页的分工 / 成果 / 讨论 / 动态，以及正文排版（任务、寄合、手帳共用） */
+
+/* ---------- 正文 ---------- */
+.rt{min-width:0;font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+.rt>*+*{margin-top:8px}
+.rt p{margin-top:0;font-size:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+.rt>p+p,.rt>*+p{margin-top:8px}
+.rt h4,.rt h5{margin:0;font-size:1.07em;font-weight:900;line-height:1.5}
+.rt h5{font-size:1em}
+.rt>*+h4,.rt>*+h5{margin-top:14px}
+.rt ul,.rt ol{display:grid;gap:3px;padding-left:1.4em}
+.rt ul{list-style:disc}
+.rt ol{list-style:decimal}
+.rt li::marker{color:var(--faint);font-weight:700}
+.rt li>:is(ul,ol){margin-top:3px}
+.rt strong{font-weight:800}
+.rt a{color:var(--blue-text);text-decoration:underline;text-underline-offset:3px}
+.rt .tref{font-family:var(--num);font-weight:700;text-decoration:none}
+.rt .tref:hover{text-decoration:underline}
+.rt code{padding:1px 5px;border-radius:5px;background:var(--ground);font:.92em/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.rt pre{margin-bottom:0;padding:12px 14px;border-radius:12px;background:var(--ink);color:#F2F3F5;overflow-x:auto}
+.rt pre code{padding:0;background:none;color:inherit;white-space:pre}
+.rt blockquote{margin-left:0;margin-right:0;margin-bottom:0;padding:2px 0 2px 12px;border-left:3px solid var(--line-2);color:var(--sub)}
+.rt hr{height:1px;margin-bottom:0;border:0;background:var(--line)}
+.rt-table{overflow-x:auto}
+.rt table{border-collapse:collapse;font-size:13px;line-height:1.6}
+.rt :is(th,td){padding:6px 12px 6px 0;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;min-width:64px}
+.rt th{font-weight:800;border-bottom-color:var(--line-2)}
+/* 太长的先折起来，点「展开」再看全 */
+.rt.folded{max-height:17.5em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 72%,transparent);mask-image:linear-gradient(#000 72%,transparent)}
+.rt.folded:has(+.unfold-box input:checked){max-height:none;-webkit-mask-image:none;mask-image:none}
+.unfold-box{position:relative;display:inline-flex;align-items:center;min-height:32px;font-size:12.5px;font-weight:800;color:var(--blue-text);cursor:pointer}
+.unfold-box span::before{content:"展开全文"}
+.unfold-box:has(input:checked) span::before{content:"收起"}
+.unfold-box:has(input:focus-visible){outline:2px solid var(--blue);outline-offset:2px;border-radius:6px}
+.ask .rt{font-size:15px}
+.ask code{background:var(--paper)}
+.ask{white-space:normal}
+.rules .rt p{white-space:pre-wrap}
+.rules .rt li{position:static;padding:0;border:0}
+.rules .rt li::before{display:none}
+.sec-link{display:inline-flex;align-items:center;gap:4px;min-height:32px;margin-left:auto;font-size:12.5px;font-weight:800;color:var(--blue-text)}
+.sec-link svg{width:14px;height:14px}
+
+/* ---------- 几栏 ---------- */
+.dmain,.dside{grid-template-columns:minmax(0,1fr)}
+.task-work{padding:16px 26px 24px;scroll-margin-top:calc(var(--top) + 16px)}
+.work-tabs{width:fit-content;max-width:100%;margin-bottom:16px;background:var(--ground)}
+.work-tabs a{height:38px;padding:0 18px;font-size:14px}
+.work-tabs .num{font-size:12px;opacity:.65}
+.work-pane>.empty{padding:28px 20px}
+.task-work .pieces{padding:0}
+.task-work .share-list{margin-top:0}
+
+/* 交成果 */
+#results>.receipt{margin-bottom:14px}
+.hand-in{display:grid;gap:12px;margin-bottom:8px;padding:18px 20px;border-radius:18px;background:var(--ground)}
+.hand-in h3{font-size:16px}
+.hand-in .warn-note{margin-top:0}
+.hand-in .kind-switch{padding:0;gap:8px;background:none}
+.hand-in .kind-switch label{background:var(--paper);border:1.5px solid var(--line-2)}
+.hand-in .kind-switch label:has(input:checked){background:var(--ink);border-color:var(--ink)}
+.hand-in .kind-switch .off{cursor:default;opacity:.6}
+.hand-in textarea{min-height:96px;background:var(--paper)}
+.hand-with{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:13px;font-weight:800}
+.hand-with .chips{display:flex;flex-wrap:wrap;gap:6px}
+.hand-with .chip{height:34px;padding-left:4px}
+.hand-with .ava{width:24px;height:24px;font-size:11px}
+.hand-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.hand-foot .btn{min-width:120px}
+
+/* ---------- 勋章碎片：一枚勋章按裂纹分成五块，交一次落一块 ---------- */
+.shards{--crack:var(--paper);position:relative;display:block;flex:none;width:64px;aspect-ratio:1}
+.shards .medal{width:100%;height:100%}
+.shards>.ghost,.shard,.cracks,.shard-next,.shard-full{position:absolute;inset:0}
+.cracks{width:100%;height:100%;border-radius:50%;fill:none;stroke:var(--crack);stroke-width:3;stroke-linejoin:round}
+.shard-next{border-radius:50%;background:var(--yellow);opacity:.38}
+/* sh1–sh5：单独一块；un1–un4：头几块连在一起（都从同一个裂开的点往外走） */
+.sh1,.un1{clip-path:polygon(52% 47%,58% 25%,54% -20%,120% -20%,120% 30%,78% 42%)}
+.sh2{clip-path:polygon(52% 47%,78% 42%,120% 30%,120% 120%,88% 120%,70% 72%)}
+.sh3{clip-path:polygon(52% 47%,70% 72%,88% 120%,22% 120%,40% 74%)}
+.sh4{clip-path:polygon(52% 47%,40% 74%,22% 120%,-20% 120%,-20% 38%,24% 50%)}
+.sh5{clip-path:polygon(52% 47%,24% 50%,-20% 38%,-20% -20%,54% -20%,58% 25%)}
+.un2{clip-path:polygon(52% 47%,58% 25%,54% -20%,120% -20%,120% 120%,88% 120%,70% 72%)}
+.un3{clip-path:polygon(52% 47%,58% 25%,54% -20%,120% -20%,120% 120%,22% 120%,40% 74%)}
+.un4{clip-path:polygon(52% 47%,58% 25%,54% -20%,120% -20%,120% 120%,-20% 120%,-20% 38%,24% 50%)}
+.shard.sh1{--fx:46%;--fy:-74%;--fr:38deg;transform-origin:76% 22%}
+.shard.sh2{--fx:82%;--fy:-34%;--fr:54deg;transform-origin:82% 62%}
+.shard.sh3{--fx:22%;--fy:-96%;--fr:-46deg;transform-origin:54% 84%}
+.shard.sh4{--fx:-70%;--fy:-60%;--fr:-58deg;transform-origin:20% 66%}
+.shard.sh5{--fx:-40%;--fy:-82%;--fr:-36deg;transform-origin:30% 24%}
+.shards.whole .cracks{opacity:0}
+/* 落进来：先亮一下相，停住，再砸进缺口；砸中时整枚压一下，荡开一圈 */
+html:not([data-motion="off"]) .shard-new{animation:piece-in 640ms calc(var(--k,0) * 260ms + 160ms) both}
+@keyframes piece-in{
+  0%{opacity:0;transform:translate(var(--fx),var(--fy)) rotate(var(--fr)) scale(1.1);animation-timing-function:cubic-bezier(.16,1,.3,1)}
+  42%{opacity:1;transform:translate(calc(var(--fx) * .62),calc(var(--fy) * .62)) rotate(calc(var(--fr) * .3)) scale(1.34);animation-timing-function:cubic-bezier(.4,0,1,1)}
+  64%{transform:none}
+  78%{transform:scale(1.05)}
+  100%{transform:none}
+}
+html:not([data-motion="off"]) .shards.landing{animation:piece-hit 300ms 560ms}
+@keyframes piece-hit{0%{transform:none}35%{transform:scale(1.05,.93) translateY(3%)}70%{transform:scale(.98,1.03)}100%{transform:none}}
+.shards.landing::after{content:"";position:absolute;inset:0;border-radius:50%;border:3px solid var(--yellow);opacity:0;pointer-events:none}
+html:not([data-motion="off"]) .shards.landing::after{animation:piece-ring 460ms var(--arrive) 570ms}
+@keyframes piece-ring{0%{opacity:.9;transform:scale(.9)}100%{opacity:0;transform:scale(1.5)}}
+html:not([data-motion="off"]) .shards.landing.whole .cracks{animation:crack-heal 320ms 760ms both}
+@keyframes crack-heal{from{opacity:1}to{opacity:0}}
+html:not([data-motion="off"]) .shards.landing .shard-full{animation:crack-heal 260ms 900ms reverse both}
+html:not([data-motion="off"]) .receipt .shards.landing.whole{animation:piece-hit 300ms 560ms,piece-whole 460ms var(--pop) 900ms}
+@keyframes piece-whole{0%{transform:none}40%{transform:scale(1.2) rotate(-5deg)}100%{transform:none}}
+
+.piece-row{display:flex;align-items:center;gap:14px;min-width:0}
+.piece-row b,.piece-row small{display:block}
+.piece-row b{font-size:14px}
+.piece-row small{font-size:12.5px;font-weight:700;color:var(--sub)}
+.hand-in .shards{--crack:var(--ground)}
+.act .piece-row{margin:2px 0 4px}
+.receipt .shards{--crack:var(--ink);width:92px;margin:4px 6px 4px 2px}
+.receipt .shards .ghost{opacity:.2}
+.receipt.with-piece{grid-template-columns:auto minmax(0,1fr) auto;overflow:visible}
+.receipt.with-piece b{font-size:18px}
+.receipt .btn{background:var(--yellow);color:var(--ink)}
+/* 勋章柜：还没拿到的，碎片直接拼在剪影上；已经有的，缩在右下角接着攒 */
+.tile-pieces{--crack:#222533;position:absolute;inset:0;width:auto}
+.tile .tile-pieces .medal{opacity:1;filter:none;transform:none}
+.tile .tile-pieces .ghost{display:none}
+.tile:not(.locked) .tile-pieces{inset:auto -14px -12px auto;width:46px;border-radius:50%;background:#3A3E50;box-shadow:0 0 0 4px #222533}
+.tile.picked .tile-pieces{visibility:hidden}
+.coin-front .shards{--crack:#12141C;width:100%}
+.coin-front .cracks{stroke-width:2}
+.tile-bits{padding:0 8px;border-radius:999px;background:rgba(255,255,255,.1);color:#fff;font-size:11.5px;font-weight:800;line-height:20px}
+
+/* 成果一条一条 */
+.results>li{padding:16px 0;border-bottom:1px solid var(--line)}
+.results>li:last-child{border-bottom:0;padding-bottom:0}
+.result{display:grid;grid-template-columns:32px minmax(0,1fr);gap:12px}
+.result>.ava{width:32px;height:32px}
+.result .rt{margin-top:4px}
+.gain{padding:0 8px;border-radius:999px;background:var(--yellow);color:var(--ink);font-size:11.5px;line-height:20px}
+.verdict{display:flex;gap:12px;align-items:baseline}
+.verdict>div{min-width:0;flex:1}
+.verdict span{font-size:12.5px;color:var(--sub)}
+
+/* 讨论：先写，再往下看，新的在上面 */
+.say{display:grid;gap:10px;justify-items:end;margin-bottom:8px}
+.say textarea{width:100%;min-height:76px}
+.task-work .timeline{grid-template-columns:minmax(0,1fr)}
+.task-work .timeline .ev{grid-template-columns:32px minmax(0,1fr)}
+.task-work .timeline .rt{margin-top:4px}
+.more-talk{margin-top:12px}
+
+/* 动态：一件一行 */
+.task-log{display:grid}
+.task-log li{display:grid;grid-template-columns:96px minmax(0,1fr);gap:12px;padding:9px 0;border-bottom:1px dashed var(--line);font-size:13px}
+.task-log li:last-child{border-bottom:0}
+.task-log time{font:600 12px/22px var(--num);color:var(--faint)}
+.task-log b{margin-right:8px}
+.task-log em{display:inline-block;font-style:normal;font-size:11.5px;font-weight:700;line-height:20px;padding:0 8px;border-radius:999px;background:var(--ground);color:var(--ink-2)}
+.task-log .event-return em,.task-log .event-shame_pin em{background:var(--red);color:#fff}
+.task-log .event-accept em,.task-log .event-phase em{background:var(--green);color:#fff}
+.task-log .rt{font-size:13px;color:var(--sub)}
+
+.phase-wait{padding:0 16px 16px}
+.edit-wrap{max-width:calc(820px + var(--gutter) * 2);padding-top:18px;padding-bottom:80px}
+.edit-wrap .editor{margin-top:12px}
+.editor textarea.tall{min-height:260px}
+
+.talk-related>.sec{flex-wrap:wrap}
+.share-state .ava{flex:none}
+
+/* 任务卡底部：名字留在一行里，放不下就收短 */
+.card-foot{min-width:0}
+.card-foot>*{white-space:nowrap}
+.card-foot .who{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.card-foot .who .ava{flex:none}
+.pick-foot>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick-foot>.xp{flex:none}
+
+@media(max-width:760px){
+  .task-work{padding:14px 16px 20px}
+  .work-tabs{width:100%}
+  .work-tabs a{flex:1;justify-content:center;height:44px;padding:0 8px}
+  .hand-in{padding:16px 14px}
+  .hand-in .kind-switch label{padding:9px 8px}
+  .hand-foot .btn{flex:1 1 100%;height:48px}
+  .hand-with .chip{height:40px}
+  .unfold-box,.sec-link{min-height:44px}
+  .task-log li{grid-template-columns:minmax(0,1fr);gap:0}
+  .verdict{display:grid;justify-items:start;gap:6px}
+}

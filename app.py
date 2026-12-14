@@ -8,11 +8,11 @@ from pathlib import Path
 from urllib.parse import unquote
 from flask import Flask, abort, flash, g, redirect, render_template, render_template_string, request, session, url_for, jsonify
 from werkzeug.security import check_password_hash, generate_password_hash
-from bounty import alerts, archive, blocks, cleanup, discover, extend, games, notes, progress, recap, shame, tags, talk, teams, titles, unlocks
+from bounty import alerts, archive, blocks, cleanup, discover, extend, games, notes, progress, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks
 from bounty.db import connect, initialize
-from bounty.honors import COLD_DAYS, EFFORT, IMPORTANCE, URGENCY, MEDALS, cold_bonus, medal_key, task_xp
+from bounty.honors import COLD_DAYS, EFFORT, IMPORTANCE, URGENCY, MEDALS, award_xp, cold_bonus, medal_key, task_xp
 from bounty.service import (CATEGORIES, STATUSES, KINDS, MAX_INTERESTS, MAX_TEAM, TEAM_TZ, InvalidAction, act, clap,
-                            create_task, dismiss, is_cold, now, required, set_interests, waited_days, zone)
+                            create_task, dismiss, is_cold, now, on_own, required, set_interests, waited_days, zone)
 
 PAGE_SIZE = 12
 # 轮到这个人的事（表别名 t，参数 :me）：自己加入了在做的任务、等他验收或回复延期的任务
@@ -173,10 +173,10 @@ def create_app(config=None):
         extra = dict(current_time=now(), mailbox=0, me=None, my_turn=0, play_new=0, my_title=None)
         if g.get('user'):
             with database() as db:
-                # 信箱里装两种东西：还没拆的勋章，和刚解锁、还没庆祝过的称号
+                # 信箱里装三种东西：还没拆的勋章，刚解锁、还没庆祝过的称号，和还没看过的勋章碎片
                 extra['mailbox'] = db.execute('''SELECT COUNT(*) FROM honors h JOIN tasks t ON t.id=h.task_id
                     WHERE h.user_id=? AND h.seen_at IS NULL AND t.deleted_at IS NULL''',
-                                              (g.user['id'],)).fetchone()[0] + len(titles.unseen(db, g.user['id']))
+                                              (g.user['id'],)).fetchone()[0] + len(titles.unseen(db, g.user['id'])) + stages.unseen(db, g.user['id'])
                 extra['play_new'] = unlocks.new_count(db, g.user['id'])
                 extra['my_title'] = titles.chosen_title(db, g.user['id'])
                 extra['me'] = progress.person_progress(db, g.user['id'])
@@ -466,10 +466,10 @@ def create_app(config=None):
     def honors():
         with database() as db:
             awards = db.execute('''SELECT h.*,t.title,u.name owner_name,
-                    (SELECT body FROM events e WHERE e.task_id=h.task_id AND e.kind='accept' ORDER BY e.id DESC LIMIT 1) praise,
-                    (SELECT COUNT(*) FROM claps c WHERE c.task_id=h.task_id) claps
+                    (SELECT body FROM events e WHERE h.stage=0 AND e.task_id=h.task_id AND e.kind='accept' ORDER BY e.id DESC LIMIT 1) praise,
+                    (SELECT COUNT(*) FROM claps c WHERE h.stage=0 AND c.task_id=h.task_id) claps
                 FROM honors h JOIN tasks t ON t.id=h.task_id JOIN users u ON u.id=t.owner_id
-                WHERE h.user_id=? AND t.deleted_at IS NULL ORDER BY h.awarded_at DESC,h.task_id DESC''', (g.user['id'],)).fetchall()
+                WHERE h.user_id=? AND t.deleted_at IS NULL ORDER BY h.awarded_at DESC,h.task_id DESC,h.stage DESC''', (g.user['id'],)).fetchall()
             featured = [row['medal_key'] for row in db.execute(
                 'SELECT medal_key FROM featured_honors WHERE user_id=? ORDER BY slot', (g.user['id'],))]
             stats = discover.person_stats(db, g.user['id'])
@@ -492,9 +492,10 @@ def create_app(config=None):
             bundles = progress.team_bundles(db)
             interests = [row['tag'] for row in db.execute('SELECT tag FROM interests WHERE user_id=? ORDER BY rowid', (g.user['id'],))]
             title_board = titles.board(db, g.user['id'])
+            bits = stages.all_pieces(db, g.user['id'])
             together = teams.together(db, g.user['id'])
-            first_task = db.execute('''SELECT h.task_id FROM honors h JOIN tasks t ON t.id=h.task_id
-                WHERE h.user_id=? AND t.deleted_at IS NULL ORDER BY h.awarded_at,h.task_id LIMIT 1''',
+            first_task = db.execute('''SELECT h.task_id,h.stage FROM honors h JOIN tasks t ON t.id=h.task_id
+                WHERE h.user_id=? AND t.deleted_at IS NULL ORDER BY h.awarded_at,h.task_id,h.stage LIMIT 1''',
                                     (g.user['id'],)).fetchone()
             # 还没拿到的勋章，告诉他现在有几个任务能拿到
             can_get = {key: 0 for key in MEDALS}
@@ -510,7 +511,7 @@ def create_app(config=None):
             praised = next((award for award in got if award['praise'] and award['praise'] != '成果验收通过。'), None)
             face = praised or (got[0] if got else None)
             case[key] = dict(
-                name=info['name'], hue=info['hue'], count=len(got), xp=sum(task_xp(key) + award['bonus'] for award in got),
+                name=info['name'], hue=info['hue'], count=len(got), xp=sum(map(award_xp, got)),
                 each=progress.task_xp(key), kind=f'{EFFORT[importance]} · {IMPORTANCE[importance]} · {URGENCY[urgency]}',
                 first=month_day(got[-1]['awarded_at']) if got else '', can_get=can_get[key], plate=key in featured,
                 find=url_for('index', medal=key) + '#browse-title',
@@ -518,11 +519,11 @@ def create_app(config=None):
                 back=dict(quote=face['praise'] if praised else face['title'], by=face['owner_name'],
                           on=month_day(face['awarded_at']), praised=bool(praised)) if face else None,
                 history=[dict(title=award['title'], by=award['owner_name'], on=month_day(award['awarded_at']), claps=award['claps'],
-                              debut=bool(first_task) and award['task_id'] == first_task[0], bonus=award['bonus'],
+                              debut=bool(first_task) and (award['task_id'], award['stage']) == tuple(first_task), bonus=award['bonus'], stage=award['stage'],
                               praise=award['praise'] if award['praise'] and award['praise'] != '成果验收通过。' else '',
                               task=url_for('detail', task_id=award['task_id'])) for award in got])
         return render_template('honors.html', awards=awards, by_key=by_key, featured=featured, plate_medals=plate_medals,
-                               stats=stats, team=team, bundles=bundles, rows=progress.ROWS, case=case, interests=interests,
+                               stats=stats, team=team, bundles=bundles, rows=progress.ROWS, case=case, bits=bits, interests=interests,
                                title_board=title_board, term=recap.term_of(datetime.now(timezone.utc)), together=together,
                                my_build=shown_builds.get(g.user['id']))
 
@@ -569,26 +570,27 @@ def create_app(config=None):
     def reveal_honors():
         # Read and mark in one transaction: refreshing or opening two tabs cannot replay a batch.
         with database(write=True) as db:
-            awards = db.execute("""SELECT h.task_id,h.medal_key,h.bonus,t.title,t.importance,t.cold,t.kind,u.name owner,
-                    (SELECT body FROM events e WHERE e.task_id=h.task_id AND e.kind='accept' ORDER BY e.id DESC LIMIT 1) praise
+            awards = db.execute("""SELECT h.task_id,h.medal_key,h.bonus,h.stage,t.title,t.importance,t.cold,t.kind,u.name owner,
+                    (SELECT body FROM events e WHERE h.stage=0 AND e.task_id=h.task_id AND e.kind='accept' ORDER BY e.id DESC LIMIT 1) praise
                 FROM honors h JOIN tasks t ON t.id=h.task_id JOIN users u ON u.id=t.owner_id
-                WHERE h.user_id=? AND h.seen_at IS NULL AND t.deleted_at IS NULL ORDER BY h.awarded_at,h.task_id LIMIT 12""", (g.user['id'],)).fetchall()
-            db.executemany('UPDATE honors SET seen_at=? WHERE task_id=? AND user_id=?',
-                           [(now(), row['task_id'], g.user['id']) for row in awards])
+                WHERE h.user_id=? AND h.seen_at IS NULL AND t.deleted_at IS NULL ORDER BY h.awarded_at,h.task_id,h.stage LIMIT 12""", (g.user['id'],)).fetchall()
+            db.executemany('UPDATE honors SET seen_at=? WHERE task_id=? AND user_id=? AND stage=?',
+                           [(now(), row['task_id'], g.user['id'], row['stage']) for row in awards])
+            stages.mark_seen(db, g.user['id'])
             after = progress.person_progress(db, g.user['id'])
             titles_before = db.execute('SELECT COUNT(*) FROM titles_seen WHERE user_id=?', (g.user['id'],)).fetchone()[0]
             fresh_titles = titles.take_unseen(db, g.user['id'])
             teams_after = unlocks.team_count(db, g.user['id'])
             # 颁奖时说出和谁一起做的
             crew = teams.members_by_task(db, [row['task_id'] for row in awards])
-            credited = {task_id: {row[0] for row in db.execute('SELECT user_id FROM honors WHERE task_id=?', (task_id,))}
+            credited = {task_id: {row[0] for row in db.execute('SELECT user_id FROM honors WHERE task_id=? AND stage=0', (task_id,))}
                         for task_id in crew}
         # 这一批之前是什么样：用来算"第一枚""新种类""凑齐一行""全收集""升级"这些要放大庆祝的时刻
         counts = dict(after['counts'])
         for row in awards:
             counts[row['medal_key']] -= 1
-        xp_before = after['xp'] - sum(task_xp(row['medal_key']) + row['bonus'] for row in awards)
-        teams_now = teams_after - sum(row['kind'] == 'team' for row in awards)
+        xp_before = after['xp'] - sum(map(award_xp, awards))
+        teams_now = teams_after - sum(row['kind'] == 'team' and not row['stage'] for row in awards)
         total_before = after['total'] - len(awards)
         items = []
         for index, row in enumerate(awards):
@@ -599,12 +601,12 @@ def create_app(config=None):
                                   if row['medal_key'] in members and first and all(counts[k] for k in members)), None)
             everything = first and all(counts.values())
             team_before = teams_now
-            teams_now += row['kind'] == 'team'
+            teams_now += row['kind'] == 'team' and not row['stage']
             items.append(dict(task_id=row['task_id'], medal_key=row['medal_key'], title=row['title'], owner=row['owner'],
-                              praise=row['praise'], name=MEDALS[row['medal_key']]['name'],
-                              xp=task_xp(row['medal_key']) + row['bonus'], bonus=row['bonus'],
+                              praise=row['praise'], big=row['kind'] == 'team', name=MEDALS[row['medal_key']]['name'],
+                              xp=award_xp(row), bonus=row['bonus'], stage=row['stage'],
                               team=[person['name'] for person in crew.get(row['task_id'], [])
-                                    if person['id'] != g.user['id'] and person['id'] in credited[row['task_id']]],
+                                    if not row['stage'] and person['id'] != g.user['id'] and person['id'] in credited[row['task_id']]],
                               opens=unlocks.opened_by(before, counts, titles_before, None, team_before, teams_now),
                               debut=total_before == 0 and index == 0,
                               first=first, row=completed_row,
@@ -614,7 +616,7 @@ def create_app(config=None):
             counts_before[row['medal_key']] -= 1
         return jsonify(awards=items, before=progress.level_info(xp_before),
                        unlocks=unlocks.opened_by(counts_before, after['counts'], titles_before, titles_before + len(fresh_titles),
-                                                 teams_after - sum(row['kind'] == 'team' for row in awards), teams_after),
+                                                 teams_after - sum(row['kind'] == 'team' and not row['stage'] for row in awards), teams_after),
                        titles=[dict(key=t['key'], name=t['name'], how=t['how'], color=t['color']) for t in fresh_titles],
                        after={k: after[k] for k in ('xp', 'level', 'name', 'into', 'span', 'to_next', 'percent', 'kinds', 'complete')})
 
@@ -642,10 +644,10 @@ def create_app(config=None):
         row = {key: request.form.get(key, '') for key in ('title', 'tag', 'kind', 'note', 'deadline')}
         try:
             teams.split(app.config['DATABASE'], task_id, g.user['id'], row, g.tz)
-            flash(f'拆出了一份分工「{row["title"].strip()}」，它会出现在「发现」里。', 'success')
+            flash(f'拆出了一份分工「{row["title"].strip()}」，谁都能接。', 'success')
         except InvalidAction as error:
             flash(str(error), 'error')
-        return redirect(url_for('detail', task_id=task_id) + '#pieces')
+        return redirect(url_for('detail', task_id=task_id, view='pieces') + '#work')
 
     # ---------------- 縁側（游戏角）：全都随便玩；勋章解锁积木的颜色和零件、游戏的玩法和印章，解锁了就一直在 ----------------
     def json_error(error):
@@ -889,9 +891,9 @@ def create_app(config=None):
                 WHERE t.parent_id=? AND t.deleted_at IS NULL ORDER BY t.id''', (task_id,)).fetchall() if team and not trashed else []
             piece_crews = teams.members_by_task(db, [piece['id'] for piece in pieces])
             credited = [dict(row) for row in db.execute('''SELECT h.user_id id,u.name,h.awarded_at FROM honors h
-                JOIN users u ON u.id=h.user_id WHERE h.task_id=? ORDER BY h.user_id''', (task_id,))]
+                JOIN users u ON u.id=h.user_id WHERE h.task_id=? AND h.stage=0 ORDER BY h.user_id''', (task_id,))]
             events = db.execute('SELECT e.*,u.name FROM events e JOIN users u ON u.id=e.user_id WHERE task_id=? ORDER BY e.id', (task_id,)).fetchall()
-            award = db.execute('SELECT * FROM honors WHERE task_id=? ORDER BY user_id=? DESC,user_id', (task_id, g.user['id'])).fetchone()
+            award = db.execute('SELECT * FROM honors WHERE task_id=? AND stage=0 ORDER BY user_id=? DESC,user_id', (task_id, g.user['id'])).fetchone()
             tags = discover.tags_by_task(db, [task_id])[task_id]
             claps = db.execute('SELECT COUNT(*) n, COALESCE(SUM(user_id=?),0) mine FROM claps WHERE task_id=?',
                                (g.user['id'], task_id)).fetchone()
@@ -915,6 +917,7 @@ def create_app(config=None):
             shame_candidates = shame.candidates(db, task, g.user['id']) if shame_can_manage else []
             shame_default_kind = shame.default_kind(db, task) if shame_can_manage else 'overdue'
             topics = talk.for_task(db, task_id)
+            work = stages.board(db, task, events, g.user['id'])
             why = []
             if not trashed and task['owner_id'] != g.user['id'] and task['status'] in ('open', 'active'):
                 # 详情页按分量从高到低说理由（推荐卡上为了三张不重样，第一句会换）
@@ -924,13 +927,15 @@ def create_app(config=None):
         if feedback and feedback['task_id'] != task_id:
             feedback = None
         member = any(person['id'] == g.user['id'] for person in members)
-        seat_open = not trashed and task['status'] in ('open', 'active') and task['deadline'] > now() and \
+        in_time = task['deadline'] > now() or (big and big['status'] in ('open', 'active') and big['deadline'] > now())
+        seat_open = not trashed and task['status'] in ('open', 'active') and in_time and \
             (not task['team_size'] or len(members) < task['team_size'])
         return render_template('detail.html', task=task, events=events, award=award, feedback=feedback, tags=tags, big=big,
                                claps=claps, new_kind=medal_key(task) not in earned, why=why[:3], newcomers=newcomers,
                                debuts=debuts, team=team, members=members, member=member, seat_open=seat_open,
                                pieces=pieces, piece_crews=piece_crews, piece_tags=piece_tags, team_tags=team_tags,
-                               credited=credited, topics=topics, ext_pending=ext_pending, ext_done=ext_done, ext_checker=ext_checker,
+                               credited=credited, topics=topics, work=work, view=request.args.get('view', ''),
+                               on_own=on_own(task, big, [person['id'] for person in members]), ext_pending=ext_pending, ext_done=ext_done, ext_checker=ext_checker,
                                ext_ask=not trashed and task['status'] == 'active' and member and not ext_checker,
                                ext_push=not trashed and ext_checker and task['status'] in ('open', 'active'),
                                shame_active=shame_active, shame_can_manage=shame_can_manage,
@@ -994,14 +999,19 @@ def create_app(config=None):
         try:
             # 大任务验收时勾选给谁发勋章；表单里没有这一栏时发给一起做的每个人
             credit = [int(uid) for uid in request.form.getlist('credit') if uid.isdigit()] if request.form.get('credit_form') else None
-            act(app.config['DATABASE'], task_id, g.user['id'], action, request.form.get('body', ''), credit)
+            state = act(app.config['DATABASE'], task_id, g.user['id'], action, request.form.get('body', ''), credit)
             if action in ('claim', 'join', 'submit', 'accept', 'return'):   # 小任务的「认领」就是加入
-                session['task_feedback'] = {'task_id': task_id, 'action': 'join' if action == 'claim' else action}
+                session['task_feedback'] = {'task_id': task_id, 'action': {'claim': 'join', 'submit': 'finish' if state == 'done' else 'submit'}.get(action, action)}
+            if action == 'submit':
+                with database() as db:
+                    session['task_feedback'].update(stages.receipt(db, task_id, g.user['id']))
             flash({'accept': '验收通过，勋章已经发出去了。', 'join': '加入了，一起做吧。', 'claim': '接下了，开工吧。',
                    'leave': '已经退出。'}.get(action, '操作已保存。'),
                   'success')
         except InvalidAction as error:
             flash(str(error), 'error')
+        if action == 'comment':
+            return redirect(url_for('detail', task_id=task_id, view='talk') + '#work')
         return redirect(url_for('detail', task_id=task_id))
 
     @app.errorhandler(400)
@@ -1022,6 +1032,8 @@ def create_app(config=None):
     alerts.install(app)
     shame.install(app)
     archive.install(app)
+    richtext.install(app)
+    stages.install(app)
     return app
 
 

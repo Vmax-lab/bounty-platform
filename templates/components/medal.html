@@ -27,3 +27,16 @@
 {%- endif -%}
 </svg>
 {%- endmacro %}
+
+
+{# 没拼完的勋章：底下是剪影，上面是已经拿到的几块；fresh 是最后几块要当场落进来的。next 把下一块的缺口标出来 #}
+{% macro medal_pieces(key, have, fresh=0, next=false, cls='') -%}
+<span class="shards{{ ' whole' if have == piece_count }}{{ ' landing' if fresh }}{{ ' ' ~ cls if cls }}" data-have="{{ have }}" role="img" aria-label="「{{ medals[key].name }}」的碎片，{{ piece_count }} 块里有 {{ have }} 块">
+{{- medal(key, ghost=true) -}}
+{%- if next and have < piece_count %}<i class="shard-next sh{{ have + 1 }}"></i>{% endif -%}
+{%- if have - fresh > 0 %}<span class="shard un{{ have - fresh }}">{{ medal(key) }}</span>{% endif -%}
+<svg class="cracks" viewBox="0 0 100 100" aria-hidden="true"><path d="M52 47L58 25 54-9M52 47L78 42 112 32M52 47L70 72 84 112M52 47L40 74 26 112M52 47L24 50-11 40"/></svg>
+{%- for i in range(have - fresh + 1, have + 1) %}<span class="shard shard-new sh{{ i }}" style="--k:{{ loop.index0 }}">{{ medal(key) }}</span>{% endfor -%}
+{%- if have == piece_count %}<span class="shard-full">{{ medal(key) }}</span>{% endif -%}
+</span>
+{%- endmacro %}

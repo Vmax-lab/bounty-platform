@@ -39,10 +39,11 @@ mission me</code></pre>
 mission task list --status open --tag 代码
 mission task show 12
 mission task claim 12
-mission task submit 12 --body-file 成果.md
+mission task deliver 12 --body '基线跑通了，代码在 exp/base-a'   # 做出一段就交，得一块勋章碎片
+mission task submit 12 --body-file 成果.md  # 全部做完
 mission task comment 12 --body '截止前能交'
 mission members                           # 成员编号，点名、指定人时用</code></pre>
-    <p>发布、加入大任务、拆分工、验收和延期也都有对应命令，见 <a href="{{ repo }}/blob/main/docs/CLI.md">完整命令说明</a>。</p>
+    <p>发布、修改、加入大任务、拆分工、验收、收一期和延期也都有对应命令，见 <a href="{{ repo }}/blob/main/docs/CLI.md">完整命令说明</a>。</p>
   </section>
   <section class="panel" id="talk">
     <h2>4. 寄合：交流和交接</h2>

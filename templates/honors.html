@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% from 'components/sections.html' import tabs with context %}
 {% from 'components/icon.html' import icon %}
-{% from 'components/medal.html' import medal %}
+{% from 'components/medal.html' import medal, medal_pieces %}
 {% from 'components/ui.html' import ava, plate, csrf, hanko %}
 {% from 'components/team.html' import crew_art %}
 {% block title %}成就 · 結 YUI{% endblock %}
@@ -35,19 +35,20 @@
       {% for key in members %}{% set got = by_key[key] %}{% set n = got|length %}
       <details class="tile{{ '' if got else ' locked' }}" data-collection-key="{{ key }}" data-count="{{ n }}" style="--hue:{{ medals[key].hue }};--n:{{ loop.index0 + (3 if urg == 'urgent' else 0) }}">
         <summary aria-label="{{ medals[key].name }}：{{ '拿到 ' ~ n ~ ' 枚' if n else '还没拿到' }}">
-          <span class="tile-stage" data-stack="{{ [n, 3]|min }}"><i class="tile-stack"></i>{{ medal(key, ghost=not got) }}</span>
+          <span class="tile-stage" data-stack="{{ [n, 3]|min }}"><i class="tile-stack"></i>{{ medal(key, ghost=not got) }}{% if bits[key].have %}{{ medal_pieces(key, bits[key].have, bits[key].fresh, cls='tile-pieces') }}{% endif %}</span>
           <span class="tile-name"><b>{{ medals[key].name }}</b><span class="cnt num">×<span data-count-text>{{ n }}</span></span></span>
-          <small class="tile-sub">{% if got %}+{{ task_xp(key) * n }} 经验{% elif case[key].can_get %}{{ case[key].can_get }} 个任务能拿{% else %}还没拿到{% endif %}</small>
+          <small class="tile-sub">{% if got %}+{{ case[key].xp }} 经验{% elif case[key].can_get %}{{ case[key].can_get }} 个任务能拿{% else %}还没拿到{% endif %}</small>
+          {% if bits[key].have %}<small class="tile-bits">碎片 {{ bits[key].have }} / {{ piece_count }}</small>{% endif %}
           {% if key in featured %}<span class="on-plate">名牌上</span>{% endif %}
         </summary>
         <div class="tile-back">
           {% if got %}
           <ol class="honor-back">{% for award in got %}
             <li><span class="stamp-date" style="--c:{{ medals[key].hue }}">{{ award.awarded_at|md }}</span><b>{{ award.title }}</b>
-              <span>{{ award.owner_name }} 验收{% if award.praise and award.praise != '成果验收通过。' %}：「{{ award.praise }}」{% endif %}{% if award.claps %} · {{ award.claps }} 次鼓掌{% endif %}</span></li>
+              <span>{% if award.stage %}{{ piece_count }} 块碎片拼成{% else %}{{ award.owner_name }} 验收{% endif %}{% if award.praise and award.praise != '成果验收通过。' %}：「{{ award.praise }}」{% endif %}{% if award.claps %} · {{ award.claps }} 次鼓掌{% endif %}</span></li>
           {% endfor %}</ol>
           {% else %}
-          <p class="how">完成一个{{ case[key].kind }}的任务就能拿到 · <a href="{{ case[key].find }}">去找 →</a></p>
+          <p class="how">完成一个{{ case[key].kind }}的任务，或者交 {{ piece_count }} 次成果就能拿到 · <a href="{{ case[key].find }}">去找 →</a></p>
           {% endif %}
         </div>
       </details>
@@ -136,7 +137,7 @@
   <section class="ach-mid">
     <div class="story panel"><h2 class="sec">最近的勋章<span>{{ awards|length }}</span></h2>
       {% if awards %}<ol>{% for award in awards[:6] %}
-        <li>{{ medal(award.medal_key) }}<div><b>{{ award.title }}</b><small>得到「{{ medals[award.medal_key].name }}」· +{{ task_xp(award.medal_key) }} 经验 · {{ award.owner_name }} 验收</small></div><time class="num">{{ award.awarded_at|md }}</time></li>
+        <li>{{ medal(award.medal_key) }}<div><b>{{ award.title }}</b><small>得到「{{ medals[award.medal_key].name }}」· +{{ task_xp(award.medal_key) + award.bonus }} 经验 · {% if award.stage %}{{ piece_count }} 块碎片拼成{% else %}{{ award.owner_name }} 验收{% endif %}</small></div><time class="num">{{ award.awarded_at|md }}</time></li>
       {% endfor %}</ol>
       {% else %}<div class="empty"><b>还没有勋章</b><span>去「发现」挑一个任务，验收通过后勋章会出现在这里。</span></div>{% endif %}
     </div>

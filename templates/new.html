@@ -55,9 +55,9 @@
       <label class="field team-only"><span>想要几个人<small>人够了就不再招人</small></span>
         <select name="team_size">{% set size = form.get('team_size', '') %}<option value="">不限</option>{% for n in [2, 3, 4, 5, 6, 8, 10] %}<option value="{{ n }}" {% if size == n|string %}selected{% endif %}>{{ n }} 人</option>{% endfor %}</select></label>
       <div class="field"><span>你自己</span>
-        <label class="self-join"><input type="checkbox" name="join_self" value="1" {% if form.get('join_self') or (request.method == 'GET' and kind == 'team') %}checked{% endif %}><span><b>我也一起做</b><small>发布者也能加入；验收时至少要发给一个别人</small></span></label></div>
+        <label class="self-join"><input type="checkbox" name="join_self" value="1" {% if form.get('join_self') or (request.method == 'GET' and kind == 'team') %}checked{% endif %}><span><b>我也一起做</b><small>发布者也能加入；只有你自己做时，做完直接完成、勋章照拿</small></span></label></div>
     </div>
-    <div class="submit-row"><p>发布后也可以在讨论区补充说明。</p><button class="btn btn-big primary" type="submit">{{ icon('plus') }}发布</button></div>
+    <div class="submit-row"><p>发布后还能改说明、要求和标签；分量和紧急程度定了就不变。</p><button class="btn btn-big primary" type="submit">{{ icon('plus') }}发布</button></div>
   </form>
 
   <aside class="preview-col" aria-label="预览">

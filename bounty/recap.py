@@ -2,7 +2,7 @@
 (春季 Feb–Jul, 秋季 Aug–Jan) on the team clock, so the whole team shares the same boundaries."""
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from .honors import MEDALS, task_xp
+from .honors import MEDALS, award_xp
 from .progress import level_info
 from .service import TEAM_TZ
 from .titles import BY_KEY, DEFAULT_PRAISE
@@ -67,19 +67,22 @@ def build(db, user_id, term):
             (SELECT COUNT(*) FROM claps c WHERE c.task_id=h.task_id) claps
         FROM honors h JOIN tasks t ON t.id=h.task_id JOIN users u ON u.id=t.owner_id
         WHERE h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at>=? AND h.awarded_at<? ORDER BY h.awarded_at''', (user_id, *span)).fetchall()
-    xp_of = lambda row: task_xp(row['medal_key']) + row['bonus']
-    before = sum(xp_of(row) for row in db.execute('''SELECT h.medal_key,h.bonus FROM honors h JOIN tasks t ON t.id=h.task_id
-        WHERE h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at<?''', (user_id, span[0])))
-    gained = sum(xp_of(row) for row in awards)
-    tags = Counter()
-    for row in db.execute('''SELECT x.tag FROM honors h JOIN tasks t ON t.id=h.task_id JOIN task_tags x ON x.task_id=h.task_id
-            WHERE h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at>=? AND h.awarded_at<?''', (user_id, *span)):
-        tags[row['tag']] += 1
     medals = Counter(row['medal_key'] for row in awards)
     helped = list(dict.fromkeys(row['owner'] for row in awards if row['owner_id'] != user_id))
+    gained = sum(map(award_xp, awards))
+    # 有些勋章是阶段成果的碎片拼成的；下面数任务、夸奖和鼓掌只看做完的
+    got, awards = len(awards), [row for row in awards if not row['stage']]
+    before = sum(award_xp(row) for row in db.execute('''SELECT h.medal_key,h.bonus FROM honors h JOIN tasks t ON t.id=h.task_id
+        WHERE h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at<?''', (user_id, span[0])))
+    steps = db.execute('''SELECT COUNT(*) FROM delivery_people p JOIN deliveries d ON d.id=p.delivery_id JOIN tasks t ON t.id=d.task_id
+        WHERE p.user_id=? AND t.deleted_at IS NULL AND d.created_at>=? AND d.created_at<?''', (user_id, *span)).fetchone()[0]
+    tags = Counter()
+    for row in db.execute('''SELECT DISTINCT x.tag,h.task_id FROM honors h JOIN tasks t ON t.id=h.task_id JOIN task_tags x ON x.task_id=h.task_id
+            WHERE h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at>=? AND h.awarded_at<?''', (user_id, *span)):
+        tags[row['tag']] += 1
     praises = [dict(text=row['praise'], by=row['owner'], title=row['title']) for row in awards
                if row['praise'] and row['praise'] != DEFAULT_PRAISE][::-1]
-    biggest = max(awards, key=lambda row: (xp_of(row), row['awarded_at']), default=None)
+    biggest = max(awards, key=lambda row: (award_xp(row), row['awarded_at']), default=None)
     # 最拼的一周：按团队时区的周一算
     weeks = Counter()
     for row in awards:
@@ -102,11 +105,11 @@ def build(db, user_id, term):
     stamp = db.execute("""SELECT MAX(score) FROM game_runs WHERE user_id=? AND game='stamp' AND finished_at>=? AND finished_at<?""",
                        (user_id, *span)).fetchone()[0]
     return dict(
-        term=term, label=label(term), done=len(awards), gained=gained,
+        term=term, label=label(term), done=len(awards), got=got, steps=steps, gained=gained,
         level_from=level_info(before), level_to=level_info(before + gained),
         medals=[(key, medals[key]) for key in MEDALS if medals[key]], kinds=len(medals),
         helped=helped, tags=tags.most_common(3), praises=praises[:3], claps=sum(row['claps'] for row in awards),
-        biggest=dict(title=biggest['title'], key=biggest['medal_key'], owner=biggest['owner'], xp=xp_of(biggest)) if biggest else None,
+        biggest=dict(title=biggest['title'], key=biggest['medal_key'], owner=biggest['owner'], xp=award_xp(biggest)) if biggest else None,
         best_week=dict(monday=best_week[0], count=best_week[1]) if best_week and best_week[1] > 1 else None,
         published=published, titles=unlocked, bigs=[dict(title=row['title'], lead=row['owner_id'] == user_id) for row in awards if row['kind'] == 'team'], team=dict(team), lines=lines, stamp=stamp or 0,
         first=dict(title=awards[0]['title'], on=awards[0]['awarded_at']) if awards else None,

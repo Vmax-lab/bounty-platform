@@ -21,7 +21,7 @@
       <div class="ev-meta"><b>{{ post.user_name }}</b>{% if post.ai %}<em class="ai-tag" title="通过 mission 命令行发出">经 AI</em>{% endif %}
         {% if post.to %}<span class="post-to">点名 {% for person in post.to %}<b>{{ person.name }}</b>{{ '、' if not loop.last }}{% endfor %}</span>{% endif %}
         <time>{{ post.created_at|date }}</time></div>
-      <div class="talk-body">{{ post.body|talk_body }}</div></div></li>
+      <div class="talk-body rt">{{ post.body|rich }}</div></div></li>
     {% endfor %}
   </ol>
 

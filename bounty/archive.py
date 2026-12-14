@@ -104,7 +104,8 @@ def _purge_ids(db, task_ids):
     db.execute(f'UPDATE notes SET spawned_task_id=NULL WHERE spawned_task_id IN ({marks})', all_ids)
     db.execute(f'UPDATE todos SET task_id=NULL WHERE task_id IN ({marks})', all_ids)
 
-    for table in ('shame_pins', 'extensions', 'task_members', 'claps', 'dismissals', 'task_tags', 'honors', 'events'):
+    db.execute(f'DELETE FROM delivery_people WHERE delivery_id IN (SELECT id FROM deliveries WHERE task_id IN ({marks}))', all_ids)
+    for table in ('deliveries', 'shame_pins', 'extensions', 'task_members', 'claps', 'dismissals', 'task_tags', 'honors', 'events'):
         db.execute(f'DELETE FROM {table} WHERE task_id IN ({marks})', all_ids)
 
     # 先删子分工再删父任务，避免自引用外键 parent_id 冲突

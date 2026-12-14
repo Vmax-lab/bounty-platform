@@ -1,9 +1,9 @@
 """Two growth lines that rise together: experience/level (by workload) and the medal collection (by kind).
 
-Plus one shared line for the whole team: a weekly bundle filled by anyone's accepted tasks.
+Plus one shared line for the whole team: a weekly bundle filled by anyone's new medals.
 """
 from datetime import datetime, timedelta, timezone
-from .honors import MEDALS, XP, task_xp  # noqa: F401  (XP 和 task_xp 也从这里给页面用)
+from .honors import MEDALS, XP, award_xp, task_xp  # noqa: F401  (XP 和 task_xp 也从这里给页面用)
 from .service import TEAM_TZ
 
 LEVEL_NAMES = ((1, '新来的帮手'), (2, '搭把手'), (4, '靠谱队友'), (6, '主力'), (9, '顶梁柱'), (12, '传说中的帮手'))
@@ -32,14 +32,14 @@ def person_progress(db, user_id):
     keys = [row['medal_key'] for row in rows_]
     counts = {key: keys.count(key) for key in MEDALS}
     rows = {name: all(counts[key] for key in members) for name, (_, members) in ROWS.items()}
-    return dict(level_info(sum(task_xp(row['medal_key']) + row['bonus'] for row in rows_)), counts=counts,
+    return dict(level_info(sum(map(award_xp, rows_))), counts=counts,
                 kinds=sum(1 for n in counts.values() if n), total=len(keys), rows=rows, complete=all(rows.values()))
 
 
 def everyone_levels(db):
     totals = {}
     for row in db.execute('SELECT h.user_id,h.medal_key,h.bonus FROM honors h JOIN tasks t ON t.id=h.task_id WHERE t.deleted_at IS NULL'):
-        totals[row['user_id']] = totals.get(row['user_id'], 0) + task_xp(row['medal_key']) + row['bonus']
+        totals[row['user_id']] = totals.get(row['user_id'], 0) + award_xp(row)
     return {user_id: level_info(xp) for user_id, xp in totals.items()}
 
 

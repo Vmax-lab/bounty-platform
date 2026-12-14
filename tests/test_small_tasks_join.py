@@ -79,13 +79,15 @@ class SmallTaskJoinTest(unittest.TestCase):
         self.assertEqual(reply['awards'][0]['team'], ['bob'])          # 颁奖时说出和谁一起做的
         self.assertIn('2 人一起完成', ann.get(f'/tasks/{task}').text)
 
-    def test_owner_alone_cannot_hand_in_and_deadline_closes_joining(self):
+    def test_owner_alone_finishes_directly_and_deadline_closes_joining(self):
         task = create_task(self.path, 1, {**self.data, 'join_self': '1'})
         self.assertEqual(self.members(task), [1])
-        with self.assertRaises(InvalidAction):          # 只有发布者自己在做，交上来没人能验收
-            act(self.path, task, 1, 'submit', '成果')
+        alone = create_task(self.path, 1, {**self.data, 'join_self': '1'})
+        self.assertEqual(act(self.path, alone, 1, 'submit', '成果'), 'done')   # 只有发布者自己在做，没人能验收：直接完成
         act(self.path, task, 2, 'join')
-        act(self.path, task, 1, 'submit', '成果')
+        self.assertEqual(act(self.path, task, 1, 'submit', '成果'), 'review')
+        with self.assertRaises(InvalidAction):          # 有别人一起做，就不能只发给自己
+            act(self.path, task, 1, 'accept', '', [1])
         act(self.path, task, 1, 'accept')
         with connect(self.path) as db:
             self.assertEqual(sorted(r[0] for r in db.execute('SELECT user_id FROM honors WHERE task_id=?', (task,))), [1, 2])
