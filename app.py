@@ -517,7 +517,7 @@ def create_app(config=None):
                 name=info['name'], hue=info['hue'], count=len(got), xp=sum(map(award_xp, got)),
                 each=progress.task_xp(key), kind=f'{EFFORT[importance]} · {IMPORTANCE[importance]} · {URGENCY[urgency]}',
                 first=month_day(got[-1]['awarded_at']) if got else '', can_get=can_get[key], plate=key in featured,
-                find=url_for('index', medal=key) + '#browse-title',
+                find=url_for('index', medal=key),
                 # 勋章背面：刻最近一句夸奖，没有夸奖就刻任务名
                 back=dict(quote=face['praise'] if praised else face['title'], by=face['owner_name'],
                           on=month_day(face['awarded_at']), praised=bool(praised)) if face else None,

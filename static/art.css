@@ -1,7 +1,6 @@
 /* 图形和动效：任务海报、大任务的海、方向格、等级卡、进度、滚动的「刚刚」。
    只动 transform、translate、scale 和 opacity；一直在动的只移动整层，不重画里面的图形。
    入场动画只给 .enter（board.js 在它滚进画面时加上），没有脚本或关了动效时直接是最后的样子。 */
-@view-transition{navigation:auto}
 ::view-transition-group(*){animation-duration:380ms;animation-timing-function:var(--arrive)}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:200ms}
 /* 海报展开成任务页的大图时，前后两张按各自的比例铺满，不拉变形 */
@@ -323,7 +322,6 @@ html:not([data-motion="off"]) .lost-sun{animation:sun-in 900ms var(--arrive) bot
   .hi h1{font-size:25px}
 }
 @media(prefers-reduced-motion:reduce){
-  @view-transition{navigation:none}
   .ticker{overflow-x:auto}
 }
 html[data-motion="off"] .ticker{overflow-x:auto}

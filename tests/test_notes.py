@@ -122,6 +122,26 @@ class NotesTest(unittest.TestCase):
         with self.assertRaises(InvalidAction):
             notes.solve(self.path, 1, other)
 
+    def test_person_daily_details_only_include_visible_events(self):
+        data = dict(tags='记录', description='整理', requirements='提交记录', importance='light',
+                    urgency='normal', deadline=(datetime.now(timezone.utc) + timedelta(days=2)).isoformat())
+        for i in range(5):
+            create_task(self.path, 1, dict(data, title=f'公开观察{i}'))
+        create_task(self.path, 1, dict(data, title='受限观察', private=True, viewers=[2]))
+        notes.write(self.path, 1, '个人备忘', private=True)
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE tasks SET created_at=?", (datetime.now(timezone.utc).isoformat(),))
+        outsider = self.clients[2].get('/notes/u/1').text
+        self.assertIn('<details class="sys-more">', outsider)
+        self.assertIn('<summary>还有 2 件</summary>', outsider)
+        self.assertNotIn('受限观察', outsider)
+        self.assertNotIn('个人备忘', outsider)
+        for i in range(5):
+            self.assertIn(f'公开观察{i}', outsider)
+        allowed = self.clients[1].get('/notes/u/1').text
+        self.assertIn('受限观察', allowed)
+        self.assertIn('<summary>还有 3 件</summary>', allowed)
+
     def test_todos_and_task_events_in_the_timeline(self):
         me, wang, _ = self.clients
         self.post(me, '/notes/todos', {'title': '写 E 题题解', 'task': str(self.task)})

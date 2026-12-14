@@ -86,6 +86,7 @@
 .mref{color:var(--blue-text);font-weight:800}
 .mref.me{padding:1px 5px;border-radius:6px;background:#E7EFFA}
 /* 只有自己能改：右上角三个点 */
+.ent:has(.ent-more[open]){z-index:6}
 .ent-more{position:relative;margin-left:auto}
 .ent-more summary{display:grid;place-items:center;width:26px;height:22px;border-radius:7px;color:var(--faint);cursor:pointer;list-style:none;opacity:0;transition:opacity 160ms}
 .ent-more summary::-webkit-details-marker{display:none}
@@ -107,7 +108,8 @@
 .solve-it{margin-left:auto}
 .solve-it summary{list-style:none}
 .solve-it summary::-webkit-details-marker{display:none}
-.solve-it[open] summary{display:none}
+.solve-it:not([open]) .cancel,.solve-it[open] summary>:not(.cancel){display:none}
+.solve-it[open] summary{margin-bottom:6px}
 .solve-it form{display:flex;gap:6px;flex-wrap:wrap}
 .solve-it input{min-width:0;width:min(280px,60vw);height:30px;padding:0 10px;border:1px solid var(--line-2);border-radius:999px;background:var(--paper);font-size:13px}
 .ent.solved>.node::before{width:15px;height:15px;background:var(--green)}
@@ -132,7 +134,7 @@
 .sys-l .medal{display:inline-block;width:22px;height:22px;margin-left:4px;vertical-align:-6px}
 .sys-l .ava{width:20px;height:20px;margin-right:6px;font-size:10px;vertical-align:-5px}
 .sys-l .who{margin-right:8px;color:var(--ink);font-size:13px;font-weight:800}
-.sys-more{color:var(--faint)}
+.sys-more summary{width:fit-content;padding:6px 0;color:var(--blue-text);font-size:13px;font-weight:800;cursor:pointer}
 .older{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:4px;padding:12px;border-top:1px solid var(--line);font-size:13px;font-weight:800;color:var(--faint)}
 .older:hover{color:var(--ink)}
 .older svg{width:15px;height:15px}
