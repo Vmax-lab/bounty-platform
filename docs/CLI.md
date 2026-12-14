@@ -44,6 +44,7 @@ mission mine
 mission task list --status open --tag 代码 --limit 20
 mission task list --kind team
 mission task show 12
+mission activity --project 算法组 --json
 mission task events 12 --limit 50
 mission task claim 12
 mission task deliver 12 --body '基线跑通了，代码在 exp/base-a'   # 做出一段就交，得一块勋章碎片
@@ -58,6 +59,10 @@ mission task comment 12 --body-file -
 `members` 返回已进入 Mission 的成员及本地业务编号，不读取身份目录里的所有账号。使用返回的编号指定成员，不猜测用户名对应的 ID。列表通过 `limit`/`offset` 分页，JSON 中 `next_offset` 为下一页起点；历史通过 `after` 分页，`next_after` 为空表示结束。任务详情只附最近 50 条历史，完整历史用 `task events` 获取。
 
 状态为 `open`、`active`、`review`、`done`。任务类型为 `solo` 或 `team`。查询还支持 `--q`、`--project`、`--owner-id`、`--assignee-id`、`--parent-id`。列表默认不含大任务拆出来的分工；用 `--parent-id` 列某个大任务的分工，按 `--owner-id`、`--assignee-id` 查时分工照常列出。
+
+定时检查项目时，先用 `mission activity --project 项目名 --json`。每页最多 100 条，按 `next_offset` 翻完，成功后再保存各项进度。首次可用作基线，此后按任务或话题编号分别比较 `last_id`，有变化再读详情。任务（`solo`、`team`）返回最新事件编号，无事件为 0；寄合（`topic`）返回最新帖子编号。两类编号独立。分工的 `parent_id` 是大任务编号，话题的则是关联任务编号。
+
+范围包括当前可见的项目任务（含归档，不含回收站）、按大任务归属的分工、关联话题，以及标题含项目名的未关联话题。查询不改变已读状态。结果是当前快照，无法回放期间已删除或已失去访问权的内容。旧版服务端或命令行需升级后使用。
 
 ## 发布和多人协作
 
@@ -188,6 +193,7 @@ mission task create --input - --json < task.json
 | 方法和路径 | 用途 |
 | --- | --- |
 | `GET /me`、`/mine`、`/members`、`/tags` | 身份、待办、成员、标签 |
+| `GET /activity` | 项目最新编号，必填 project，limit 默认 100，offset 默认 0 |
 | `GET /tasks` | 分页查询，参数见 CLI list |
 | `GET/POST /notes`、`POST /notes/{id}/solve` | 手帳记录：查（user_id、limit、before）、记一笔（body、kind、task_id、private）、标成解决 |
 | `GET /team` | 卡住的问题和每个人在做的事（scope=crew 只看一起做任务的人） |

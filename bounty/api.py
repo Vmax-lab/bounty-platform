@@ -154,6 +154,37 @@ def mine():
         return ok({key: [dict(r) for r in rows] for key, rows in discover.my_tasks(db, g.user['id']).items()})
 
 
+@api.get('/activity')
+def activity():
+    """Latest visible IDs only. Looking for changes must not mark topics read."""
+    project = request.args.get('project', '').strip()
+    if not project or len(project) > 30:
+        raise InvalidAction('请填写项目名，最多 30 个字。')
+    limit = integer(request.args.get('limit', '100'), 'limit', maximum=100)
+    offset = integer(request.args.get('offset', '0'), 'offset', minimum=0)
+    viewer = g.user['id']
+    with connect(database()) as db:
+        # Read permissions and activity from the same snapshot. Pieces follow their root project.
+        db.execute('BEGIN')
+        rows = db.execute(f'''WITH scoped AS (
+                SELECT t.id,t.kind,t.parent_id FROM tasks t
+                JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+                WHERE r.project=:project AND r.deleted_at IS NULL AND t.deleted_at IS NULL
+                    AND {private.see(db, viewer)}
+            )
+            SELECT s.kind,s.id,s.parent_id,COALESCE(MAX(e.id),0) last_id
+                FROM scoped s LEFT JOIN events e ON e.task_id=s.id GROUP BY s.id
+            UNION ALL
+            SELECT 'topic',t.id,t.task_id,(SELECT MAX(p.id) FROM posts p WHERE p.topic_id=t.id)
+                FROM topics t WHERE {talk.opened(db, viewer)} AND
+                    (t.task_id IN (SELECT id FROM scoped) OR
+                     (t.task_id IS NULL AND instr(t.title,:project)>0))
+            ORDER BY 1,2 LIMIT :size OFFSET :offset''',
+            dict(project=project, me=viewer, size=limit+1, offset=offset)).fetchall()
+    return ok(dict(items=[dict(row) for row in rows[:limit]],
+                   next_offset=offset+limit if len(rows)>limit else None))
+
+
 @api.get('/tasks')
 def task_list():
     limit = integer(request.args.get('limit', '50'), 'limit', maximum=100)

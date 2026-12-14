@@ -55,6 +55,47 @@ class Fixture(unittest.TestCase):
 
 
 class APITest(Fixture):
+    def test_activity_filters_private_tasks_pieces_and_topics_without_marking_read(self):
+        project = '小组_%'
+        path = '/activity?project=小组_%25'
+        task = self.call('/tasks', data={**self.data, 'project': project, 'kind': 'team',
+                                         'private': True, 'viewers': [2], 'join_self': True}, status=201)
+        piece = self.call(f"/tasks/{task['id']}/pieces",
+                          data=dict(title='准备题目', note='图论', tag='讲解', kind='standard-normal'), status=201)
+        other = self.call('/tasks', data={**self.data, 'project': '别组'}, status=201)
+        post = dict(title='小组_%话题', body='正文不应被下载')
+        linked = self.call('/talk', data=dict(post, task_id=piece['id']), status=201)
+        self.call('/talk', data=dict(post, task_id=other['id']), status=201)
+        self.call('/talk', data=dict(post, title='小组123'), status=201)
+        free = self.call('/talk', data=post, status=201)
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE topics SET only_for=',1,2,' WHERE id=?", (free['topic']['id'],))
+            db.execute("UPDATE tasks SET project='旧组' WHERE id=?", (piece['id'],))
+        self.assertEqual(self.call(path, uid=3)['items'], [])
+        result = self.call(path, uid=2)
+        rows = result['items']
+        self.assertEqual(len(rows), 4)
+        self.assertEqual({r['id'] for r in rows if r['kind'] != 'topic'}, {task['id'], piece['id']})
+        self.assertIn(dict(kind='topic', id=linked['topic']['id'], parent_id=piece['id'],
+                           last_id=linked['posts'][0]['id']), rows)
+        self.assertIn(dict(kind='topic', id=free['topic']['id'], parent_id=None,
+                           last_id=free['posts'][0]['id']), rows)
+        self.assertTrue(all(set(r) == {'id','kind','parent_id','last_id'} for r in rows))
+        with connect(self.path) as db:
+            self.assertFalse(db.execute('SELECT 1 FROM topic_reads WHERE user_id=2').fetchone())
+        first = self.call(path + '&limit=2', uid=2)
+        second = self.call(path + '&limit=2&offset=' + str(first['next_offset']), uid=2)
+        self.assertEqual(first['items'] + second['items'], rows)
+        self.assertIsNone(second['next_offset'])
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE tasks SET deleted_at='2026-01-01' WHERE id=?", (task['id'],))
+        self.assertEqual([r['id'] for r in self.call(path, uid=2)['items']], [free['topic']['id']])
+
+    def test_activity_validation(self):
+        self.assertEqual(self.api.get('/api/v1/activity?project=x').status_code, 401)
+        for query in ('', 'project=  ', 'project=' + 'x'*31, 'project=x&limit=101', 'project=x&offset=-1'):
+            self.call('/activity?' + query, status=400)
+
     def test_results_phases_and_edits(self):
         tid = self.call('/tasks', data={**self.data, 'kind': 'team', 'members': [2, 3]}, status=201)['id']
         path = f'/tasks/{tid}'
@@ -204,6 +245,20 @@ class CLITest(Fixture):
                 patch('sys.stdin', io.StringIO(stdin)), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = main(['--server', self.url, '--config', str(self.config), *args, '--json'])
         return code, json.loads(out.getvalue()), err.getvalue()
+
+    def test_activity_from_cli(self):
+        project = '算法 & 数据'
+        tid = self.call('/tasks', data={**self.data, 'project': project}, status=201)['id']
+        def snapshot():
+            code, result, _ = self.command('activity', '--project', project, token=self.tokens[1])
+            self.assertEqual(code, 0, result)
+            return result['data']['items']
+        before = snapshot()
+        self.assertEqual(before, snapshot())
+        self.call(f'/tasks/{tid}/actions', data={'action': 'comment', 'body': '进展'})
+        latest = self.call(f'/tasks/{tid}/events')['items'][-1]['id']
+        self.assertGreater(latest, before[0]['last_id'])
+        self.assertEqual(snapshot(), [dict(kind='solo', id=tid, parent_id=None, last_id=latest)])
 
     def test_real_http_login_create_submit_logout_and_config_permissions(self):
         code, result, err = self.command('login', '--token-stdin', stdin=self.tokens[1])
