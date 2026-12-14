@@ -1,0 +1,303 @@
+"""Fixed Mission-only SSH receiver. Install on the host, never execute uploaded scripts."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import time
+import traceback
+
+ROOT = Path('/opt/bounty-platform')
+DB = ROOT / 'data/bounty.sqlite3'
+NAME = 'bounty-platform'
+CONFIG = ('compose.yml', '.env')
+MAX_BYTES = 256 * 1024 * 1024
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def command(*args, timeout=60):
+    return subprocess.check_output(args, text=True, stderr=subprocess.PIPE, timeout=timeout).strip()
+
+
+def docker(*args):
+    return command('docker', *args)
+
+
+def resources():
+    info = {}
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        key, value, *_ = line.split()
+        info[key.rstrip(':')] = int(value)
+    return info['MemAvailable'], info['SwapTotal'] - info['SwapFree']
+
+
+def guard():
+    samples = []
+    for i in range(3):
+        if i:
+            time.sleep(1)
+        samples.append(resources())
+        require(samples[-1][0] >= 200 * 1024, 'low memory')
+    a, b, c = (s[1] for s in samples)
+    require(not a < b < c, 'swap increasing')
+    print('resources KiB', samples, flush=True)
+
+
+def verify_db(path, migrated=False):
+    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+    try:
+        require(db.execute('PRAGMA integrity_check').fetchall() == [('ok',)], 'database integrity')
+        require(not db.execute('PRAGMA foreign_key_check').fetchone(), 'foreign key violation')
+        if migrated:
+            db.execute('SELECT stage FROM honors LIMIT 0')
+            for table in ('deliveries', 'delivery_people'):
+                db.execute(f'SELECT 1 FROM {table} LIMIT 0')
+        return {name: db.execute(f'SELECT count(*) FROM {name}').fetchone()[0]
+                for name in ('tasks', 'honors')}
+    finally:
+        db.close()
+
+
+def backup(dest):
+    src = sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True)
+    out = sqlite3.connect(dest)
+    try:
+        src.backup(out)
+    finally:
+        out.close()
+        src.close()
+    before = verify_db(dest)
+    require(before == verify_db(DB), 'inconsistent backup')
+    print('backup', dest, before, flush=True)
+    return before
+
+
+def replace(path, data):
+    stat = path.stat()
+    tmp = path.with_suffix(path.suffix + '.release-tmp')
+    tmp.write_bytes(data)
+    os.chown(tmp, stat.st_uid, stat.st_gid)
+    tmp.chmod(stat.st_mode & 0o777)
+    tmp.replace(path)
+
+
+def restore(dest):
+    verify_db(dest)
+    for suffix in ('-wal', '-shm', '-journal'):
+        Path(str(DB) + suffix).unlink(missing_ok=True)
+    tmp = dest.with_name('restore.tmp')
+    shutil.copyfile(dest, tmp)
+    info = DB.stat()
+    os.chown(tmp, info.st_uid, info.st_gid)
+    tmp.chmod(info.st_mode & 0o777)
+    tmp.replace(DB)
+    require(verify_db(DB) == verify_db(dest), 'database restore failed')
+
+
+def check_archive(image, tag):
+    with tarfile.open(image, 'r|gz') as stream:
+        seen = set()
+        for item in stream:
+            if item.isdir():
+                continue
+            require(item.isfile() and item.name not in seen, 'invalid image archive')
+            seen.add(item.name)
+            if item.name in ('manifest.json', 'index.json'):
+                require(item.size < 1024 * 1024, 'oversized manifest')
+                data = json.load(stream.extractfile(item))
+                if item.name == 'manifest.json':
+                    require(len(data) == 1 and data[0]['RepoTags'] == [tag], 'wrong image')
+                else:
+                    manifest, = data['manifests']
+                    annotations = manifest['annotations']
+                    require(annotations['io.containerd.image.name'] == 'docker.io/library/' + tag
+                            and annotations['org.opencontainers.image.ref.name'] == tag.split(':')[1],
+                            'unexpected OCI image')
+            else:
+                require(item.name == 'oci-layout' or re.fullmatch('blobs/sha256/[a-f0-9]{64}', item.name),
+                        'unexpected archive member')
+        require({'index.json', 'manifest.json'} <= seen, 'missing image manifest')
+
+
+# Only codes and booleans leave the container. No redirect URLs, cookies or business rows.
+PROBE = """
+import http.client, os, urllib.parse
+def get(path):
+    conn = http.client.HTTPConnection('127.0.0.1', 8080, timeout=4)
+    conn.request('GET', path, headers={'Host':os.environ['BOUNTY_DOMAIN'], 'X-Forwarded-Proto':'https'})
+    r = conn.getresponse()
+    loc = urllib.parse.urlsplit(r.getheader('Location',''))
+    conn.close()
+    return r.status, loc
+if get('/healthz')[0] != 200: raise SystemExit(1)
+for path in ('/', '/tasks/1', '/honors'):
+    code, loc = get(path)
+    if code != 302 or loc.path != '/auth/login': raise SystemExit(2)
+code, loc = get('/auth/login')
+q = urllib.parse.parse_qs(loc.query)
+if not (code == 302 and loc.scheme == 'https' and q.get('code_challenge_method') == ['S256']
+        and q.get('state') and q.get('code_challenge')): raise SystemExit(3)
+"""
+
+
+def check_web():
+    for attempt in range(15):
+        try:
+            docker('exec', NAME, 'python', '-c', PROBE)
+            print('healthz 200, protected routes 302, OIDC PKCE OK', flush=True)
+            return
+        except subprocess.CalledProcessError:
+            if attempt == 14:
+                raise
+            time.sleep(1)
+
+
+def web_up(*options):
+    docker('compose', '-f', 'compose.yml', *options, 'up', '-d', '--no-build',
+           '--pull', 'never', '--force-recreate', '--no-deps', 'web')
+
+
+def inspect():
+    return json.loads(docker('inspect', NAME))[0]
+
+
+def check_public(domain):
+    import urllib.request
+    with urllib.request.urlopen('https://' + domain + '/healthz', timeout=10) as response:
+        require(response.status == 200, 'public health failed')
+
+
+def switch(run, old, tag, image_id):
+    current = inspect()
+    network, = current['NetworkSettings']['Networks']
+    base = json.loads(docker('compose', 'config', '--format', 'json'))
+    require(base['services']['web']['image'] == old, 'compose drift')
+    domain = base['services']['web']['environment']['BOUNTY_DOMAIN']
+    for name in CONFIG:
+        shutil.copy2(name, run / name)
+    dest = run / DB.name
+    quarantine = 'mission-check-' + run.name
+    override = run / 'quarantine.yml'
+    override.write_text('services:\n  web:\n    networks: !override\n      check: {}\n'
+                        'networks:\n  check:\n    external: true\n    name: ' + quarantine + '\n')
+    docker('network', 'create', quarantine)
+    restore_db = False
+    opened = False
+    try:
+        docker('stop', '-t', '30', NAME)
+        before = backup(dest)
+        for name in CONFIG:
+            path = Path(name)
+            replace(path, path.read_bytes().replace(old.split(':')[1].encode(), tag.split(':')[1].encode()))
+        require(docker('compose', 'config', '--images') == tag, 'wrong compose image')
+        restore_db = True
+        web_up('-f', str(override))
+        candidate = inspect()
+        require(candidate['Image'] == image_id and list(candidate['NetworkSettings']['Networks']) == [quarantine],
+                'unexpected candidate')
+        check_web()
+        after = verify_db(DB, migrated=True)
+        print('migrated', after, flush=True)
+        require(before == after, 'task or medal count changed')
+        guard()
+        # From the first attempt to expose the candidate, a lost acknowledgement may hide a write.
+        opened = True
+        try:
+            docker('network', 'connect', '--alias', NAME, network, NAME)
+        except subprocess.CalledProcessError:
+            opened = network in inspect()['NetworkSettings']['Networks']
+            raise
+        docker('network', 'disconnect', quarantine, NAME)
+        check_public(domain)
+        guard()
+        print('public health OK', tag, flush=True)
+    except BaseException:
+        if opened:
+            print('Traffic may be live. No automatic database restore.', flush=True)
+        else:
+            print('Pre-open failure. Rolling back.', flush=True)
+            if restore_db:
+                docker('compose', 'stop', '-t', '30', 'web')
+                restore(dest)
+            for name in CONFIG:
+                replace(Path(name), (run / name).read_bytes())
+            web_up()
+            check_web()
+            check_public(domain)
+            print('rollback OK', old, flush=True)
+        raise
+    finally:
+        subprocess.run(['docker', 'network', 'rm', quarantine], capture_output=True, timeout=20)
+
+
+def receive(stream, path, size):
+    with path.open('xb') as out:
+        while size:
+            chunk = stream.read(min(size, 1024 * 1024))
+            require(chunk, 'truncated image')
+            out.write(chunk)
+            size -= len(chunk)
+        require(not stream.read(1), 'trailing input')
+
+
+def expired(signum, frame):
+    raise TimeoutError('receive timeout')
+
+
+def main():
+    os.umask(0o077)
+    os.chdir(ROOT)
+    match = re.fullmatch(r'([a-f0-9]{40}) ([1-9][0-9]{0,8})', os.getenv('SSH_ORIGINAL_COMMAND', ''))
+    require(match and int(match[2]) <= MAX_BYTES, 'expected commit and image length')
+    tag = NAME + ':' + match[1]
+    with open('.mission-release.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run = ROOT / 'releases' / (time.strftime('%Y%m%dT%H%M%SZ-', time.gmtime()) + match[1][:12])
+        run.mkdir()
+        image = run / 'image.tar.gz'
+        with (run / 'deployment.log').open('x') as log:
+            from contextlib import redirect_stdout
+            with redirect_stdout(log):
+                try:
+                    guard()
+                    signal.signal(signal.SIGALRM, expired)
+                    signal.alarm(1800)
+                    receive(sys.stdin.buffer, image, int(match[2]))
+                    signal.alarm(0)
+                    old = inspect()['Config']['Image']
+                    require(re.fullmatch(NAME + ':[a-f0-9]{40}', old), 'unexpected running image')
+                    print('previous', old, 'target', tag, flush=True)
+                    if old == tag:
+                        check_web()
+                        verify_db(DB, migrated=True)
+                        return
+                    check_archive(image, tag)
+                    guard()
+                    docker('load', '-i', str(image))
+                    image_id = docker('image', 'inspect', '--format', '{{.Id}}', tag)
+                    guard()
+                    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+                    switch(run, old, tag, image_id)
+                except BaseException:
+                    traceback.print_exc(file=log)
+                    raise
+                finally:
+                    image.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        sys.exit('Mission release failed. See private deployment log.')
+    print('Mission release verified.')

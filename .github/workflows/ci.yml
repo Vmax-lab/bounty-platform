@@ -33,3 +33,47 @@ jobs:
           name: mission-${{ github.sha }}
           path: release
           retention-days: 14
+
+  deploy:
+    needs: test-and-build
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'halashaor/bounty-platform' &&
+      !contains(github.event.head_commit.message, '【手动】')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: production
+    concurrency:
+      group: mission-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mission-${{ github.sha }}
+          path: release
+      - name: Release tested Mission image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test "$(cat release/revision)" = "$GITHUB_SHA"
+          main=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$main" != "$GITHUB_SHA" ]]; then
+            echo "A newer main commit exists. Skipping this release."
+            exit 0
+          fi
+          umask 077
+          dir=$(mktemp -d "$RUNNER_TEMP/mission.XXXXXXXX")
+          trap 'rm -f "$dir/key" "$dir/hosts"; rmdir "$dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$dir/hosts"
+          unset DEPLOY_SSH_KEY GH_TOKEN
+          size=$(stat -c %s release/image.tar.gz)
+          ssh -T -F /dev/null -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" \
+            -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=6 \
+            "root@$DEPLOY_HOST" "$GITHUB_SHA $size" < release/image.tar.gz
