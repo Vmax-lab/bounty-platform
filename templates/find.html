@@ -1,7 +1,8 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
 {% from 'components/medal.html' import medal %}
-{% from 'components/plain.html' import need_card %}
+{% from 'components/plain.html' import need_card, lock %}
+{% from 'components/projects.html' import project_title, line, take %}
 {% block title %}找任务 · 結 YUI{% endblock %}
 {% block body_class %}page-find{% endblock %}
 {% block content %}
@@ -24,7 +25,28 @@
     <a class="chip" href="{{ page_url(unlock='' if unlock else '1', page='') }}"{% if unlock %} aria-current="true"{% endif %}>能拿新勋章</a>
     {% if medal_filter %}<a class="chip" aria-current="true" href="{{ page_url(medal='', page='') }}">{{ medal(medal_filter) }}能拿「{{ medals[medal_filter].name }}」</a>{% endif %}
   </div>
-  {% if tasks %}<div class="need">{% for task in tasks %}{{ need_card(task, i=loop.index0) }}{% endfor %}</div>
+  {% if results %}
+  {% for p in results %}
+  <section class="matches">
+    <h2>{{ project_title(p.name) }}</h2>
+    {% for b in p.branches %}
+      {% if b.id and not b.tasks %}
+        <div class="match-group panel">{{ line(b.root, result=true) }}</div>
+      {% elif b.id %}
+      <details class="match-group panel" open{% if b.root %} data-task="{{ b.id }}"{% endif %}>
+        <summary><a href="{{ url_for('detail', task_id=b.id) }}">{{ b.title }}{{ lock(b.root or b.tasks[0]) }}</a>
+          <small>{{ b.tasks|length }} 份分工</small>{{ icon('down') }}</summary>
+        {% if b.root %}<div class="root-info"><span>大任务 · {{ b.root.owner_name }} 发布 · {{ statuses[b.root.status] }}</span>
+          {% if b.root.available and not b.root.member %}{{ take(b.root) }}{% endif %}</div>{% endif %}
+        {% for t in b.tasks[:5] %}{{ line(t, result=true) }}{% endfor %}
+        {% if b.tasks|length > 5 %}<details class="more-rows"><summary>还有 {{ b.tasks|length - 5 }} 份分工{{ icon('down') }}</summary>
+          {% for t in b.tasks[5:] %}{{ line(t, result=true) }}{% endfor %}</details>{% endif %}
+      </details>
+      {% else %}<div class="need">{% for task in b.tasks %}{{ need_card(task, i=loop.index0) }}{% endfor %}</div>
+      {% endif %}
+    {% endfor %}
+  </section>
+  {% endfor %}
   {% else %}<div class="empty panel"><b>没有符合条件的任务</b><a class="btn btn-line btn-sm" href="{{ url_for('index', status='open') }}">清除筛选</a></div>{% endif %}
   {% if pages > 1 %}<nav class="pager" aria-label="翻页">{% if page > 1 %}<a class="btn btn-line btn-sm" href="{{ page_url(page=page - 1) }}">{{ icon('back') }}上一页</a>{% endif %}<span class="num">{{ page }} / {{ pages }}</span>{% if page < pages %}<a class="btn btn-line btn-sm" href="{{ page_url(page=page + 1) }}">下一页{{ icon('arrow') }}</a>{% endif %}</nav>{% endif %}
   <p class="m-foot"><a href="{{ url_for('big_list') }}">大任务</a><a href="{{ url_for('archive.board') }}">归档任务 {{ archived_count }}</a></p>

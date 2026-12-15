@@ -23,6 +23,17 @@
     watcher.observe(el);
   });
   welcome(document);
+  // 从项目预览直达某个大任务，打开对应分组。
+  function showFamily() {
+    const target = document.querySelector('.project-page .family:target');
+    if (target) target.open = true;
+  }
+  showFamily();
+  addEventListener('hashchange', showFamily);
+  document.querySelectorAll('.p-tabs [aria-current]').forEach(link => {
+    const bar = link.parentElement;
+    if (bar.scrollWidth > bar.clientWidth) bar.scrollLeft = link.offsetLeft - bar.offsetLeft - 10;
+  });
   const handCount = document.querySelector('[data-hand-count]');
   if (handCount) feel.countTo?.(handCount, Number(handCount.textContent), {from: 0, duration: 420});
 
@@ -68,7 +79,7 @@
     if (!form) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const card = form.closest('.need-card');
+    const card = form.closest('.need-card, .branch-line');
     feel.sfx('tap');
     const away = feel.play(card, [{transform: 'none', opacity: 1}, {transform: 'translate(30px,-10px) rotate(8deg) scale(.9)', opacity: 0}], {duration: 240, easing: feel.D, fill: 'forwards'});
     try {
@@ -91,8 +102,9 @@
     if (!grid) { location.assign(url); return; }
     const ticket = ++hand;
     const fetched = fetch(url, {headers: {Accept: 'text/html'}}).then(r => r.ok ? r.text() : Promise.reject());
+    const opened = [...grid.querySelectorAll('.family[open]')].map(el => el.id);
     const old = [...grid.children];
-    const leave = Promise.all(old.map((card, i) => feel.play(card, [{transform: 'none', opacity: 1}, {transform: 'translateY(14px) scale(.96)', opacity: 0}], {duration: 150, delay: i * 25, easing: feel.D, fill: 'forwards'})?.finished));
+    const leave = Promise.all(old.map((card, i) => feel.play(card, [{transform: 'none', opacity: 1}, {transform: 'translateY(14px) scale(.96)', opacity: 0}], {duration: 150, delay: Math.min(i, 5) * 25, easing: feel.D, fill: 'forwards'})?.finished));
     let page;
     try { page = new DOMParser().parseFromString(await fetched, 'text/html'); } catch {
       old.forEach(card => card.getAnimations().forEach(a => a.cancel()));
@@ -105,9 +117,12 @@
     const bar = page.querySelector('.seg2');
     if (!fresh) { location.assign(url); return; }
     grid.replaceChildren(...fresh.children);
+    if (url === location.href) {
+      grid.querySelectorAll('.family').forEach(el => { if (opened.includes(el.id)) el.open = true; });
+    }
     document.querySelector('.seg2').replaceChildren(...bar.children);
     history.replaceState(history.state, '', url);
-    grid.querySelectorAll('[data-enter]').forEach((card, i) => { enter(card); setTimeout(() => feel.sfx('tap'), i * 60); });
+    welcome(grid);
   }
   document.querySelector('.seg2')?.addEventListener('click', event => {
     const link = event.target.closest('a');

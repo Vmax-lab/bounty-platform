@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
 {% from 'components/plain.html' import big_card %}
+{% from 'components/projects.html' import project_title %}
 {% from 'components/ui.html' import team_emblem %}
 {% from 'components/art.html' import wave_key %}
 {% block title %}大任务 · 結 YUI{% endblock %}
@@ -11,13 +12,19 @@
   <header class="hi big-hi">{{ team_emblem('big-mark') }}<h1>大任务<small>好几个人一起做，做完每个人都拿勋章</small></h1><a class="btn" href="{{ url_for('new_task', kind='team') }}">{{ icon('plus') }}发大任务</a></header>
   {% if active %}
   <p class="key">{{ wave_key() }}</p>
-  <div class="projs">{% for item in active %}{{ big_card(item, item.state, loop.index0) }}{% endfor %}</div>
+  {% for name, rows in by_project(active) %}
+    <div class="matches">{{ project_title(name) }}
+    <div class="projs">{% for item in rows %}{{ big_card(item, item.state, loop.index0) }}{% endfor %}</div></div>
+  {% endfor %}
   {% else %}
   <div class="empty panel"><b>现在没有在做的大任务</b><span>要好几个人一起才能做完的事，就发一个，等大家加入。</span></div>
   {% endif %}
   {% if done %}
   <section aria-labelledby="done-title"><h2 id="done-title">一起完成的</h2>
-    <div class="projs">{% for item in done %}{{ big_card(item, i=loop.index0) }}{% endfor %}</div></section>
+    {% for name, rows in by_project(done) %}
+    <div class="matches">{{ project_title(name) }}
+    <div class="projs">{% for item in rows %}{{ big_card(item, i=loop.index0) }}{% endfor %}</div></div>
+  {% endfor %}</section>
   {% endif %}
   <p class="m-foot">{% if archived_big %}<a href="{{ url_for('archive.board', kind='team') }}">{{ icon('archive') }}已过期的 {{ archived_big }} 个</a>{% endif %}</p>
 </div>

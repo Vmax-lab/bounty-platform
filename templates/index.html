@@ -2,7 +2,8 @@
 {% from 'components/icon.html' import icon %}
 {% from 'components/medal.html' import medal, medal_pieces %}
 {% from 'components/ui.html' import ava %}
-{% from 'components/plain.html' import need_card, big_card, lock %}
+{% from 'components/plain.html' import lock %}
+{% from 'components/projects.html' import panorama, family %}
 {% from 'components/art.html' import wave_key, level_card, direction_bar with context %}
 {% block title %}发现 · 結 YUI{% endblock %}
 {% block body_class %}page-home{% endblock %}
@@ -29,36 +30,43 @@
   {% endfor %}
 
   {% if hand %}
-  <div class="turn">
+  <div class="turn hand-strip">
     {% for task in hand[:3] %}{% set verb = verbs[task.verb] %}
     <a href="{{ url_for('detail', task_id=task.id) }}" style="--i:{{ loop.index0 }}" data-enter><span class="verb v-{{ verb[1] }}"><em>{{ verb[0] }}</em>{{ medal(medal_key(task)) }}</span>
-      <span><b>{{ plain_title(task) }}{{ lock(task) }}</b><small>{% if task.verb == 'check' %}{{ task.last_name }} 交的{% elif task.verb == 'reply' %}想延期{% elif task.verb == 'redo' %}退回来了，看看要改什么{% elif task.verb == 'today' %}{{ task.deadline|clock }} 前{% else %}{{ due_label(task.deadline)[0] }}{% endif %}{% if task.big_title %} · {{ task.big_title|crumb }}{% endif %}</small></span>
+      <span><b>{{ plain_title(task) }}{{ lock(task) }}</b><small>{% if task.verb == 'check' %}{{ task.last_name }} 交的{% elif task.verb == 'reply' %}想延期{% elif task.verb == 'redo' %}退回来了，看看要改什么{% elif task.verb == 'today' %}{{ task.deadline|clock }} 前{% else %}{{ due_label(task.deadline)[0] }}{% endif %}{% set origin = task.root_project if task.parent_id else task.project %}{% if origin %} · {{ origin }}{% endif %}{% if task.big_title %} / {{ task.big_title }}{% endif %}</small></span>
       <span class="btn{{ ' btn-line' if verb[1] in ('blue', 'grey') }}">{{ verb[2] }}</span></a>
     {% endfor %}
   </div>
-  {% if hand|length > 3 %}<a class="m-more" href="{{ url_for('mine') }}">还有 {{ hand|length - 3 }} 件{% if late %}，{{ late }} 件已经过期{% endif %}{{ icon('arrow') }}</a>{% endif %}
+  <a class="m-more hand-link" href="{{ url_for('mine') }}">{% if hand|length > 3 %}还有 {{ hand|length - 3 }} 件 · {% endif %}我的任务{% if late %} · {{ late }} 件已过期{% endif %}{{ icon('arrow') }}</a>
   {% endif %}
 
-  <section aria-labelledby="need">
-    <h2 id="need">缺人手
-      <nav class="seg2" aria-label="筛选"><a href="{{ url_for('index') }}#need"{% if not where %} aria-current="true"{% endif %}>全部 {{ needs.total }}</a>
-        {%- for key, label in where_labels.items() if needs.counts[key] or where == key %}<a href="{{ url_for('index', need=key) }}#need"{% if where == key %} aria-current="true"{% endif %}>{{ label }} {{ needs.counts[key] }}</a>{% endfor %}</nav></h2>
-    {{ direction_bar(directions, chosen) }}
-    {% if needs.tasks %}
-    <div class="need" data-need>{% for task in needs.tasks %}{{ need_card(task, hide=true, i=loop.index0) }}{% endfor %}</div>
-    {% else %}<div class="empty panel"><b>现在没有缺人的活</b><a class="btn btn-sm" href="{{ url_for('new_task') }}">{{ icon('plus') }}发布任务</a></div>{% endif %}
-    <div class="m-row">
-      <a class="m-more" href="{{ url_for('index', status='open') }}">全部能接的 {{ open_total }} 件{{ icon('arrow') }}</a>
+  <section class="project-shelf" aria-labelledby="need">
+    <h2 id="need">大家在推进<a class="m-more" href="{{ url_for('index', status='open') }}">{{ icon('search') }}找任务</a></h2>
+    <div class="project-toolbar">
+      <nav class="seg2 p-tabs" aria-label="项目筛选">
+        <a href="{{ url_for('index') }}#need"{% if not where %} aria-current="page"{% endif %}>全部项目</a>
+        <a href="{{ url_for('index', need='all') }}#need"{% if where == 'all' %} aria-current="page"{% endif %}>缺人手 {{ needs.total }}</a>
+        {% for key, label in where_labels.items() if needs.counts[key] or where == key %}<a href="{{ url_for('index', need=key) }}#need"{% if where == key %} aria-current="page"{% endif %}>{{ label }} {{ needs.counts[key] }}</a>{% endfor %}
+      </nav>
+      <small class="key">{{ wave_key() }}</small>
     </div>
+    <div class="atlas" data-need>
+      {% for p in overview %}
+      <article class="project-card" style="--i:{{ loop.index0 % 5 }}" data-enter>
+        {{ panorama(p) }}
+        <div class="shelf-list">
+          {% for b in (p.branches if where else p.branches[:4]) %}{{ family(b, preview=true, mode='need' if where else 'all', expand=where or (not b.id and p.branches|length == 1)) }}{% endfor %}
+          <a class="project-all" href="{{ url_for('project', name=p.name) }}">{% if not where and p.branches|length > 4 %}还有 {{ p.branches|length - 4 }} 组 · {% endif %}查看整个项目{{ icon('arrow') }}</a>
+        </div>
+      </article>
+      {% else %}<div class="empty panel"><b>{{ '暂时没有符合条件的任务' if where else '还没有进行中的项目' }}</b>
+        {% if where %}<a class="m-more" href="{{ url_for('index') }}#need">查看全部项目{{ icon('arrow') }}</a>
+        {% else %}<a class="btn btn-sm" href="{{ url_for('new_task') }}">{{ icon('plus') }}发布任务</a>{% endif %}</div>{% endfor %}
+    </div>
+    <div class="m-row"><a class="m-more" href="{{ url_for('big_list') }}">全部大任务{{ icon('arrow') }}</a>
+      <a class="m-more" href="{{ url_for('index', status='open') }}">全部能接的 {{ open_total }} 件{{ icon('arrow') }}</a></div>
+    {{ direction_bar(directions, chosen) }}
   </section>
-
-  {% if moving %}
-  <section aria-labelledby="push">
-    <h2 id="push">大家在推进<small class="key">{{ wave_key() }}</small></h2>
-    <div class="projs">{% for item in moving[:4] %}{{ big_card(item, item.state, loop.index0) }}{% endfor %}</div>
-    <div class="m-row"><a class="m-more" href="{{ url_for('big_list') }}">全部大任务 {{ moving|length }} 个{{ icon('arrow') }}</a></div>
-  </section>
-  {% endif %}
 
   {% if feed %}
   <div class="ticker" aria-label="刚刚">

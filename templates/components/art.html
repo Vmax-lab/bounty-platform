@@ -12,7 +12,7 @@
 {%- endmacro %}
 
 {# 大任务的海：一份分工一道浪；还没拆分工时，一个人一道浪。link 时点一道浪就到那份分工 #}
-{% macro big_sea(task, shares, members, width=560, height=104, biggest=46, link=false, cls='') -%}
+{% macro big_sea(task, shares, members, width=560, height=104, biggest=46, link=false, cls='', noun='份分工') -%}
 {%- set count = {'open': 0, 'active': 0, 'review': 0, 'done': 0} -%}
 {%- set waves = [] -%}
 {%- for share in shares -%}{%- set _ = count.update({share.status: count[share.status] + 1}) -%}{%- set _ = waves.append((share.status, plain_title(share) if link else '', url_for('detail', task_id=share.id) if link else none)) -%}{%- endfor -%}
@@ -20,7 +20,7 @@
 {%- if task.status in ('open', 'active') -%}{%- set _ = waves.append(('open', '还能加入' if link else '', none)) -%}{%- endif -%}{%- endif -%}
 {%- set pile = sea(waves or [('open', '', none)], width, height, biggest) -%}
 {%- set up = 1 if task.status == 'done' else (count.done / shares|length if shares else 0) -%}
-<div class="sea{{ ' ' ~ cls if cls }}" style="--up:{{ '%.3f'|format(up) }};--w:{{ pile.w }};--h:{{ pile.h }}"{% if shares %} role="{{ 'group' if link else 'img' }}" aria-label="{{ shares|length }} 份分工：做完 {{ count.done }}，等验收 {{ count.review }}，在做 {{ count.active }}，缺人 {{ count.open }}"{% else %} aria-hidden="true"{% endif %}><i class="sea-sun"></i><i class="sea-far"></i>{{ pile.rows }}</div>
+<div class="sea{{ ' ' ~ cls if cls }}" style="--up:{{ '%.3f'|format(up) }};--w:{{ pile.w }};--h:{{ pile.h }}"{% if shares %} role="{{ 'group' if link else 'img' }}" aria-label="{{ shares|length }} {{ noun }}：做完 {{ count.done }}，等验收 {{ count.review }}，在做 {{ count.active }}，缺人 {{ count.open }}"{% else %} aria-hidden="true"{% endif %}><i class="sea-sun"></i><i class="sea-far"></i>{{ pile.rows }}</div>
 {%- endmacro %}
 
 {# 海报上的小贴纸 #}

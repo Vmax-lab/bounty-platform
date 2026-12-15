@@ -18,7 +18,7 @@ JOINABLE = f'''(t.deleted_at IS NULL AND t.parent_id IS NULL AND t.deadline>{SQL
 
 # 大任务拆出来、还没人接的分工：大任务还在做，分工自己也没过期
 OPEN_SHARE = f'''(t.deleted_at IS NULL AND t.parent_id IS NOT NULL AND t.status='open' AND t.deadline>{SQL_NOW}
-    AND t.parent_id IN (SELECT id FROM tasks WHERE deleted_at IS NULL AND status IN ('open','active')))'''
+    AND t.parent_id IN (SELECT id FROM tasks WHERE deleted_at IS NULL AND deadline>{SQL_NOW} AND status IN ('open','active')))'''
 # 发布者在讨论里说过「请勿认领」的（多半是重复发的），就不再往外推
 CALLED_OFF = '''EXISTS(SELECT 1 FROM events x WHERE x.task_id=t.id AND x.user_id=t.owner_id AND x.kind='comment'
     AND x.body LIKE '%请勿认领%')'''

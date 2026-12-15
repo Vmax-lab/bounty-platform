@@ -253,7 +253,7 @@ def my_tasks(db, user_id):
     """Group a person's active and finished tasks by whose move it is, newest activity first.
     Expired (uncompleted past-deadline) tasks live in 归档任务 instead of scattering here, except work already
     handed in (it waits for a person, not for time) and shares of a big task (the archive does not list those)."""
-    rows = db.execute(f'''SELECT t.*,u.name owner_name,b.title big_title,b.owner_id big_owner,
+    rows = db.execute(f'''SELECT t.*,u.name owner_name,b.title big_title,b.owner_id big_owner,b.project root_project,
             EXISTS(SELECT 1 FROM extensions x WHERE x.task_id=t.id AND x.status='pending') asks_extend,
             EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=:me) member,
             (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people,
@@ -264,7 +264,7 @@ def my_tasks(db, user_id):
             (SELECT x.name FROM events e JOIN users x ON x.id=e.user_id WHERE e.task_id=t.id AND NOT {WORK_LOG} ORDER BY e.id DESC LIMIT 1) last_name,
             (SELECT created_at FROM events e WHERE e.task_id=t.id AND NOT {WORK_LOG} ORDER BY e.id DESC LIMIT 1) last_at
         FROM tasks t JOIN users u ON u.id=t.owner_id LEFT JOIN tasks b ON b.id=t.parent_id
-        WHERE t.deleted_at IS NULL AND (t.parent_id IS NULL OR b.deleted_at IS NULL)
+        WHERE {see(db, user_id)} AND t.deleted_at IS NULL AND (t.parent_id IS NULL OR b.deleted_at IS NULL)
           AND (t.status IN ('review','done') OR t.deadline>:now OR t.parent_id IS NOT NULL)
           AND (t.owner_id=:me OR member OR (t.status='review' AND b.owner_id=:me AND b.status<>'done')
                OR (t.status='active' AND asks_extend AND b.owner_id=:me))
