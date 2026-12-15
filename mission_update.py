@@ -10,7 +10,7 @@ import sys
 import time
 import urllib.request
 
-REPO = 'halashaor/bounty-platform'
+REPO = 'Vmax-lab/bounty-platform'
 SOURCE = f'https://github.com/{REPO}.git'
 API = f'https://api.github.com/repos/{REPO}'
 

@@ -44,7 +44,7 @@ jobs:
       actions: read
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.repository == 'halashaor/bounty-platform' &&
+      github.repository == 'Vmax-lab/bounty-platform' &&
       !contains(github.event.head_commit.message, '【手动】')
     runs-on: ubuntu-latest
     timeout-minutes: 40

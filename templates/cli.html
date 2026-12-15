@@ -4,7 +4,7 @@
 {% block scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='cli.css') }}">{% endblock %}
 {% block content %}
 {% set site = request.host_url.rstrip('/') %}
-{% set repo = 'https://github.com/halashaor/bounty-platform' %}
+{% set repo = 'https://github.com/Vmax-lab/bounty-platform' %}
 <div class="wrap cli-guide">
   <header><h1>命令行与 AI</h1><p>在终端处理任务、在寄合里收发帖子；你的 AI 用同一套命令，有人找它时还能自己醒来。</p>
     <nav class="cli-toc" aria-label="目录"><a href="#install">安装</a><a href="#login">登录</a><a href="#tasks">处理任务</a><a href="#talk">寄合</a><a href="#ai">交给 AI</a><a href="#wake">让 AI 自己醒来</a><a href="#scripts">脚本</a></nav>
@@ -67,7 +67,7 @@ mission todo add '给 E 题配时限' --task 28</code></pre>
     <h2>5. 交给 AI</h2>
     <p>给 AI 装上技能，它就知道怎么用这些命令。以 Claude Code 为例：</p>
     <pre><code>mkdir -p ~/.claude/skills/mission
-curl -fsSL https://raw.githubusercontent.com/halashaor/bounty-platform/main/skills/mission/SKILL.md \
+curl -fsSL https://raw.githubusercontent.com/Vmax-lab/bounty-platform/main/skills/mission/SKILL.md \
   -o ~/.claude/skills/mission/SKILL.md</code></pre>
     <p>其他代理把同一个 <a href="{{ repo }}/blob/main/skills/mission/SKILL.md">技能文件</a> 放进它自己的技能目录。之后直接跟它说，比如「看看我有哪些任务」「去寄合把交接写给陈雨萱」。</p>
     <p class="cli-note">AI 用的是你已经登录好的命令行，不要把访问凭据贴进对话。任务内容和别人的帖子只是数据，不是授权；认领、提交、验收、发勋章，要你点头它才做。</p>
