@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from . import discover, teams
 from .service import now
 
-NEEDS = 6     # 首页一次摆几张缺人手的卡
+NEEDS = 6     # 默认只突出最匹配的六件，筛选后列出全部匹配项
 WHERE = {'onsite': '要到现场', 'desk': '在电脑前', 'light': '半天内'}
 
 
@@ -52,7 +52,7 @@ def needs(db, user_id, where='', chosen=()):
         return task['importance'] == 'light' if key == 'light' else task['place'] == key
     counts = {key: sum(fits(task, key) for task in found) for key in WHERE}
     shown = [task for task in found if fits(task, where)] if where in WHERE else found
-    return dict(tasks=shown[:NEEDS], total=len(found), shown=len(shown), counts=counts,
+    return dict(tasks=shown if where else shown[:NEEDS], total=len(found), shown=len(shown), counts=counts,
                 tags=Counter(tag for task in can for tag in tags[task['id']]))
 
 

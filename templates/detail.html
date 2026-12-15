@@ -65,7 +65,16 @@
 {% endif %}{% endset %}
 
 <div class="wrap m{{ ' one' if not team }}">
-  <a class="back" href="{{ url_for('archive.trash') if trashed else (url_for('detail', task_id=big.id) if big else (url_for('archive.board') if expired else url_for('index'))) }}">{{ icon('back') }}{{ '回收站' if trashed else (big.title|crumb if big else ('归档任务' if expired else '发现')) }}</a>
+  {% set project_name = big.project if big else task.project %}
+  <nav class="trail" aria-label="任务归属">
+    {% if trashed %}<a href="{{ url_for('archive.trash') }}">{{ icon('back') }}回收站</a>
+    {% else %}
+    <a href="{{ url_for('archive.board') if expired and not big else url_for('index') }}">{{ icon('back') }}{{ '归档任务' if expired and not big else '发现' }}</a>
+    <a href="{{ url_for('project', name=project_name or '', view='archive' if is_expired(big or task) else 'all') }}">{{ project_name or '未归入项目' }}</a>
+    {% if big %}<a href="{{ url_for('detail', task_id=big.id) }}">{{ big.title }}</a>{% endif %}
+    <span aria-current="page">{{ '分支任务' if big else ('大任务' if team else '独立任务') }}</span>
+    {% endif %}
+  </nav>
   {% if trashed %}
   <section class="trash-banner panel" role="status">
     <div>
@@ -95,6 +104,12 @@
     {% endif %}
   </section>
   {% if not team %}{{ flow(task.status) }}{% endif %}
+  {% if siblings %}
+  <details class="kin">
+    <summary>{{ icon('list') }}同一大任务下的其他分工 <span class="num">{{ siblings|length }}</span>{{ icon('down') }}</summary>
+    {% for peer in siblings %}<a href="{{ url_for('detail', task_id=peer.id) }}">{{ wave(peer.status) }}<b>{{ plain_title(peer) }}</b><small>{{ statuses[peer.status] }}</small></a>{% endfor %}
+  </details>
+  {% endif %}
 
   {% if chosen %}<p class="who-line">{{ icon('lock') }}<span>{% if chosen|length == 1 %}现在只有你自己看得到{% else %}只有这 {{ chosen|length }} 个人看得到：{{ chosen|map(attribute='name')|join('、') }}{% endif %}</span>{% if (big or task).owner_id == g.user.id and (big or task).status != 'done' and not trashed %}<a href="{{ url_for('stages.edit', task_id=(big or task).id) }}#who">改</a>{% endif %}</p>{% endif %}
 
@@ -244,7 +259,7 @@
       <dl class="tbl">
         <div><dt>发布</dt><dd>{{ ava(task.owner_name, task.owner_id) }}{{ task.owner_name }}<small>{{ task.created_at|md }}</small></dd></div>
         {% if members %}<div><dt>{{ '一起做' if many else '在做' }}</dt><dd>{{ seats(members, task.team_size, seat_open, 20) }}<small>{{ members|map(attribute='name')|join('、') }} · {{ crew_text(task, members) }}</small></dd></div>{% endif %}
-        {% if task.project %}<div><dt>项目</dt><dd><a href="{{ url_for('index', project=task.project, status='') }}">{{ task.project }}</a></dd></div>{% endif %}
+        {% if project_name %}<div><dt>项目</dt><dd><a href="{{ url_for('project', name=project_name) }}">{{ project_name }}</a></dd></div>{% endif %}
         <div><dt>截止</dt><dd>{{ left[0] if task.status != 'done' else '已完成' }}<small>{{ task.deadline|date }}{% if ext_done %} · 延期过 {{ ext_done|length }} 次，原定 {{ ext_done[0].old_deadline|date }}{% endif %}</small></dd></div>
         <div><dt>奖励</dt><dd>{{ medal(key) }}「{{ medals[key].name }}」{{ '每人 ' if many }}+{{ offer_xp(task) }} 经验<small>每交一次得一块碎片，{{ piece_count }} 块拼成一枚</small></dd></div>
       </dl>

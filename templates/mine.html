@@ -3,13 +3,13 @@
 {% from 'components/medal.html' import medal %}
 {% from 'components/ui.html' import due, big_tag, csrf %}
 {% from 'components/plain.html' import lock %}
+{% from 'components/projects.html' import project_title %}
 {% from 'components/sections.html' import tabs with context %}
 {% block title %}我的任务 · 結 YUI{% endblock %}
 {% block body_class %}page-mine{% endblock %}
 {% block content %}
-{% macro row(task, sub=false) -%}
+{% macro ball(task) -%}
 {%- set me = g.user.id -%}
-{%- set who = '你' if task.last_name == g.user.name else task.last_name -%}
 {%- set team = task.kind == 'team' -%}
 {%- set many = task.people > 1 -%}
 {%- set checker = me in (task.owner_id, task.big_owner) -%}
@@ -22,10 +22,14 @@
 {%- elif task.status == 'open' -%}{% set ball = '等人加入' if team else '等人接' %}
 {%- elif task.member -%}{% set ball = ('一起完成 · 得到「' if many else '你完成 · 得到「') ~ medals[medal_key(task)].name ~ '」' %}
 {%- else -%}{% set ball = '大家一起完成了' if many else '完成了' %}{%- endif -%}
+{{- ball -}}
+{%- endmacro %}
+{% macro row(task, sub=false) -%}
+{% set who = '你' if task.last_name == g.user.name else task.last_name %}
 <a class="mrow{{ ' sub' if sub }}" href="{{ url_for('detail', task_id=task.id) }}">{{ medal(medal_key(task)) }}
-  <div class="mrow-main">{% if team %}{{ big_tag('大任务') }}{% elif sub %}{{ big_tag('分工') }}{% elif task.big_title %}{{ big_tag(task.big_title|crumb) }}{% endif %}<b>{{ plain_title(task) }}{{ lock(task) }}</b>
+  <div class="mrow-main">{% if task.kind == 'team' %}{{ big_tag('大任务') }}{% endif %}<b>{{ plain_title(task) }}{{ lock(task) }}</b>
     <p>{% if task.status == 'active' and task.state_kind == 'return' %}<em class="ev-tag return">退回修改</em>{{ task.return_reason|plain|truncate(120, true, '…') }}{% elif task.last_kind == 'claim' and task.member %}{{ task.last_at|md }} 加入{% elif task.last_kind %}<em class="ev-tag {{ task.last_kind }}">{{ kinds.get(task.last_kind, '动态') }}</em>{{ who }}：{{ task.last_body|plain|truncate(120, true, '…') }}{% else %}{{ task.created_at|md }} 发布{% endif %}</p></div>
-  <span class="st {{ task.status }}"><i></i>{{ ball }}</span>{{ due(task) }}</a>
+  <span class="st {{ task.status }}"><i></i>{{ ball(task) }}</span>{{ due(task) }}</a>
 {%- endmacro %}
 <div class="wrap mine">
   {{ tabs('mine', 'tasks') }}
@@ -37,21 +41,46 @@
       <a class="btn btn-line btn-sm" href="{{ url_for('index') }}">{{ icon('compass') }}去发现找任务</a>
     </div>
   </header>
-  {% for key, title, note in [
-    ('yours', '手上的事', '先做今天要的'),
-    ('crews', '一起推进的大任务', '要做的在里面的分工里'),
-    ('waiting', '等对方', '你提交了等验收，或者别人正在做你发布的任务'),
-    ('unclaimed', '你发布的，还没人接', '重复的、不用做了的，勾上一次收掉'),
-    ('done', '已完成', '最近 10 个')] if groups[key] or key in ('yours', 'done') %}
-  <section class="mine-group">
-    <h2 class="sec">{{ title }}<span>{{ groups[key]|length }}</span><small>{{ note }}</small></h2>
-    {% set rows = groups[key] %}{% set ids = rows|map(attribute='id')|list %}
-    {% if rows and key == 'unclaimed' %}<form method="post" action="{{ url_for('archive.delete_many') }}">{{ csrf() }}
-      <div class="mlist panel">{% for task in rows %}<div class="pick-row-box"><input type="checkbox" name="ids" value="{{ task.id }}" aria-label="勾选：{{ plain_title(task) }}">{{ row(task) }}</div>{% endfor %}</div>
-      <div class="clear-bar"><button class="btn btn-line btn-sm">{{ icon('trash') }}收掉勾选的</button><span>进回收站，{{ trash_days }} 天内可以恢复</span></div></form>
-    {% elif rows %}<div class="mlist panel">{% for task in rows if task.parent_id not in ids %}{{ row(task) }}{% for piece in rows if piece.parent_id == task.id %}{{ row(piece, true) }}{% endfor %}{% endfor %}</div>
-    {% else %}<div class="empty panel">{% if key == 'yours' %}<b>现在手上没有事</b><span>去「发现」挑一个吧。</span>{% elif key == 'done' %}<b>还没有完成的任务</b><span>第一个验收通过的任务，会在这里留下记录。</span>{% else %}<span>暂时没有。</span>{% endif %}</div>{% endif %}
-  </section>
-  {% endfor %}
+  <nav class="p-tabs" aria-label="筛选我的任务">
+    {% for key,label in [('all','全部'),('yours','手上的事'),('today','今天要做'),('check','等我验收'),('waiting','等对方'),('unclaimed','还没人接'),('done','已完成')] %}
+      <a href="{{ url_for('mine', view=key) }}"{% if mode == key %} aria-current="page"{% endif %}>{{ label }}{% if key in groups and groups[key] and key != 'done' %} {{ groups[key]|length }}{% endif %}</a>
+    {% endfor %}
+    {% if groups.crews %}<a href="{{ url_for('mine', view='crews') }}"{% if mode == 'crews' %} aria-current="page"{% endif %}>一起推进的大任务 {{ groups.crews|length }}</a>{% endif %}
+  </nav>
+  {% if mode == 'done' %}<small>最近完成的 10 件</small>{% endif %}
+  {% macro selectable(t) -%}
+    {% if t.bucket == 'unclaimed' %}<div class="pick-row-box"><input type="checkbox" name="ids" value="{{ t.id }}" aria-label="勾选：{{ plain_title(t) }}">{{ row(t) }}</div>
+    {% else %}{{ row(t, t.parent_id) }}{% endif %}
+  {%- endmacro %}
+  <form class="mine-projects" method="post" action="{{ url_for('archive.delete_many') }}">{{ csrf() }}
+    {% for p in overview %}
+    <section class="mine-group">
+      <h2>{{ project_title(p.name) }}</h2>
+      <div class="mlist panel">
+        {% for b in p.branches %}
+          {% if b.root and not b.tasks %}
+          {{ selectable(b.root) }}
+          {% else %}
+          {% set active = b.tasks|rejectattr('status','equalto','done')|list %}
+          {% set completed = b.tasks|selectattr('status','equalto','done')|list %}
+          <details class="my-branch"{% if b.expanded or not b.id or mode != 'all' %} open{% endif %}>
+            <summary>
+              {% if b.id %}<a href="{{ url_for('detail', task_id=b.id) }}">{{ b.title }}{{ lock(b.root or b.tasks[0]) }}</a>{% else %}独立任务{% endif %}
+              <small>{{ b.tasks|length }} {{ '份分工' if b.id else '件' }}</small>{{ icon('down') }}
+            </summary>
+            {% if b.root and b.root.bucket == 'unclaimed' %}{{ selectable(b.root) }}
+            {% elif b.root %}<a class="my-root" href="{{ url_for('detail', task_id=b.id) }}">{{ medal(medal_key(b.root)) }}大任务 · {{ ball(b.root) }}{{ due(b.root) }}</a>{% endif %}
+            {% for t in active %}{{ selectable(t) }}{% endfor %}
+            {% if active and completed %}<details class="more-rows"><summary>已完成 · {{ completed|length }}{{ icon('down') }}</summary>{% endif %}
+            {% for t in completed %}{{ row(t, t.parent_id) }}{% endfor %}
+            {% if active and completed %}</details>{% endif %}
+          </details>
+          {% endif %}
+        {% endfor %}
+      </div>
+    </section>
+    {% else %}<div class="empty panel"><b>这里暂时没有任务</b><a class="m-more" href="{{ url_for('index') }}">去发现看看{{ icon('arrow') }}</a></div>{% endfor %}
+    {% if groups.unclaimed and mode in ('all','unclaimed') %}<div class="clear-bar"><button class="btn btn-line btn-sm">{{ icon('trash') }}收掉勾选的</button><span>进回收站，{{ trash_days }} 天内可以恢复</span></div>{% endif %}
+  </form>
 </div>
 {% endblock %}

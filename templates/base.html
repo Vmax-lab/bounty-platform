@@ -33,6 +33,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='pages.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='art.css') }}">
   <script type="application/json" id="block-data">{{ block_data|tojson }}</script>
+  {% if request.endpoint in ('index', 'project', 'mine', 'detail', 'archive.board', 'big_list') %}<link rel="stylesheet" href="{{ url_for('static', filename='projects.css') }}">{% endif %}
   <script src="{{ url_for('static', filename='ui.js') }}" defer></script>
   <script src="{{ url_for('static', filename='iso.js') }}" defer></script>
   <script src="{{ url_for('static', filename='board.js') }}" defer></script>
@@ -48,7 +49,7 @@
   {% if here in ('mine', 'notes.mine', 'notes.at_me', 'archive.trash') %}{% set section = 'mine' %}
   {% elif here.startswith('talk.') or here.startswith('shame.') or here in ('notes.everyone', 'notes.person') %}{% set section = 'team' %}
   {% elif here in ('honors', 'recap_page') or here.startswith('play') %}{% set section = 'honors' %}
-  {% elif here in ('index', 'big_list', 'archive.board') %}{% set section = 'discover' %}
+  {% elif here in ('index', 'project', 'big_list', 'archive.board') %}{% set section = 'discover' %}
   {% else %}{% set section = '' %}{% endif %}
   <header class="top">
     <div class="top-in">

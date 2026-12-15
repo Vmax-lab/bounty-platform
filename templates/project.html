@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/projects.html' import panorama, family %}
+{% from 'components/art.html' import wave_key %}
+{% block title %}{{ project.name or '未归入项目' }} · 結 YUI{% endblock %}
+{% block body_class %}page-project{% endblock %}
+{% block content %}
+<div class="wrap m project-page">
+  <div class="project-top"><nav class="trail" aria-label="当前位置"><a href="{{ url_for('index') }}#need">{{ icon('back') }}发现</a><span>项目</span></nav>
+    <a class="btn btn-line btn-sm" href="{{ url_for('new_task', kind='team', project=project.name) }}">{{ icon('plus') }}发大任务</a>
+  </div>
+  {{ panorama(project, true) }}
+  <div class="project-toolbar">
+    <nav class="p-tabs" aria-label="项目筛选">
+      {% for value, label in [('all','全部任务'),('mine','与我有关'),('open','缺人手'),('review','等验收'),('done','已完成'),('archive','已归档')] if value != 'archive' or project.archived %}
+      <a href="{{ url_for('project', name=project.name, view=value) }}"{% if value == mode %} aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    {% if project.units %}<small class="key">{{ wave_key() }}</small>{% endif %}
+  </div>
+  <div class="branch-stack">
+    {% for b in project.branches %}
+      {{ family(b, expand=mode != 'all' or b.expanded or (loop.first and not project.branches|selectattr('expanded')|list), mode=mode) }}
+    {% else %}
+      <div class="empty panel"><b>这个范围内没有任务</b>
+        {% if mode == 'all' and project.archived %}<a class="m-more" href="{{ page_url(view='archive') }}">查看归档任务{{ icon('arrow') }}</a>
+        {% else %}<a class="m-more" href="{{ page_url(view='') }}">看全部任务{{ icon('arrow') }}</a>{% endif %}
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

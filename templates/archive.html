@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
 {% from 'components/plain.html' import need_card %}
+{% from 'components/projects.html' import project_title %}
 {% block title %}归档任务 · 結 YUI{% endblock %}
 {% block body_class %}page-archive{% endblock %}
 {% block content %}
@@ -37,9 +38,12 @@
   </div>
 
   {% if tasks %}
-  <div class="need">
-    {% for task in tasks %}{{ need_card(task) }}{% endfor %}
-  </div>
+  {% for name, rows in by_project(tasks) %}
+  <section class="matches">
+    <h2>{{ project_title(name, 'archive') }}</h2>
+    <div class="need">{% for task in rows %}{{ need_card(task) }}{% endfor %}</div>
+  </section>
+  {% endfor %}
   {% else %}
   <div class="empty panel">
     <b>没有符合条件的归档任务</b>

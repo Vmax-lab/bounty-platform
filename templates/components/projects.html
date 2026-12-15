@@ -1,0 +1,127 @@
+{% from 'components/icon.html' import icon %}
+{% from 'components/medal.html' import medal %}
+{% from 'components/plain.html' import faces, lock %}
+{% from 'components/ui.html' import csrf %}
+{% from 'components/art.html' import big_sea, emblem_shapes %}
+
+{# 项目用固定的海色；小图沿用任务海报和方向格的形状。 #}
+{% macro emblem(name) -%}
+{% set look = tag_look(name or '其他任务') %}
+<svg class="p-mark" style="--tone:{{ look.hue }};--on:{{ look.on }}" viewBox="0 0 64 64" aria-hidden="true">{{ emblem_shapes(look.variant) }}</svg>
+{%- endmacro %}
+
+{% macro project_title(name, view='all') -%}
+<a class="p-title" href="{{ url_for('project', name=name or '', view=view) }}">{{ emblem(name) }}<b>{{ name or '未归入项目' }}</b>{{ icon('arrow') }}</a>
+{%- endmacro %}
+
+{% macro panorama(p, full=false) -%}
+{% set variant = tag_look(p.name or '其他任务').variant %}
+{% set tone = ['#2659AC','#D33B58','#007E70','#34346C','#B44B25','#006A95'][variant] %}
+<div class="voyage" style="--c:{{ tone }};--sun:#FFD04B">
+  {% if not full %}<a class="voyage-link" href="{{ url_for('project', name=p.name) }}" aria-label="查看{{ p.name or '未归入项目的任务' }}"></a>{% endif %}
+  <div class="sky">
+    {% if p.units %}{{ big_sea({}, p.units, [], 540, 90, 46, noun='份分工' if p.pieces == p.units|length else '件任务') }}{% endif %}
+    {% if variant % 3 == 1 %}
+    <svg class="flight" viewBox="0 0 184 112" fill="none" aria-hidden="true">
+      <path d="M10 91Q54 43 68 75T98 47" stroke="white" stroke-opacity=".65" stroke-width="1.8" stroke-dasharray="4 5"/>
+      <path d="M76 28 113 9 144 22 100 56Z" fill="white"/><path d="m100 56 13-47 31 13Z" fill="#172139"/><path d="m76 28 37-19-7 18Z" fill="#FFD04B"/>
+      <path d="m140 66 22-8-8 12Z" fill="white"/>
+    </svg>
+    {% elif variant % 3 == 2 %}
+    <svg class="flight" viewBox="0 0 184 112" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" aria-hidden="true">
+      <path d="M62 34q14-5 26 9 7-19 28-20M120 64q9-3 16 6 5-12 17-14M20 63q7-2 14 5 2-10 13-10"/>
+    </svg>
+    {% else %}
+    <svg class="flight" viewBox="0 0 184 112" fill="none" aria-hidden="true">
+      <path d="M3 92C64 87 56 36 93 48S65 90 76 53Q84 28 123 23" stroke="white" stroke-opacity=".7" stroke-width="1.6" stroke-dasharray="3 5" stroke-linecap="round"/>
+      <g transform="translate(114 17) rotate(-12)"><path d="M0 1H59L12 14Z" fill="white"/><path d="M12 14 59 1 14 27Z" fill="#171F39"/><path d="M14 27 20 15 59 1Z" fill="#F3AC13"/><path d="M18 14 59 1 34 30Z" fill="white"/></g>
+    </svg>
+    {% endif %}
+    <div class="sea-name">
+      {% if full %}<h1>{{ p.name or '未归入项目' }}</h1>{% else %}<h3>{{ p.name or '未归入项目' }}</h3>{% endif %}
+      <p>{% if p.teams %}{{ p.teams }} 个大任务{% endif %}{% if p.pieces %} · {{ p.pieces }} 份分工{% endif %}{% if p.singles %}{{ ' · ' if p.teams }}{{ p.singles }} 件独立任务{% endif %}</p>
+    </div>
+  </div>
+  <div class="voyage-log">
+    {% if p.units %}<div class="p-progress"><b class="num">{{ p.percent }}%</b><span>完成 {{ p.done }} / {{ p.units|length }}</span></div>
+    <span class="p-meter"><i style="--progress:{{ p.percent / 100 }}"></i></span>{% endif %}
+    <div class="p-crew{{ ' packed' if p.waiting and p.available and p.late }}">{% if p.members %}{{ faces(p.members, 4) }}<span>{{ p.members|length }} 人参与</span>{% endif %}
+      {% if p.waiting %}<span class="waiting">{{ p.waiting }} 待验收</span>{% endif %}
+      {% if p.available %}<span>{{ p.available }} 缺人</span>{% endif %}
+      {% if p.late %}<span class="late">{{ p.late }} 逾期</span>{% endif %}
+      {% if not p.units %}<span>{{ p.archived }} 件已归档</span>{% endif %}
+    </div>
+  </div>
+</div>
+{%- endmacro %}
+
+{% macro take(t) -%}
+<form method="post" action="{{ url_for('task_action', task_id=t.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-sm">{{ '一起做' if t.status == 'active' or t.kind == 'team' else '我来' }}</button></form>
+{%- endmacro %}
+
+{% macro line(t, preview=false, result=false) -%}
+{% set link = url_for('detail', task_id=t.id) %}
+{% set join = (t.available and not t.member) if result else (t.pick if preview else t.join) %}
+{% set due = due_label(t.deadline) %}
+<div class="branch-line {{ t.status }}"{% if result or not preview or t.pick %} data-task="{{ t.id }}"{% endif %}>
+  <a href="{{ link }}" class="line-name">{{ medal(medal_key(t)) }}<span><b>{% if t.kind == 'team' %}大任务 · {% endif %}{{ plain_title(t) }}{{ lock(t) }}</b>
+    <small>{% if t.crew %}{{ t.crew|map(attribute='name')|join('、') }}{% elif t.people %}{{ t.people }} 人参与{% else %}{{ t.owner_name }} 发布{% endif %}
+      {% if cold_days(t) %} · 冷门 +20%{% endif %}{% if t.place %} · {{ places[t.place] }}{% endif %}{% if t.status != 'done' and not t.retired %} · <span{% if due[1] %} class="soon"{% endif %}>{{ due[0] }}</span>{% endif %}</small>
+  </span></a>
+  {% if join %}{{ take(t) }}
+  {% else %}<a class="line-state" href="{{ link }}">{% if t.retired or (result and t.parent_id and t.root_status == 'done' and t.status == 'open') %}已收尾{% elif t.archived %}已归档{% elif t.status == 'open' and not t.available %}暂不认领{% elif t.check %}去验收{% elif t.member and t.status == 'active' %}交成果{% else %}{{ {'open':'待认领','active':'在做','review':'等验收','done':'已完成'}[t.status] }}{% endif %}{{ icon('arrow') }}</a>{% endif %}
+  {% if preview and t.pick %}<form method="post" class="need-x" action="{{ url_for('dismiss_task', task_id=t.id) }}">{{ csrf() }}<button title="不感兴趣，少推这类" aria-label="不感兴趣：{{ plain_title(t) }}">{{ icon('close') }}</button></form>{% endif %}
+</div>
+{%- endmacro %}
+
+{# 大任务沿用方向格的点、线、面，留出方形安全边距。 #}
+{% macro family_mark(root, first) -%}
+<span class="family-art" aria-hidden="true">
+  {% if root %}
+  <svg viewBox="0 0 64 64" style="--spot:{{ big_field(root).sun }}">{{ emblem_shapes([5, 0, 3, 2, 1][root.id % 5]) }}</svg>
+  {% else %}
+  <span class="mini-print" style="--sun:{{ big_field(first).sun }}">{{ poster(first.importance, first.id) }}</span>
+  {% endif %}
+</span>
+{%- endmacro %}
+
+{% macro family(b, preview=false, expand=false, mode='all') -%}
+{% set root = b.root %}
+{% set look = big_field(root) if root else tag_look('独立任务') %}
+{% set tasks = b.tasks %}
+{% set remaining, finished = b.remaining, b.finished %}
+<details class="family" id="{{ 'family-' ~ b.id if b.id else ('solo-' ~ tasks[0].id if preview else 'independent') }}" style="--accent:{{ look.hue }}"{% if expand %} open{% endif %}>
+  <summary>
+    {{ family_mark(root, tasks|first) }}
+    <span class="family-name">
+      {% if root %}<a href="{{ url_for('detail', task_id=b.id) }}">{{ b.title }}{{ lock(root) }}</a>{% else %}<b>{{ b.title }}</b>{% endif %}
+      <small>{{ b.state }}{% if root and root.crew %}<span class="crew-size"> · {{ root.crew|length }} 人</span>{% endif %}</small>
+    </span>
+    {% if b.total %}<span class="family-score" aria-label="已完成 {{ b.done }}，共 {{ b.total }} 件"><span class="num">{{ b.done }} <i>/ {{ b.total }}</i></span><span class="p-meter"><i style="--progress:{{ b.done / b.total }}"></i></span></span>{% endif %}
+    <span class="family-toggle">{{ icon('down') }}</span>
+  </summary>
+  <div class="twigs">
+    {% if root %}
+    {% if root.brief and not preview %}<p class="root-brief">{{ root.brief }}</p>{% endif %}
+    <div class="root-info">{% if root.crew %}{{ faces(root.crew, 4) }}{% endif %}<span>{{ root.owner_name }} 发布{% if root.status != 'done' %} · {{ due_label(root.deadline)[0] }}{% endif %}</span>
+      {% if root.join and b.include_root and not preview %}{{ take(root) }}{% endif %}
+      {% if not preview and root.mine and not root.archived and root.status in ('open', 'active') %}
+      <a class="add-branch" href="{{ url_for('detail', task_id=root.id, split=1) }}#split">{{ icon('plus') }}拆分工</a>
+      {% endif %}
+      <a href="{{ url_for('detail', task_id=root.id) }}">{{ '去验收' if root.check else ('交成果' if root.member and root.status == 'active' and not b.total else '大任务详情') }}{{ icon('arrow') }}</a>
+    </div>
+    {% endif %}
+    {% if not preview and b.id and tasks %}<p class="family-label">{{ tasks|length }} 份分工</p>{% endif %}
+    {% set limit = 3 if preview else 8 %}
+    {% for t in remaining[:limit] %}{{ line(t, preview) }}{% endfor %}
+    {% if preview and mode == 'all' and (remaining|length > limit or finished) %}
+      <a class="m-more" href="{{ url_for('project', name=(root or tasks[0]).project or '') }}#{{ 'family-' ~ b.id if b.id else 'independent' }}">查看全部 {{ tasks|length }} 件{{ icon('arrow') }}</a>
+    {% else %}
+      {% if remaining|length > limit %}<details class="more-rows"><summary>还有 {{ remaining|length - limit }} 件{{ icon('down') }}</summary>
+      {% for t in remaining[limit:] %}{{ line(t, preview) }}{% endfor %}</details>{% endif %}
+      {% if finished %}<details class="more-rows"><summary>已完成或收尾 · {{ finished|length }}{{ icon('down') }}</summary>
+      {% for t in finished %}{{ line(t, preview) }}{% endfor %}</details>{% endif %}
+    {% endif %}
+  </div>
+</details>
+{%- endmacro %}
