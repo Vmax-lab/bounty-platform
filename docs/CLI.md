@@ -7,7 +7,7 @@
 需要 Python 3.10 或更新版本。CLI 本身只使用标准库，不安装 Flask 或服务器依赖。
 
 ```bash
-pipx install git+https://github.com/halashaor/bounty-platform.git
+pipx install git+https://github.com/Vmax-lab/bounty-platform.git
 mission --version
 ```
 
@@ -18,8 +18,8 @@ mission --version
 旧版 0.1.0 没有更新器。按原安装方式执行一次升级，以下两条安装命令只选一条。
 
 ```bash
-pipx install --force git+https://github.com/halashaor/bounty-platform.git
-uv tool install --force git+https://github.com/halashaor/bounty-platform.git
+pipx install --force git+https://github.com/Vmax-lab/bounty-platform.git
+uv tool install --force git+https://github.com/Vmax-lab/bounty-platform.git
 ```
 
 ```bash
