@@ -1,0 +1,48 @@
+{% from 'components/medal.html' import medal %}
+{% from 'components/icon.html' import icon %}
+
+{# 一份贡献是一条小绶带：颜色是勋章的种类，花纹是做了什么 #}
+{% macro ribbon(kind, key=none, i=none) -%}
+<i class="rib r-{{ kind }}" style="--c:{{ medals[key].hue if key else 'var(--ink)' }}{% if i is not none %};--i:{{ i }}{% endif %}"></i>
+{%- endmacro %}
+
+{# 胸前：左边是挂满绶带和勋章的前襟，右边说清楚做了哪些、最近几笔；全部的账折在下面 #}
+{% macro chest_panel(chest, awards, bits) -%}
+{% set total = chest.tally.values()|sum %}
+{% set near = namespace(key=none, have=0) %}
+{% for key, bit in bits.items() if bit.have > near.have %}{% set near.key = key %}{% set near.have = bit.have %}{% endfor %}
+<section class="chest" id="chest" aria-labelledby="chest-title">
+  <div class="chest-main">
+    <div class="coat" role="img" aria-label="胸前挂着 {{ awards|length }} 枚勋章、{{ total }} 条小绶带">
+      <svg class="coat-art" viewBox="0 0 640 400" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+        <circle cx="72" cy="62" r="46" fill="#E54465"/><path d="M560 0h80v80A80 80 0 0 1 560 0Z" fill="#2866B1"/>
+        <path d="M24 400V206C24 128 92 92 196 74L320 60 444 74C548 92 616 128 616 206V400Z" fill="#fff"/>
+        <path d="M24 206C24 162 46 132 84 112L122 138 24 204Z" fill="#1B1D2A"/><path d="M616 206C616 162 594 132 556 112L518 138 616 204Z" fill="#1B1D2A"/>
+        <g fill="#F2B700"><circle cx="60" cy="158" r="7"/><circle cx="84" cy="139" r="7"/><circle cx="580" cy="158" r="7"/><circle cx="556" cy="139" r="7"/></g>
+        <path d="M252 0h136v66L320 128 252 66Z" fill="#1B1D2A"/><path d="M296 0h48v84l-24 30-24-30Z" fill="#E54465"/>
+        <path d="M252 44 320 128 268 150 214 72Z" fill="#E3E4E9"/><path d="M388 44 320 128 372 150 426 72Z" fill="#CFD1D8"/>
+      </svg>
+      <div class="coat-in" aria-hidden="true">
+        <div class="rack">{% for row in chest.rows[:48] %}{{ ribbon(row.kind, row.key, loop.index0) }}{% endfor %}
+          {%- for _ in range([5 - chest.rows|length, 0]|max) %}<i class="rib empty"></i>{% endfor %}</div>
+        <div class="hang">{% for award in awards[:14] %}<span class="hung" style="--c:{{ medals[award.medal_key].hue }};--i:{{ loop.index0 }}"><i></i>{{ medal(award.medal_key) }}</span>{% else %}<span class="hung none"><i></i>{{ medal('light-normal', ghost=true) }}</span>{% endfor %}</div>
+      </div>
+    </div>
+    <div class="chest-text">
+      <h2 id="chest-title">胸前<b class="num">{{ total }}</b><span>份小贡献</span></h2>
+      <p class="chest-next">{% if near.key %}再推进 <b class="num">{{ piece_count - near.have }}</b> 次，多挂一枚「{{ medals[near.key].name }}」{% else %}推进一步就挂一条，{{ piece_count }} 条换一枚勋章{% endif %}</p>
+      <dl class="chest-kinds">{% for kind, label in contributions.items() %}<div>{{ ribbon(kind) }}<dt>{{ label }}</dt><dd class="num">{{ chest.tally[kind] }}</dd></div>{% endfor %}</dl>
+      {% if chest.rows %}<ol class="chest-last">{% for row in chest.rows[:3] %}{{ ledger_row(row) }}{% endfor %}</ol>{% endif %}
+    </div>
+  </div>
+  {% if chest.rows|length > 3 %}<details class="chest-all"><summary>每一笔都在这儿{{ icon('down') }}</summary>
+    <ol>{% for row in chest.rows %}{{ ledger_row(row) }}{% endfor %}</ol>{% if total > chest.rows|length %}<p>这里列最近 {{ chest.rows|length }} 笔，更早的都算在上面的总数里。</p>{% endif %}</details>{% endif %}
+</section>
+{%- endmacro %}
+
+{# 一笔：点进去就落在任务页的那一条上；named=false 时上面已经写了是哪个任务，只写做了什么 #}
+{% macro ledger_row(row, named=true) -%}
+{% set words = row.title if named else row.line or {'split': '拆出这份分工', 'check': '验收通过'}.get(row.kind, row.title) %}
+<li>{{ ribbon(row.kind, row.key) }}<time class="num">{{ row.at|md }}</time><em>{{ row.label }}</em>
+  <span>{% if row.task_id %}<a href="{{ entry_url(row) }}">{{ words }}</a>{% else %}<b>{{ words }}</b>{% endif %}{% if named and row.line %}<small>{{ row.line }}</small>{% endif %}</span><strong class="num">+{{ row.xp }}</strong></li>
+{%- endmacro %}

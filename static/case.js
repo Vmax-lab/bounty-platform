@@ -44,14 +44,14 @@
 
   // 颁奖开始：这一批先从柜子里拿出来（对话框已经盖住页面，看不到这一步）
   document.addEventListener('bounty:reveal-start', ({detail}) => {
-    detail.awards.forEach(award => { shown[award.medal_key] = Math.max(0, shown[award.medal_key] - 1); });
+    detail.awards.forEach(award => { shown[award.medal_key] = Math.max(0, shown[award.medal_key] - award.n); });
     keys.forEach(paintTile);
     paintHead();
   });
   // 收下：一枚枚从屏幕中央飞回自己的格子，落下时格子回弹、数字跳一下
   document.addEventListener('bounty:collected', ({detail}) => {
     const groups = {};
-    detail.awards.forEach(award => { groups[award.medal_key] = (groups[award.medal_key] || 0) + 1; });
+    detail.awards.forEach(award => { groups[award.medal_key] = (groups[award.medal_key] || 0) + award.n; });
     Object.entries(groups).forEach(([key, n], i) => {
       const land = () => {
         const tile = tileOf(key);
@@ -166,12 +166,12 @@
         <div><b class="num">${esc(d.first)}</b><small>第一次拿到</small></div>
       </div>
       <h3>每一次</h3>
-      <ol class="tickets">${d.history.map(h => `<li class="ticket"><span class="stamp-date" style="--c:${d.hue}">${esc(h.on)}</span><b><a href="${esc(h.task)}">${esc(h.title)}</a>${h.debut ? '<span class="hanko n1" style="--c:#E54465" title="你的第一枚勋章"><i>初</i></span>' : ''}</b><span>${h.stage ? '5 块碎片拼成' : `${esc(h.by)} 验收`}${h.praise ? ` · <q>${esc(h.praise)}</q>` : ''}${h.bonus ? ` · 冷门 +${h.bonus}` : ''}${h.claps ? ` · ${h.claps} 次鼓掌` : ''}</span></li>`).join('')}</ol>
+      <ol class="tickets">${d.history.map(h => `<li class="ticket"><span class="stamp-date" style="--c:${d.hue}">${esc(h.on)}</span><b>${h.task ? `<a href="${esc(h.task)}">${esc(h.title)}</a>` : esc(h.title)}${h.debut ? '<span class="hanko n1" style="--c:#E54465" title="你的第一枚勋章"><i>初</i></span>' : ''}</b><span>${h.stage ? (h.parts.length ? '' : '5 份小贡献拼成') : `${esc(h.by)} 验收`}${h.praise ? ` · <q>${esc(h.praise)}</q>` : ''}${h.bonus ? ` · 冷门 +${h.bonus}` : ''}${h.claps ? ` · ${h.claps} 次鼓掌` : ''}</span>${h.parts.length ? `<details class="from"><summary>${h.parts.length} 份小贡献拼成</summary><ol>${h.parts.map(p => `<li><time>${esc(p.on)}</time><em>${esc(p.label)}</em>${p.url ? `<a href="${esc(p.url)}">${esc(p.line || p.title)}</a>` : `<b>${esc(p.line || p.title)}</b>`}</li>`).join('')}</ol></details>` : ''}</li>`).join('')}</ol>
       <div class="inspect-actions"><a class="btn btn-line btn-sm" href="${esc(d.find)}">再找一个「${esc(d.name)}」任务</a></div>`
       : `
       <span class="inspect-kicker">${esc(d.kind)}</span>
       <h2 id="inspect-name">${esc(d.name)}</h2>
-      <p class="inspect-lock">还没拿到。完成一个<b>${esc(d.kind)}</b>的任务，或者攒齐 5 块它的碎片就能拿到。${d.can_get ? `现在有 <b>${d.can_get}</b> 个任务能拿到它。` : '现在还没有这类任务，留意新发布的。'}</p>
+      <p class="inspect-lock">还没拿到。完成一个<b>${esc(d.kind)}</b>的任务，或者推进 5 次这样的任务就能拿到。${d.can_get ? `现在有 <b>${d.can_get}</b> 个任务能拿到它。` : '现在还没有这类任务，留意新发布的。'}</p>
       <div class="inspect-actions"><a class="btn btn-sm" href="${esc(d.find)}">去找这类任务</a></div>`;
     position.textContent = `${keys.indexOf(key) + 1} / ${keys.length}`;
     panel.querySelectorAll('.tile.picked').forEach(tile => tile.classList.remove('picked'));

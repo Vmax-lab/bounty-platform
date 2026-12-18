@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+{% from 'components/ui.html' import ava %}
+{% from 'components/medal.html' import medal %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/chest.html' import ribbon with context %}
+{% from 'components/sections.html' import tabs with context %}
+{% block title %}工作量 · 大家 · 結 YUI{% endblock %}
+{% block body_class %}page-work{% endblock %}
+{% block content %}
+<div class="wrap workload">
+  {{ tabs('team', 'work') }}
+  <header class="work-head">
+    <svg class="work-deco" viewBox="0 0 420 200" preserveAspectRatio="xMaxYMid slice" aria-hidden="true"><circle cx="330" cy="36" r="64" fill="#F2B700"/><path d="M420 200H250a85 85 0 0 1 170 0Z" fill="#E54465"/><path d="M120 200 190 60 260 200Z" fill="#fff" fill-opacity=".14"/></svg>
+    <div><h1>{{ periods[period] }}<b class="num">{{ data.total }}</b><span>份小贡献</span></h1>
+      <p>{{ data.people|length }} 个人推进，拿到 {{ data.medals }} 枚勋章</p></div>
+  </header>
+  <div class="work-bar"><dl class="work-key" aria-label="花纹表示做了什么">{% for kind, label in contributions.items() %}<div>{{ ribbon(kind) }}<dt>{{ label }}</dt></div>{% endfor %}</dl>
+    <nav class="timeseg" aria-label="时间段">{% for key, label in periods.items() %}<a href="{{ url_for('work.board', period=key) }}"{% if key == period %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav></div>
+
+  {% if data.people %}
+  <ol class="work-rows panel">
+    {% for p in data.people %}
+    <li style="--i:{{ loop.index0 }}"><a class="cover" href="{{ url_for('work.person', user_id=p.id, period=period) }}" aria-label="看 {{ p.name }} 的每一笔"></a>
+      <div class="w-who">{{ ava(p.name, p.id) }}<div><b>{{ p.name }}</b><small>{% if p.open %}在做 {{ p.open }} 件{% if p.late %}，<em>{{ p.late }} 件过期</em>{% endif %}{% endif %}</small></div></div>
+      <div class="w-did"><div class="w-rack" aria-hidden="true">{% for kind, key in p.ribbons %}{{ ribbon(kind, key, loop.index0) }}{% endfor %}{% if p.total > p.ribbons|length %}<i class="w-more num">+{{ p.total - p.ribbons|length }}</i>{% endif %}</div>
+        <p>{% for kind, label in contributions.items() if p.tally[kind] %}<span>{{ label }} <b class="num">{{ p.tally[kind] }}</b></span>{% endfor %}</p></div>
+      <div class="w-medals">{% for key, n in p.medals %}<span title="{{ medals[key].name }}">{{ medal(key) }}{% if n > 1 %}<b class="num">×{{ n }}</b>{% endif %}</span>{% endfor %}</div>
+      <strong class="w-xp num">+{{ p.xp }}<small>经验</small></strong>{{ icon('arrow') }}</li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <div class="empty panel"><span>{{ periods[period] }}还没有人留下记录。</span></div>
+  {% endif %}
+
+  {% if data.idle and data.people %}<details class="work-idle"><summary>{{ periods[period] }}没有记录的 {{ data.idle|length }} 人{{ icon('down') }}</summary>
+    <p>{% for p in data.idle %}<a href="{{ url_for('work.person', user_id=p.id, period='all') }}">{{ ava(p.name, p.id) }}{{ p.name }}{% if p.open %}<small>在做 {{ p.open }} 件</small>{% endif %}</a>{% endfor %}</p></details>{% endif %}
+</div>
+{% endblock %}

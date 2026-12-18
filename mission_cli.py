@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.2.0'
+VERSION = '0.3.0'
 
 
 class CLIError(Exception):
@@ -245,6 +245,10 @@ def build_parser():
     phase.add_argument('--deadline', required=True, help='下一期的截止时间')
     phase.add_argument('--credit', type=int, action='append', help='获奖成员编号，可重复；不传则一起做的人都发')
     body_flags(phase)
+    close = task.add_parser('close', help='大任务整个做完了：发布者一步收尾，发勋章（还有人在做的分工要先交）')
+    close.add_argument('id', type=int)
+    close.add_argument('--credit', type=int, action='append', help='获奖成员编号，可重复；不传则一起做的人都发')
+    body_flags(close)
     edit = task.add_parser('edit', help='发布者改任务的文字、标签和项目')
     edit.add_argument('id', type=int)
     edit.add_argument('--input', help='JSON 文件；- 表示从标准输入读取；显式参数覆盖文件字段')
@@ -268,19 +272,25 @@ def build_parser():
         if name in ('ask', 'push'):
             sub.add_argument('--deadline', required=True)
         body_flags(sub)
+    root.add_parser('wrap', help='该收尾的事：做完没交、等我验收、可以收掉的大任务，各用哪条命令；收工前看一眼')
+    work = root.add_parser('work', help='大家的工作量：各做了几份贡献、拿了哪些勋章；加 --user 看一个人的每一笔和勋章来源')
+    work.add_argument('--user', type=int, help='成员编号')
+    work.add_argument('--period', choices=['week', 'month', 'term', 'all'], default='week', help='这周（默认）、这个月、这学期、全部')
     activity = root.add_parser('activity', help='只查项目任务、分工和寄合的最新编号，不标为已读')
     activity.add_argument('--project', required=True)
     activity.add_argument('--limit', type=int, default=100)
     activity.add_argument('--offset', type=int, default=0)
-    inbox = root.add_parser('inbox', help='寄合里点我名的、我参与的话题里还没读的新帖')
-    inbox.add_argument('--wait', action='store_true', help='一直等到有新帖再返回（只算开始等之后来的）')
-    inbox.add_argument('--after', type=int, help='从上次返回的 cursor 接着等，中间来的帖子不会漏')
-    inbox.add_argument('--max-wait', type=float, help='--wait 最多等多少秒；到时没有新帖就返回空列表')
+    inbox = root.add_parser('inbox', help='和我有关的新动静：寄合没读的新帖，任务交上来、做完、退回、快到期、过期，@ 我和留言')
+    inbox.add_argument('--wait', action='store_true', help='一直等到有新动静再返回（只算开始等之后来的）')
+    inbox.add_argument('--after', help='从上次返回的 cursor 接着看，中间来的不会漏；不填就看最近三天的')
+    inbox.add_argument('--talk-only', action='store_true', help='只看寄合的新帖')
+    inbox.add_argument('--max-wait', type=float, help='--wait 最多等多少秒；到时没有新动静就返回空列表')
     inbox.add_argument('--interval', type=float, default=60, help='--wait 时每隔多少秒问一次（默认 60，最少 10）')
     inbox.add_argument('--limit', type=int)
-    watch = root.add_parser('watch', help='一直挂着：每来一批新帖，输出一行 JSON，或运行 --run 的命令')
-    watch.add_argument('--run', help='来新帖时运行的本机命令；这批帖子的 JSON 从它的标准输入传入')
-    watch.add_argument('--after', type=int, help='从上次的 cursor 接着等')
+    watch = root.add_parser('watch', help='一直挂着：每来一批新动静，输出一行 JSON，或运行 --run 的命令')
+    watch.add_argument('--run', help='来新动静时运行的本机命令；这一批的 JSON 从它的标准输入传入')
+    watch.add_argument('--after', help='从上次的 cursor 接着等')
+    watch.add_argument('--talk-only', action='store_true', help='只等寄合的新帖')
     watch.add_argument('--interval', type=float, default=60, help='每隔多少秒问一次（默认 60，最少 10）')
     talk = root.add_parser('talk', help='寄合：技术交流和交接').add_subparsers(dest='operation', required=True)
     listing = talk.add_parser('list', help='分页列出话题，最近有动静的在前')
@@ -409,6 +419,11 @@ def perform(args, global_args, parser):
         return result
     if args.command in ('me', 'mine', 'members', 'tags'):
         return client.call('GET', '/' + args.command)
+    if args.command == 'wrap':
+        return client.call('GET', '/wrapup')
+    if args.command == 'work':
+        query = dict(period=args.period, **({'user_id': args.user} if args.user else {}))
+        return client.call('GET', '/work?' + urllib.parse.urlencode(query))
     if args.command == 'activity':
         query = urllib.parse.urlencode(dict(project=args.project, limit=args.limit, offset=args.offset))
         return client.call('GET', '/activity?' + query)
@@ -417,18 +432,20 @@ def perform(args, global_args, parser):
             raise CLIError('--interval 最少 10 秒。')
         query = {'limit': args.limit} if getattr(args, 'limit', None) else {}
         if args.command == 'inbox' and not args.wait:
-            return client.call('GET', '/inbox?' + urllib.parse.urlencode({**query, 'after': args.after or 0}))
-        after = args.after if args.after is not None else client.call('GET', '/inbox?limit=1')['data']['cursor']
+            return news(client, args.after or '', query, args.talk_only)
+        after = args.after if args.after is not None else client.call('GET', '/news?limit=1')['data']['cursor']
         if args.command == 'inbox':
-            return wait(client, after, args.interval, args.max_wait, query)
+            return wait(client, after, args.interval, args.max_wait, query, args.talk_only)
         while True:
-            batch = wait(client, after, args.interval, None, query)
+            batch = wait(client, after, args.interval, None, query, args.talk_only)
             after = batch['data']['cursor']
             if not args.run:
                 print(json.dumps(batch, ensure_ascii=False), flush=True)
                 continue
-            print(f"寄合来了 {len(batch['data']['items'])} 个话题的新帖，运行 --run 的命令。", file=sys.stderr, flush=True)
-            # 帖子内容只走标准输入，不拼进命令行
+            came = [f"寄合来了 {len(batch['data']['items'])} 个话题的新帖"] if batch['data']['items'] else []
+            came += [f"任务和手帳来了 {len(batch['data']['notices'])} 条动静"] if batch['data']['notices'] else []
+            print('，'.join(came) + '，运行 --run 的命令。', file=sys.stderr, flush=True)
+            # 内容只走标准输入，不拼进命令行
             code = subprocess.run(args.run, shell=True, input=json.dumps(batch, ensure_ascii=False), text=True).returncode
             if code:
                 print(f'--run 的命令退出码 {code}，接着等。', file=sys.stderr, flush=True)
@@ -494,6 +511,9 @@ def perform(args, global_args, parser):
         return client.call('POST', path + '/clap', {})
     if operation == 'deliver':
         return client.call('POST', path + '/deliveries', dict(body=body_value(args), people=args.people or []))
+    if operation == 'close':
+        data = dict(body=body_value(args))
+        return client.call('POST', path + '/close', dict(data, credit=args.credit) if args.credit else data)
     if operation == 'phase':
         data = dict(body=body_value(args), deadline=args.deadline)
         return client.call('POST', path + '/phase', dict(data, credit=args.credit) if args.credit else data)
@@ -512,23 +532,47 @@ def perform(args, global_args, parser):
     return client.call('POST', path + '/actions', data)
 
 
-def wait(client, after, interval, max_wait, query):
-    """Poll the inbox until a post newer than the cursor arrives. Lost connections just mean asking again later."""
+def news(client, after, query, talk_only=False):
+    result = client.call('GET', '/news?' + urllib.parse.urlencode({**query, 'after': after}))
+    if talk_only:
+        result['data']['notices'] = []
+    return result
+
+
+def wait(client, after, interval, max_wait, query, talk_only=False):
+    """Poll until something newer than the cursor arrives. Lost connections just mean asking again later."""
     deadline = time.monotonic() + max_wait if max_wait else None
     while True:
         pause = interval if deadline is None else min(interval, deadline - time.monotonic())
         if pause <= 0:
-            return dict(ok=True, data=dict(items=[], cursor=after))
+            return dict(ok=True, data=dict(items=[], notices=[], cursor=after))
         time.sleep(pause)
         try:
-            result = client.call('GET', '/inbox?' + urllib.parse.urlencode({**query, 'after': after}))
+            result = news(client, after, query, talk_only)
         except CLIError as error:
             if error.exit_code != 5:
                 raise
             continue
-        if result['data']['items']:
+        if result['data']['items'] or result['data']['notices']:
             return result
         after = result['data']['cursor']
+
+
+KINDS = {'result': '交成果', 'log': '写进展', 'split': '拆分工', 'check': '验收'}
+
+
+def tally_text(tally):
+    return '、'.join(f'{KINDS[kind]} {n}' for kind, n in tally.items() if kind in KINDS and n) or '没有记录'
+
+
+def print_entry(row):
+    where = f"#{row['task_id']} " if row['task_id'] else ''
+    print(f"  {row['at'][:10]}  {row['label']}  {where}{row['title']}  +{row['xp']}" + (f"  {row['line']}" if row['line'] else ''))
+
+
+def print_commands(commands):
+    for item in commands:
+        print(f"    {item['when']}：{item['run']}")
 
 
 def display(result, machine):
@@ -536,7 +580,32 @@ def display(result, machine):
         print(json.dumps(result, ensure_ascii=False))
         return
     data = result['data']
-    if isinstance(data, dict) and 'topic' in data:
+    if isinstance(data, dict) and 'wrap' in data:
+        for item in data['wrap']:
+            print(f"#{item['task_id']}  {item['title']}  —— {item['why']}")
+            print_commands(item['commands'])
+        print(f"手上 {data['open']} 件，" + (f"{len(data['wrap'])} 件该收尾了。" if data['wrap'] else '没有要收尾的。'))
+    elif isinstance(data, dict) and 'entries' in data and 'person' in data:
+        print(f"{data['person']['name']}  {data['entries_total']} 份贡献（{tally_text(data['tally'])}）  +{data['xp']} 经验  {len(data['medals'])} 枚勋章")
+        for medal in data['medals']:
+            where = f"#{medal['task_id']} " if medal['task_id'] else ''
+            print(f"\n勋章「{medal['name']}」  {medal['at'][:10]}  " + (f"做完 {where}{medal['title']}" + (f"，{medal['by']} 验收" if medal['by'] else '') if medal['whole']
+                  else '小贡献拼成'))
+            for row in medal['sources']:
+                print_entry(row)
+        print('\n每一笔：')
+        for row in data['entries']:
+            print_entry(row)
+        if data['entries_total'] > len(data['entries']):
+            print(f"这里列最近 {len(data['entries'])} 笔。")
+    elif isinstance(data, dict) and 'idle' in data and 'people' in data:
+        for person in data['people']:
+            late = f"，{person['late']} 件过期" if person['late'] else ''
+            print(f"{person['name']}（{person['id']}）  {person['total']} 份（{tally_text(person['tally'])}）  +{person['xp']} 经验  "
+                  f"{sum(person['medals'].values())} 枚勋章  在做 {person['open']} 件{late}")
+        if data['idle']:
+            print('这段时间没有记录：' + '、'.join(person['name'] for person in data['idle']))
+    elif isinstance(data, dict) and 'topic' in data:
         topic = data['topic']
         print(f"话题 #{topic['id']}  {topic['title']}" + (f"  · 任务 #{topic['task_id']} {topic['task_title']}" if topic['task_id'] else ''))
         for post in data.get('posts', [data.get('post')]):
@@ -550,8 +619,12 @@ def display(result, machine):
             mark = '  @你' if item['mentioned'] else ''
             print(f"话题 #{item['topic_id']}  {item['title']}  {item['unread']} 条新{mark}")
             print(f"  {item['last']['user_name']}：{item['last']['preview']}")
-        if not data['items']:
-            print('没有新帖。')
+        for note in data['notices']:
+            print(('● ' if note['todo'] else '· ') + note['text'] + (f"  #{note['task_id']}" if note['task_id'] else ''))
+            if note['excerpt'] and note['excerpt'] != note['title']:
+                print('  ' + note['excerpt'])
+        if not data['items'] and not data['notices']:
+            print('没有新动静。')
     elif isinstance(data, dict) and 'head' in data and 'kind' in data:
         mark = '问题' if data['kind'] == 'problem' else '进展'
         print(f"手帳 #{data['id']}  [{mark}{'，已解决' if data['solved'] else ''}]" + ('  只自己看' if data['private'] else ''))
@@ -594,8 +667,9 @@ def display(result, machine):
     elif isinstance(data, dict) and 'title' in data and 'deadline' in data:
         reward = data.get('reward')
         if reward:
-            print(f"碎片齐了，拼成一枚「{reward['name']}」，去网页的「成就」收下。" if reward['medal'] else
-                  f"得到一块「{reward['name']}」碎片，{reward['have']}/{reward['size']}，再交 {reward['left']} 次拼成一枚。")
+            gain = f"+{reward['xp']} 经验，" if 'xp' in reward else ''
+            print(f"{gain}碎片齐了，拼成一枚「{reward['name']}」，去网页的「成就」收下。" if reward['medal'] else
+                  f"{gain}得到一块「{reward['name']}」碎片，{reward['have']}/{reward['size']}，再推进 {reward['left']} 次拼成一枚。")
         print(f"#{data['id']}  {data['title']}  [{data['status']}]")
         print('截止：' + data['deadline'])
         people = '、'.join(person['name'] for person in data.get('members') or [])
@@ -609,6 +683,9 @@ def display(result, machine):
             line = next((line for line in item['body'].splitlines() if line.strip()), '')[:80]
             mark = '全部做完' if item['final'] else '阶段成果'
             print(f"成果  [{mark}]  {item['name']}：{line}")
+        if data.get('next'):
+            print('\n下一步：' + data['next']['text'])
+            print_commands(data['next']['commands'])
     elif isinstance(data, dict) and 'items' in data and all('title' in item for item in data['items']):
         for item in data['items']:
             if 'status' in item:

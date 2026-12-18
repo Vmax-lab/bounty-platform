@@ -3,7 +3,7 @@
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from .honors import MEDALS, award_xp
-from .progress import level_info
+from .progress import earned_xp, level_info
 from .service import TEAM_TZ
 from .titles import BY_KEY, DEFAULT_PRAISE
 
@@ -37,7 +37,7 @@ def label(term):
 def terms(db, user_id):
     """Every term from this person's first activity until now, newest first."""
     first = db.execute('''SELECT MIN(at) FROM (
-        SELECT h.awarded_at at FROM honors h JOIN tasks t ON t.id=h.task_id WHERE h.user_id=? AND t.deleted_at IS NULL
+        SELECT h.awarded_at at FROM honors h JOIN tasks t ON t.id=h.task_id WHERE h.user_id=?
         UNION ALL SELECT created_at FROM tasks WHERE owner_id=? AND deleted_at IS NULL
         UNION ALL SELECT m.joined_at FROM task_members m JOIN tasks t ON t.id=m.task_id WHERE m.user_id=? AND t.deleted_at IS NULL)''',
         (user_id, user_id, user_id)).fetchone()[0]
@@ -66,19 +66,18 @@ def build(db, user_id, term):
             (SELECT body FROM events e WHERE e.task_id=h.task_id AND e.kind='accept' ORDER BY e.id DESC LIMIT 1) praise,
             (SELECT COUNT(*) FROM claps c WHERE c.task_id=h.task_id) claps
         FROM honors h JOIN tasks t ON t.id=h.task_id JOIN users u ON u.id=t.owner_id
-        WHERE h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at>=? AND h.awarded_at<? ORDER BY h.awarded_at''', (user_id, *span)).fetchall()
+        WHERE h.user_id=? AND h.awarded_at>=? AND h.awarded_at<? ORDER BY h.awarded_at''', (user_id, *span)).fetchall()
     medals = Counter(row['medal_key'] for row in awards)
     helped = list(dict.fromkeys(row['owner'] for row in awards if row['owner_id'] != user_id))
-    gained = sum(map(award_xp, awards))
+    gained = earned_xp(db, user_id, *span).get(user_id, 0)
     # 有些勋章是阶段成果的碎片拼成的；下面数任务、夸奖和鼓掌只看做完的
     got, awards = len(awards), [row for row in awards if not row['stage']]
-    before = sum(award_xp(row) for row in db.execute('''SELECT h.medal_key,h.bonus FROM honors h JOIN tasks t ON t.id=h.task_id
-        WHERE h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at<?''', (user_id, span[0])))
+    before = earned_xp(db, user_id, until=span[0]).get(user_id, 0)
     steps = db.execute('''SELECT COUNT(*) FROM delivery_people p JOIN deliveries d ON d.id=p.delivery_id JOIN tasks t ON t.id=d.task_id
-        WHERE p.user_id=? AND t.deleted_at IS NULL AND d.created_at>=? AND d.created_at<?''', (user_id, *span)).fetchone()[0]
+        WHERE p.user_id=? AND d.created_at>=? AND d.created_at<?''', (user_id, *span)).fetchone()[0]
     tags = Counter()
     for row in db.execute('''SELECT DISTINCT x.tag,h.task_id FROM honors h JOIN tasks t ON t.id=h.task_id JOIN task_tags x ON x.task_id=h.task_id
-            WHERE h.user_id=? AND t.deleted_at IS NULL AND h.awarded_at>=? AND h.awarded_at<?''', (user_id, *span)):
+            WHERE h.user_id=? AND h.awarded_at>=? AND h.awarded_at<?''', (user_id, *span)):
         tags[row['tag']] += 1
     praises = [dict(text=row['praise'], by=row['owner'], title=row['title']) for row in awards
                if row['praise'] and row['praise'] != DEFAULT_PRAISE][::-1]

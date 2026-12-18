@@ -102,7 +102,9 @@ class APITest(Fixture):
         got = self.call(path + '/deliveries', uid=2, data={'body': '第一段', 'people': [3]}, status=201)
         self.assertEqual((got['status'], got['reward']['key'], got['reward']['have'], got['reward']['left']), ('active', 'standard-normal', 1, 4))
         self.assertEqual((got['deliveries'][0]['body'], got['deliveries'][0]['via']), ('第一段', 'cli'))
-        self.call(path + '/deliveries', uid=1, data={'body': '没在做'}, status=400)
+        self.assertEqual(got['reward']['xp'], 6)
+        outsider = self.call('/tasks', uid=2, data=self.data, status=201)['id']
+        self.call(f'/tasks/{outsider}/deliveries', uid=1, data={'body': '没在做'}, status=400)
         self.call(path + '/deliveries', uid=2, data={'body': '一段', 'people': 'ann'}, status=400)
 
         def patch_task(uid, data, status=200):

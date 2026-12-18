@@ -13,7 +13,8 @@
 {% set asks = hand|selectattr('verb', 'in', ['check', 'reply', 'redo'])|list|length %}
 {% set late = hand|selectattr('verb', 'equalto', 'late')|list|length %}
 {% set verbs = {'today': ('今天', 'red', '交成果'), 'check': ('验收', 'ink', '去验收'), 'reply': ('回复', 'ink', '去回复'),
-                'redo': ('要改', 'red', '去改'), 'doing': ('在做', 'blue', '交成果'), 'late': ('过期', 'grey', '去处理')} %}
+                'redo': ('要改', 'red', '去改'), 'doing': ('在做', 'blue', '交成果'), 'late': ('过期', 'grey', '去处理'),
+                'finish': ('收尾', 'green', '发勋章'), 'phase': ('收尾', 'green', '发勋章'), 'quiet': ('收尾', 'green', '做完就交'), 'silent': ('补记', 'grey', '记一笔')} %}
 <div class="wrap m">
   <header class="hi">
     <div><p>{{ '早上好' if 5 <= hour < 11 else '中午好' if 11 <= hour < 14 else '下午好' if 14 <= hour < 18 else '晚上好' }}，{{ g.user.name }}</p>
@@ -32,8 +33,8 @@
   {% if hand %}
   <div class="turn hand-strip">
     {% for task in hand[:3] %}{% set verb = verbs[task.verb] %}
-    <a href="{{ url_for('detail', task_id=task.id) }}" style="--i:{{ loop.index0 }}" data-enter><span class="verb v-{{ verb[1] }}"><em>{{ verb[0] }}</em>{{ medal(medal_key(task)) }}</span>
-      <span><b>{{ plain_title(task) }}{{ lock(task) }}</b><small>{% if task.verb == 'check' %}{{ task.last_name }} 交的{% elif task.verb == 'reply' %}想延期{% elif task.verb == 'redo' %}退回来了，看看要改什么{% elif task.verb == 'today' %}{{ task.deadline|clock }} 前{% else %}{{ due_label(task.deadline)[0] }}{% endif %}{% set origin = task.root_project if task.parent_id else task.project %}{% if origin %} · {{ origin }}{% endif %}{% if task.big_title %} / {{ task.big_title }}{% endif %}</small></span>
+    <a href="{{ url_for('detail', task_id=task.id, _anchor=acts[task.verb][2] if task.verb in acts and task.why else none) }}" style="--i:{{ loop.index0 }}" data-enter><span class="verb v-{{ verb[1] }}"><em>{{ verb[0] }}</em>{{ medal(medal_key(task)) }}</span>
+      <span><b>{{ plain_title(task) }}{{ lock(task) }}</b><small>{% if task.verb == 'check' %}{{ task.last_name }} 交的{% elif task.verb == 'reply' %}想延期{% elif task.verb == 'redo' %}退回来了，看看要改什么{% elif task.verb == 'today' %}{{ task.deadline|clock }} 前{% elif task.why %}{{ task.why }}{% else %}{{ due_label(task.deadline)[0] }}{% endif %}{% set origin = task.root_project if task.parent_id else task.project %}{% if origin %} · {{ origin }}{% endif %}{% if task.big_title %} / {{ task.big_title }}{% endif %}</small></span>
       <span class="btn{{ ' btn-line' if verb[1] in ('blue', 'grey') }}">{{ verb[2] }}</span></a>
     {% endfor %}
   </div>

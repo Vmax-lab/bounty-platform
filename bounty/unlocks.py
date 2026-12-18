@@ -114,7 +114,7 @@ def met(req, counts, titles=0, bigs=0):
 def standing(db, user_id):
     counts = {row['medal_key']: row['n'] for row in db.execute(
         'SELECT h.medal_key,COUNT(*) n FROM honors h JOIN tasks t ON t.id=h.task_id '
-        'WHERE h.user_id=? AND t.deleted_at IS NULL GROUP BY h.medal_key', (user_id,))}
+        'WHERE h.user_id=? GROUP BY h.medal_key', (user_id,))}
     titles = db.execute('SELECT COUNT(*) FROM titles_seen WHERE user_id=?', (user_id,)).fetchone()[0]
     bigs = team_count(db, user_id)
     return counts, titles, bigs
@@ -123,7 +123,7 @@ def standing(db, user_id):
 def team_count(db, user_id):
     """Finished team tasks this person got a medal for."""
     return db.execute('''SELECT COUNT(*) FROM honors h JOIN tasks t ON t.id=h.task_id
-        WHERE h.user_id=? AND h.stage=0 AND t.kind='team' AND t.deleted_at IS NULL''', (user_id,)).fetchone()[0]
+        WHERE h.user_id=? AND t.kind='team' AND h.stage=0''', (user_id,)).fetchone()[0]
 
 
 def unlocked(db, user_id):

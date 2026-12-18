@@ -3,7 +3,7 @@
 Plus one shared line for the whole team: a weekly bundle filled by anyone's new medals.
 """
 from datetime import datetime, timedelta, timezone
-from .honors import MEDALS, XP, award_xp, task_xp  # noqa: F401  (XP 和 task_xp 也从这里给页面用)
+from .honors import MEDALS, XP, award_xp, piece_xp, task_xp  # noqa: F401  (XP 和 task_xp 也从这里给页面用)
 from .service import TEAM_TZ
 
 LEVEL_NAMES = ((1, '新来的帮手'), (2, '搭把手'), (4, '靠谱队友'), (6, '主力'), (9, '顶梁柱'), (12, '传说中的帮手'))
@@ -26,21 +26,31 @@ def level_info(xp):
                 percent=round((xp - floor) * 100 / (ceiling - floor)))
 
 
+def earned_xp(db, user_id=None, since='', until='9999'):
+    """每个人攒下的经验：做完的任务，加上每一份小贡献。碎片拼成的勋章（stage>0）不再算一次。
+    任务删了也照算，做过的事不会因为别人清理列表就没了。"""
+    who = '' if user_id is None else ' AND {}.user_id=:me'
+    span, totals = dict(me=user_id, since=since, until=until), {}
+    for row in db.execute(f'''SELECT h.user_id,h.medal_key,h.bonus FROM honors h
+            WHERE h.stage=0 AND h.awarded_at>=:since AND h.awarded_at<:until{who.format('h')}''', span):
+        totals[row['user_id']] = totals.get(row['user_id'], 0) + award_xp(row)
+    for row in db.execute(f'''SELECT p.user_id,t.importance||'-'||t.urgency key,COUNT(*) n FROM delivery_people p
+            JOIN deliveries d ON d.id=p.delivery_id JOIN tasks t ON t.id=d.task_id
+            WHERE d.created_at>=:since AND d.created_at<:until{who.format('p')} GROUP BY 1,2''', span):
+        totals[row['user_id']] = totals.get(row['user_id'], 0) + row['n'] * piece_xp(row['key'])
+    return totals
+
+
 def person_progress(db, user_id):
-    rows_ = db.execute('''SELECT h.medal_key,h.bonus FROM honors h JOIN tasks t ON t.id=h.task_id
-        WHERE h.user_id=? AND t.deleted_at IS NULL''', (user_id,)).fetchall()
-    keys = [row['medal_key'] for row in rows_]
+    keys = [row[0] for row in db.execute('SELECT medal_key FROM honors WHERE user_id=?', (user_id,))]
     counts = {key: keys.count(key) for key in MEDALS}
     rows = {name: all(counts[key] for key in members) for name, (_, members) in ROWS.items()}
-    return dict(level_info(sum(map(award_xp, rows_))), counts=counts,
+    return dict(level_info(earned_xp(db, user_id).get(user_id, 0)), counts=counts,
                 kinds=sum(1 for n in counts.values() if n), total=len(keys), rows=rows, complete=all(rows.values()))
 
 
 def everyone_levels(db):
-    totals = {}
-    for row in db.execute('SELECT h.user_id,h.medal_key,h.bonus FROM honors h JOIN tasks t ON t.id=h.task_id WHERE t.deleted_at IS NULL'):
-        totals[row['user_id']] = totals.get(row['user_id'], 0) + award_xp(row)
-    return {user_id: level_info(xp) for user_id, xp in totals.items()}
+    return {user_id: level_info(xp) for user_id, xp in earned_xp(db).items()}
 
 
 # 团队收集包：每周一个，按勋章种类凑，不看项目或标签，所以新接进来的研发任务一样能往里填。
@@ -81,7 +91,7 @@ def bundle_for(db, start):
     name, slots = BUNDLES[start.astimezone(TEAM_TZ).isocalendar()[1] % len(BUNDLES)]
     honors = db.execute('''SELECT h.medal_key,h.awarded_at,u.name who,t.title FROM honors h
         JOIN users u ON u.id=h.user_id JOIN tasks t ON t.id=h.task_id
-        WHERE t.deleted_at IS NULL AND h.awarded_at>=? AND h.awarded_at<? ORDER BY h.awarded_at''',
+        WHERE h.awarded_at>=? AND h.awarded_at<? ORDER BY h.awarded_at''',
         (start.isoformat(), (start + timedelta(days=7)).isoformat())).fetchall()
     filled = _fill(slots, honors)
     return dict(name=name, slots=[dict(need=slot, label=SLOT_LABEL[slot], honor=honor) for slot, honor in zip(slots, filled)],
@@ -91,8 +101,7 @@ def bundle_for(db, start):
 def team_bundles(db):
     """This week's bundle, plus how many weekly bundles the team has completed in total (for the assembling picture)."""
     start = week_start()
-    first = db.execute('''SELECT MIN(h.awarded_at) FROM honors h JOIN tasks t ON t.id=h.task_id
-        WHERE t.deleted_at IS NULL''').fetchone()[0]
+    first = db.execute('SELECT MIN(awarded_at) FROM honors').fetchone()[0]
     completed = 0
     if first:
         week = week_start(datetime.fromisoformat(first))

@@ -161,3 +161,209 @@ html:not([data-motion="off"]) .receipt .shards.landing.whole{animation:piece-hit
   .task-log li{grid-template-columns:minmax(0,1fr);gap:0}
   .verdict{display:grid;justify-items:start;gap:6px}
 }
+
+/* ---------- 讨论里直接记进展 ---------- */
+.say-foot{display:flex;flex-wrap:wrap;gap:8px}
+.say-foot small{margin-left:8px;font-size:12px;font-weight:700;opacity:.7}
+.ev-meta .count-it{min-height:26px;padding:0 10px;border:1.5px dashed var(--line-2);border-radius:999px;background:none;color:var(--sub);font-size:11.5px;font-weight:700;cursor:pointer}
+.ev-meta .count-it:hover{border-style:solid;border-color:var(--ink);color:var(--ink)}
+
+/* ---------- 胸前：一份小贡献一条绶带，五条换一枚勋章 ---------- */
+.chest{margin-bottom:22px;border-radius:28px;background:var(--yellow);overflow:hidden}
+.chest-main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.coat{position:relative;min-height:400px;isolation:isolate}
+.coat-art{position:absolute;top:0;left:50%;width:min(100%,680px);height:100%;transform:translateX(-50%);z-index:-1}
+.coat-in{display:grid;justify-items:center;align-content:start;gap:14px;padding:172px 52px 26px}
+.rack{display:grid;grid-template-columns:repeat(12,32px);gap:3px;justify-content:center}
+.rib{display:block;width:32px;height:13px;border-radius:2px;background:var(--c)}
+.r-log{background:linear-gradient(90deg,var(--c) 34%,#fff 34% 42%,var(--c) 42% 58%,#fff 58% 66%,var(--c) 66%)}
+.r-split{background:linear-gradient(90deg,var(--c) 50%,color-mix(in srgb,var(--c) 45%,#fff) 50%)}
+.r-check{background:linear-gradient(90deg,#1B1D2A 18%,var(--c) 18% 82%,#1B1D2A 82%)}
+.r-result{background:linear-gradient(90deg,var(--c) 38%,#fff 38% 62%,var(--c) 62%)}
+.rib.empty{background:none;border:1.5px dashed var(--line-2)}
+.hang{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 0;max-width:420px}
+.hung{position:relative;width:58px;height:82px;transform-origin:50% 0;transition:transform 420ms var(--pop)}
+.hung>i{position:absolute;left:17px;top:0;width:24px;height:36px;border-radius:2px 2px 0 0;background:linear-gradient(90deg,var(--c) 30%,#fff 30% 42%,var(--c) 42% 58%,#fff 58% 70%,var(--c) 70%);clip-path:polygon(0 0,100% 0,100% 72%,50% 100%,0 72%)}
+.hung .medal{position:absolute;left:4px;top:30px;width:50px;height:50px;border-radius:50%;box-shadow:0 0 0 2.5px #fff,0 5px 8px rgba(27,29,42,.22)}
+.hung.none>i{background:var(--line)}
+.hung.none .medal{box-shadow:none}
+.chest-text{display:grid;align-content:center;gap:14px;padding:30px 34px 30px 10px}
+.chest h2{display:flex;align-items:baseline;gap:10px;font-size:18px;font-weight:800}
+.chest h2 b{font:700 76px/.86 var(--num);letter-spacing:-.04em}
+.chest h2 span{font-size:15px}
+.chest-next{font-size:15px;font-weight:700}
+.chest-kinds{display:flex;flex-wrap:wrap;gap:8px}
+.chest-kinds div{display:flex;align-items:baseline;gap:8px;padding:5px 14px 5px 10px;border-radius:999px;background:rgba(255,255,255,.55);font-size:13px;font-weight:700}
+.chest-kinds dd{font-size:16px;font-weight:800}
+.chest-kinds .rib{width:24px;height:11px;align-self:center}
+.chest-kinds .r-check{--c:#fff!important}
+.chest li{display:grid;grid-template-columns:24px 44px auto minmax(0,1fr) auto;align-items:baseline;gap:10px;padding:8px 0;border-top:1px solid rgba(27,29,42,.14);font-size:13.5px}
+.chest li .rib{width:24px;height:10px;align-self:center}
+.chest-last .rib{box-shadow:0 0 0 2px #fff}
+.chest li em{font-style:normal;font-weight:700}
+.chest li time{font-size:12.5px;font-weight:700}
+.chest li span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chest li a,.chest li span b{font-weight:700}
+.chest li a:hover{text-decoration:underline}
+.chest li small{margin-left:8px;font-size:12.5px;color:var(--ink-2)}
+.chest li strong{font-size:14px}
+.chest-all{background:var(--paper);border:2px solid var(--yellow);border-radius:0 0 28px 28px}
+.chest-all summary{display:flex;align-items:center;gap:6px;min-height:48px;padding:0 32px;font-weight:800;cursor:pointer;list-style:none}
+.chest-all summary::-webkit-details-marker{display:none}
+.chest-all summary svg{width:16px;height:16px;transition:transform 220ms var(--pop)}
+.chest-all[open] summary svg{transform:rotate(180deg)}
+.chest-all ol{max-height:420px;overflow:auto;padding:0 32px 14px}
+.chest-all p{padding:0 32px 18px;font-size:12.5px;color:var(--sub)}
+/* 绶带一条条别上去，勋章一枚枚挂上来晃两下；鼠标碰到就荡一下 */
+html:not([data-motion="off"]) .rack .rib:not(.empty){animation:rib-pin 300ms var(--pop) calc(var(--i) * 16ms + 120ms) both}
+@keyframes rib-pin{from{opacity:0;transform:scale(1.7) rotate(-8deg)}to{opacity:1;transform:none}}
+html:not([data-motion="off"]) .hung:not(.none){animation:hang-in 900ms calc(var(--i) * 60ms + 420ms) both}
+@keyframes hang-in{0%{opacity:0;transform:translateY(-26px) rotate(10deg)}28%{opacity:1;transform:rotate(-9deg)}52%{transform:rotate(6deg)}76%{transform:rotate(-3deg)}100%{opacity:1;transform:none}}
+html:not([data-motion="off"]) .hung:hover>*{animation:hang-sway 800ms var(--arrive)}
+.hung>*{transform-origin:29px 0}
+.hung>i{transform-origin:12px 0}
+.hung .medal{transform-origin:25px -30px}
+@keyframes hang-sway{0%,100%{transform:none}25%{transform:rotate(12deg)}55%{transform:rotate(-8deg)}80%{transform:rotate(4deg)}}
+@media (max-width:1000px){
+  .chest-main{grid-template-columns:minmax(0,1fr)}
+  .chest-text{padding:22px 24px 24px}
+  .coat{min-height:360px}
+}
+@media (max-width:640px){
+  .chest,.chest-all{border-radius:22px}
+  .chest-all{border-radius:0 0 22px 22px}
+  .coat{min-height:310px;background:linear-gradient(transparent 290px,#fff 290px)}
+  .coat-art{height:300px}
+  .coat-in{padding:152px 14px 20px;gap:10px}
+  .hang{max-width:300px}
+  .rack{grid-template-columns:repeat(8,30px)}
+  .rack .rib{width:30px;height:12px}
+  .rack .rib:nth-child(n+33){display:none}
+  .hung:nth-child(n+11){display:none}
+  .chest-text{padding:18px 16px 18px}
+  .chest h2 b{font-size:60px}
+  .chest li{grid-template-columns:24px 40px minmax(0,1fr) auto;gap:4px 8px}
+  .chest li span{grid-column:2/-1;grid-row:2;white-space:normal}
+  .chest li small{display:block;margin:0}
+  .chest-all summary,.chest-all ol,.chest-all p{padding-left:16px;padding-right:16px}
+}
+@media (prefers-reduced-motion:reduce){.rack .rib,.hung,.hung>*{animation:none!important}}
+
+/* ---------- 工作量：一条小绶带就是一份贡献，长短就是做了多少 ---------- */
+.workload{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;align-content:start;padding-top:28px;padding-bottom:80px}
+.workload h2{margin:10px 0 12px;font-size:18px;font-weight:900}
+.work-head{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:18px;padding:30px 34px;border-radius:28px;background:var(--blue);color:#fff;overflow:hidden;isolation:isolate}
+.work-deco{position:absolute;inset:0 0 0 auto;width:420px;height:100%;z-index:-1}
+.work-head h1{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;font-size:20px;font-weight:800}
+.work-head h1 b{font:700 76px/.86 var(--num);letter-spacing:-.04em}
+.work-head h1 span{font-size:15px}
+.work-head h1 .ava{align-self:center;width:40px;height:40px;font-size:16px}
+.work-head p{margin-top:12px;font-size:14px;font-weight:700}
+.work-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 24px}
+.w-back{display:inline-flex;align-items:center;gap:6px;min-height:28px;margin-bottom:10px;font-size:13px;font-weight:700;color:#fff}
+.w-back svg{width:14px;height:14px;transform:rotate(180deg)}
+.work-key{display:flex;flex-wrap:wrap;gap:6px 18px;padding:0 4px;font-size:12.5px;font-weight:700;color:var(--sub)}
+.work-key div{display:flex;align-items:center;gap:7px}
+.work-key .rib{width:24px;height:11px}
+.work-key .r-check{box-shadow:0 0 0 1px var(--line-2);--c:#fff!important}
+.w-rack{display:flex;flex-wrap:wrap;gap:3px;align-items:center}
+.w-rack .rib{width:20px;height:12px}
+.w-more{font-size:12px;font-style:normal;font-weight:700;color:var(--sub);margin-left:3px}
+.work-rows li{position:relative;display:grid;grid-template-columns:190px minmax(0,1fr) 190px 84px 16px;gap:20px;align-items:center;padding:16px 22px;border-top:1px solid var(--line);transition:background-color 160ms}
+.work-rows li:first-child{border-top:0}
+.work-rows li:hover{background:var(--ground)}
+.work-rows .cover{position:absolute;inset:0;z-index:1;border-radius:inherit}
+.work-rows>li>svg{width:16px;height:16px;color:var(--faint);transition:transform 200ms var(--arrive)}
+.work-rows>li:hover>svg{transform:translateX(4px)}
+.w-who{display:flex;align-items:center;gap:12px;min-width:0}
+.w-who .ava{flex:none;width:38px;height:38px;font-size:15px}
+.w-who b{display:block;font-size:15px;line-height:1.35;overflow-wrap:anywhere}
+.w-who small{font-size:12px;font-weight:600;color:var(--sub)}
+.w-who em{font-style:normal;color:var(--red-text);font-weight:800}
+.w-did{display:grid;gap:8px}
+.w-did p{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:12.5px;color:var(--sub)}
+.w-did p b{color:var(--ink)}
+.w-medals{display:flex;flex-wrap:wrap;gap:8px 12px}
+.w-medals span{display:flex;align-items:center;gap:4px;font-size:13px}
+.w-medals .medal{width:30px;height:30px}
+.w-xp{font-size:22px;text-align:right}
+.w-xp small{display:block;font:600 11.5px var(--sans);color:var(--faint)}
+.work-idle summary,.w-rest>summary{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 4px;font-size:13.5px;font-weight:700;color:var(--sub);cursor:pointer;list-style:none}
+.workload summary::-webkit-details-marker{display:none}
+.workload summary>svg{width:15px;height:15px;color:var(--faint);transition:transform 220ms var(--pop)}
+.workload details[open]>summary>svg{transform:rotate(180deg)}
+.work-idle p{display:flex;flex-wrap:wrap;gap:8px 16px;padding:6px 4px}
+.work-idle a{display:inline-flex;align-items:center;gap:6px;min-height:28px;font-size:13px;font-weight:700;color:var(--ink-2)}
+.work-idle .ava{width:22px;height:22px;font-size:10px}
+.work-idle small{font-weight:600;color:var(--faint)}
+.w-proof{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-flow:dense;gap:12px;align-items:start}
+.w-proof>li:has(details[open]){grid-column:1/-1}
+.w-rest{margin-top:8px}
+.w-proof>li{display:grid;grid-template-columns:52px minmax(0,1fr);gap:14px;align-items:start;padding:16px 18px}
+.w-proof>li>.medal{width:52px;height:52px}
+.w-proof>li>div>b{font-size:15px}
+.w-proof>li>div>b time{margin-left:8px;font-size:12.5px;font-weight:700;color:var(--faint)}
+.w-proof p{font-size:13.5px;overflow-wrap:anywhere}
+.w-proof p a{font-weight:700}
+.w-proof p a:hover,.w-entries a:hover{text-decoration:underline}
+.w-proof p small{display:block;font-size:12.5px;color:var(--sub)}
+.w-proof q{quotes:"「" "」"}
+.w-proof summary{display:flex;align-items:center;gap:6px;min-height:28px;font-size:13.5px;font-weight:700;color:var(--ink-2);cursor:pointer;list-style:none}
+.w-entries li{display:grid;grid-template-columns:24px 44px auto minmax(0,1fr) auto;align-items:baseline;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:13.5px}
+.w-entries .rib{width:24px;height:10px;align-self:start;margin-top:6px}
+.w-entries time{font-size:12.5px;font-weight:700;color:var(--sub)}
+.w-entries em{font-style:normal;font-weight:700}
+.w-entries span{min-width:0;overflow-wrap:anywhere}
+.w-entries span a,.w-entries span b{font-size:13.5px;font-weight:600}
+.w-entries small{display:block;font-size:12.5px;color:var(--sub)}
+.w-tasks details{border-top:1px solid var(--line)}
+.w-tasks details:first-child{border-top:0}
+.w-tasks summary{display:grid;grid-template-columns:36px minmax(0,1fr) auto 64px 15px;gap:14px;align-items:center;min-height:64px;padding:10px 22px;cursor:pointer;list-style:none}
+.w-tasks summary .medal{width:36px;height:36px}
+.w-tasks summary strong{text-align:right;font-size:15px}
+.w-tasks .w-rack{max-width:420px;justify-content:flex-end}
+.w-title{min-width:0}
+.w-older{padding:4px 22px 16px 72px;font-size:12.5px;color:var(--sub)}
+.w-older a{font-weight:700;text-decoration:underline}
+.w-proof+.w-older,.w-tasks+.w-older{padding:10px 4px 0}
+.w-title b{display:block;font-size:14.5px;line-height:1.45;overflow-wrap:anywhere}
+.w-state{font-size:12px;font-weight:700;color:var(--sub)}
+.w-state.done{color:var(--green-text)}
+.w-state.review{color:var(--blue-text)}
+.w-state.late{color:var(--red-text)}
+.w-tasks .w-entries{padding:0 22px 14px 72px}
+.st.wrap-up{color:var(--green-text)}
+.phase-acts{display:flex;flex-wrap:wrap;gap:8px}
+/* 从工作量点进来，那一条亮着 */
+.results>li:target,.timeline>li:target,.task-log>li:target{border-radius:12px;box-shadow:0 0 0 8px rgba(242,183,0,.22);background:rgba(242,183,0,.22);scroll-margin-top:120px}
+html:not([data-motion="off"]) .work-rows .rib{animation:rib-pin 260ms var(--pop) calc(var(--i) * 10ms + 80ms) both}
+@media(max-width:1000px){
+  .work-rows li{grid-template-columns:150px minmax(0,1fr) 84px;gap:12px 18px}
+  .work-rows>li>svg{display:none}
+  .w-medals{grid-column:2;grid-row:2}
+  .w-xp{grid-column:3;grid-row:1}
+  .w-proof{grid-template-columns:minmax(0,1fr)}
+  .w-tasks .w-rack{max-width:200px}
+}
+@media(max-width:640px){
+  .work-head{padding:22px 18px;border-radius:22px}
+  .work-head h1 b{font-size:56px}
+  .work-head{--d:clamp(64px,28vw,110px)}
+  .work-deco{width:var(--d)}
+  .work-head p{padding-right:calc(var(--d) - 24px)}
+  .work-head.one h1 span{flex-basis:100%}
+  .work-bar .timeseg a{padding:0 13px}
+  .work-rows li{grid-template-columns:minmax(0,1fr) auto;padding:16px}
+  .w-did,.w-medals{grid-column:1/-1;grid-row:auto}
+  .w-xp{grid-column:2}
+  .w-tasks summary{grid-template-columns:32px minmax(0,1fr) auto 15px;gap:10px;padding:12px 16px}
+  .w-tasks summary .medal{width:32px;height:32px}
+  .w-tasks .w-rack{grid-column:2/-1;grid-row:2;justify-content:flex-start;max-width:none}
+  .w-tasks .w-entries{padding:0 16px 12px}
+  .w-tasks .w-older{padding:0 16px 14px}
+  .w-proof>li{grid-template-columns:40px minmax(0,1fr);padding:14px}
+  .w-proof>li>.medal{width:40px;height:40px}
+  .w-entries li{grid-template-columns:24px 40px minmax(0,1fr) auto;gap:4px 8px}
+  .w-entries li span{grid-column:2/-1;grid-row:2}
+}
+@media (prefers-reduced-motion:reduce){.work-rows .rib{animation:none!important}}

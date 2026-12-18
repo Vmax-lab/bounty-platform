@@ -2,7 +2,7 @@
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from . import discover, teams
+from . import discover, teams, wrapup
 from .service import now
 
 NEEDS = 6     # 默认只突出最匹配的六件，筛选后列出全部匹配项
@@ -16,27 +16,34 @@ def _when(value):
 
 def turn(db, user_id, tz, rows=None):
     """手上的事，最该先看的在前：今天要的，等我回应的，正在做的，最后是已经过期的。"""
-    rows = discover.my_tasks(db, user_id)['yours'] if rows is None else rows
+    rows = wrapup.hand(discover.my_tasks(db, user_id), user_id) if rows is None else rows
     split = teams.share_counts(db, [row['id'] for row in rows if row['kind'] == 'team'])
+    close = wrapup.reasons(db, user_id, rows)   # 做完了还没关的，说清楚为什么
     today = datetime.now(tz).date()
     items = []
     for row in rows:
         checks = user_id in (row['owner_id'], row['big_owner'])
+        if row['status'] == 'active' and not (row['member'] or row['asks_extend'] or row['id'] in close):
+            continue   # 自己发布、没加入的大任务，还没到收的时候
         if row['status'] == 'review':
             verb, rank = 'check', 1
         elif row['asks_extend'] and checks and not (row['parent_id'] and row['member']):
             verb, rank = 'reply', 1
-        elif row['state_kind'] == 'return':
+        elif row['state_kind'] == 'return' and row['member']:
             verb, rank = 'redo', 1
         elif row['kind'] == 'team' and split[row['id']][1]:
-            continue   # 拆了分工的大任务，要做的事在分工里；它自己在「大家在推进」
+            if row['id'] not in close:
+                continue   # 拆了分工的大任务，要做的事在分工里；它自己在「大家在推进」
+            verb, rank = close[row['id']]['kind'], 1   # 分工做完了或大半做完了，等发布者收
         elif row['deadline'] <= now():
             verb, rank = 'late', 3
         elif _when(row['deadline']).astimezone(tz).date() == today:
             verb, rank = 'today', 0
+        elif row['id'] in close:
+            verb, rank = close[row['id']]['kind'], 2
         else:
             verb, rank = 'doing', 2
-        items.append((rank, row['deadline'], row['id'], dict(row, verb=verb)))
+        items.append((rank, row['deadline'], row['id'], dict(row, verb=verb, why=close.get(row['id'], {}).get('why', ''))))
     return [item[3] for item in sorted(items, key=lambda item: item[:3])]
 
 

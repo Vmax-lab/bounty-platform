@@ -361,7 +361,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual([award['tier'] for award in result['awards']], ['new', 'new', 'row', 'plain'])
         self.assertEqual(result['awards'][2]['row'], '冷色一行')
         self.assertEqual(result['awards'][0]['praise'], '写得很清楚')
-        self.assertEqual((result['before']['level'], result['after']['level'], result['after']['xp']), (1, 2, 130))
+        self.assertEqual((result['before']['level'], result['after']['level'], result['after']['xp']), (1, 3, 156))   # 四枚 130，四次提交 26
         with connect(self.path) as db:
             self.assertTrue(progress.person_progress(db, 2)['rows']['normal'])
 
@@ -508,7 +508,7 @@ class WorkflowTest(unittest.TestCase):
         with connect(self.path) as db:
             honor = db.execute('SELECT * FROM honors WHERE task_id=?', (self.task_id,)).fetchone()
             self.assertEqual(honor['bonus'], 6)                       # 常规 30 经验的 20%
-            self.assertEqual(progress.person_progress(db, 2)['xp'], 36)
+            self.assertEqual(progress.person_progress(db, 2)['xp'], 42)      # 加上交成果的那一份 6
         # 新鲜的任务不算冷门
         fresh = create_task(self.path, 1, self.data)
         self.finish(fresh)
@@ -797,7 +797,7 @@ class WorkflowTest(unittest.TestCase):
         term = recap.term_of(datetime.now(timezone.utc))
         with connect(self.path) as db:
             data = recap.build(db, 2, term)
-        self.assertEqual((data['done'], data['gained'], data['helped']), (1, 30, ['owner']))
+        self.assertEqual((data['done'], data['gained'], data['helped']), (1, 36, ['owner']))
         self.assertEqual(data['praises'][0]['text'], '写得很清楚')
         page = self.clients[1].get('/recap').text
         self.assertIn('写得很清楚', page)

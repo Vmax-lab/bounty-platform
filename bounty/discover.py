@@ -26,7 +26,7 @@ def open_tasks(db, user_id):
 
 def earned_keys(db, user_id):
     return {row['medal_key'] for row in db.execute(
-        'SELECT h.medal_key FROM honors h JOIN tasks t ON t.id=h.task_id WHERE h.user_id=? AND t.deleted_at IS NULL',
+        'SELECT medal_key FROM honors WHERE user_id=?',
         (user_id,))}
 
 
@@ -243,16 +243,17 @@ def week_summary(db, tz=timezone.utc):
 def person_stats(db, user_id):
     row = db.execute('''SELECT COALESCE(SUM(h.stage=0),0) done, COUNT(DISTINCT NULLIF(t.owner_id,h.user_id)) helped,
             (SELECT COUNT(*) FROM claps c JOIN honors h2 ON h2.task_id=c.task_id JOIN tasks t2 ON t2.id=h2.task_id
-             WHERE h2.user_id=? AND h2.stage=0 AND t2.deleted_at IS NULL) claps,
+             WHERE h2.user_id=? AND h2.stage=0) claps,
             (SELECT COUNT(*) FROM tasks WHERE owner_id=? AND deleted_at IS NULL) posted
-        FROM honors h JOIN tasks t ON t.id=h.task_id WHERE h.user_id=? AND t.deleted_at IS NULL''', (user_id, user_id, user_id)).fetchone()
+        FROM honors h JOIN tasks t ON t.id=h.task_id WHERE h.user_id=?''', (user_id, user_id, user_id)).fetchone()
     return dict(row)
 
 
-def my_tasks(db, user_id):
+def my_tasks(db, user_id, late=False):
     """Group a person's active and finished tasks by whose move it is, newest activity first.
     Expired (uncompleted past-deadline) tasks live in 归档任务 instead of scattering here, except work already
-    handed in (it waits for a person, not for time) and shares of a big task (the archive does not list those)."""
+    handed in (it waits for a person, not for time) and shares of a big task (the archive does not list those).
+    late=True also brings back the expired ones this person is still doing: they have to be handed in or extended."""
     rows = db.execute(f'''SELECT t.*,u.name owner_name,b.title big_title,b.owner_id big_owner,b.project root_project,
             EXISTS(SELECT 1 FROM extensions x WHERE x.task_id=t.id AND x.status='pending') asks_extend,
             EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=:me) member,
@@ -265,10 +266,10 @@ def my_tasks(db, user_id):
             (SELECT created_at FROM events e WHERE e.task_id=t.id AND NOT {WORK_LOG} ORDER BY e.id DESC LIMIT 1) last_at
         FROM tasks t JOIN users u ON u.id=t.owner_id LEFT JOIN tasks b ON b.id=t.parent_id
         WHERE {see(db, user_id)} AND t.deleted_at IS NULL AND (t.parent_id IS NULL OR b.deleted_at IS NULL)
-          AND (t.status IN ('review','done') OR t.deadline>:now OR t.parent_id IS NOT NULL)
+          AND (t.status IN ('review','done') OR t.deadline>:now OR t.parent_id IS NOT NULL OR (:late AND t.status='active' AND member))
           AND (t.owner_id=:me OR member OR (t.status='review' AND b.owner_id=:me AND b.status<>'done')
                OR (t.status='active' AND asks_extend AND b.owner_id=:me))
-        ORDER BY COALESCE(last_at,t.created_at) DESC,t.id DESC''', dict(me=user_id, now=now())).fetchall()
+        ORDER BY COALESCE(last_at,t.created_at) DESC,t.id DESC''', dict(me=user_id, now=now(), late=late)).fetchall()
     groups = {'yours': [], 'waiting': [], 'unclaimed': [], 'done': []}
     for task in rows:
         mine_to_do = task['status'] == 'active' and task['member']

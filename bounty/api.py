@@ -4,7 +4,7 @@ import sqlite3
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import archive, cli_auth, discover, extend, notes, private, progress, stages, tags, talk, teams
+from . import archive, cli_auth, discover, extend, news, notes, private, progress, stages, tags, talk, teams, work, wrapup
 from .db import connect
 from .service import InvalidAction, act, clap, create_task, edit_task, now, STATUSES
 
@@ -154,6 +154,36 @@ def mine():
         return ok({key: [dict(r) for r in rows] for key, rows in discover.my_tasks(db, g.user['id']).items()})
 
 
+@api.get('/wrapup')
+def wrap():
+    """该收尾的事：为什么、用哪条命令。"""
+    with connect(database()) as db:
+        return ok(wrapup.listing(db, g.user['id']))
+
+
+@api.get('/work')
+def workload():
+    """大家的工作量；给了 user_id 就列出这个人的每一笔和每枚勋章的来源。"""
+    period, user_id = request.args.get('period', 'week'), request.args.get('user_id')
+    start = work.since(period, timezone.utc)
+    user_id = integer(user_id, 'user_id') if user_id else None
+    work.settle_medals(database())
+    keep = ('kind', 'label', 'at', 'title', 'task_id', 'line', 'xp')
+    with connect(database()) as db:
+        if user_id:
+            data = work.one(db, user_id, g.user['id'], start)
+            if not data:
+                raise InvalidAction('没有这个成员。')
+            return ok(dict(period=period, person=data['person'], tally=data['tally'], xp=data['xp'],
+                           entries=[{key: row[key] for key in keep} for row in data['rows'][:200]], entries_total=len(data['rows']),
+                           medals=[dict({key: medal[key] for key in ('name', 'at', 'whole', 'title', 'task_id', 'by', 'praise')},
+                                        sources=[{key: row[key] for key in keep} for row in medal['parts']]) for medal in data['medals']]))
+        data = work.everyone(db, g.user['id'], start)
+    return ok(dict(period=period, people=[dict({key: p[key] for key in ('id', 'name', 'total', 'tally', 'xp', 'open', 'late')},
+                                               medals={key: n for key, n in p['medals']}) for p in data['people']],
+                   idle=[dict(id=p['id'], name=p['name'], open=p['open'], late=p['late']) for p in data['idle']]))
+
+
 @api.get('/activity')
 def activity():
     """Latest visible IDs only. Looking for changes must not mark topics read."""
@@ -300,7 +330,13 @@ def action(task_id):
     if name not in ACTIONS:
         raise InvalidAction('action 无效。')
     act(database(), task_id, g.user['id'], name, text(data, 'body'), credited(data), people(data, 'people'), 'cli')
-    return ok(rewarded(task_id) if name == 'submit' else detail(task_id))
+    return ok(with_next(rewarded(task_id) if name in ('submit', 'comment', 'return') else detail(task_id)))
+
+
+def with_next(result):
+    """写完这一笔之后，下一步做什么才能把任务关掉。"""
+    with connect(database()) as db:
+        return dict(result, next=wrapup.hint(db, result['id'], g.user['id']))
 
 
 def credited(data):
@@ -318,7 +354,14 @@ def rewarded(task_id):
 def deliver(task_id):
     data = payload()
     stages.deliver(database(), task_id, g.user['id'], text(data, 'body'), people(data, 'people'), 'cli')
-    return ok(rewarded(task_id), 201)
+    return ok(with_next(rewarded(task_id)), 201)
+
+
+@api.post('/tasks/<int:task_id>/close')
+def close(task_id):
+    data = payload()
+    stages.close(database(), task_id, g.user['id'], text(data, 'body'), credited(data))
+    return ok(detail(task_id))
 
 
 @api.post('/tasks/<int:task_id>/phase')
@@ -406,6 +449,15 @@ def inbox():
         # The cursor is read first and bounds the items, so a poller resuming from it never skips a post.
         upto = talk.cursor(db)
         return ok(dict(items=talk.inbox(db, g.user['id'], after, upto, limit), cursor=upto))
+
+
+@api.get('/news')
+def whats_new():
+    """寄合新帖加上任务、到期和手帳的动静；/inbox 只有寄合，留给旧版命令行。"""
+    limit = integer(request.args.get('limit', '50'), 'limit', maximum=100)
+    with connect(database()) as db:
+        db.execute('BEGIN')   # cursor 和内容出自同一刻，下次接着问不会漏
+        return ok(news.since(db, g.user['id'], request.args.get('after', ''), limit))
 
 
 @api.get('/talk')

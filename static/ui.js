@@ -320,6 +320,7 @@
     const queue = [...awards.map(award => ({type: 'medal', ...award})), ...fresh.map(title => ({type: 'title', ...title}))];
     const gains = awards;
     const xpTotal = gains.reduce((sum, item) => sum + item.xp, 0);
+    const medalTotal = awards.reduce((sum, item) => sum + item.n, 0);
     const unlocks = data.unlocks || [];
     const leveled = gains.length && data.after.level > data.before.level;
     let index = 0;
@@ -333,9 +334,9 @@
     const counter = () => queue.length > 1 ? `<span class="award-count">${index + 1} / ${queue.length}</span>` : '';
 
     function summary(final) {
-      if (!final || queue.length < 2) return queue[index].type === 'title' ? '解锁称号' : queue[index].stage ? '碎片拼成' : '验收通过';
+      if (!final || queue.length < 2) return queue[index].type === 'title' ? '解锁称号' : queue[index].stage ? '小贡献攒成' : '验收通过';
       const parts = [];
-      if (awards.length) parts.push(`${awards.length} 枚勋章 · +${xpTotal} 经验`);
+      if (awards.length) parts.push(`${medalTotal} 枚勋章${xpTotal ? ` · +${xpTotal} 经验` : ''}`);
       if (fresh.length) parts.push(`${fresh.length} 个称号`);
       return `一共 ${parts.join(' · ')}`;
     }
@@ -346,11 +347,11 @@
       show.innerHTML = `
         <div class="award-medal">${medalSvg(award.medal_key)}<div class="burst">${burstPieces(award)}</div>${award.debut ? '<span class="hanko n1 award-debut" style="--c:#E54465"><i>初</i></span>' : ''}</div>
         ${tier ? `<span class="award-tier${award.tier === 'all' ? ' gold' : ''}">${tier}</span>` : ''}
-        <h2 class="award-name" id="award-title">${award.name}</h2>
-        <p class="award-kind">「${escapeHtml(award.title)}」 · ${award.stage ? '5 块碎片拼成' : `${escapeHtml(award.owner)} 验收`}${award.bonus ? ` · <b>冷门 +${award.bonus}</b>` : ''}</p>
+        <h2 class="award-name" id="award-title">${award.name}${award.n > 1 ? ` ×${award.n}` : ''}</h2>
+        <p class="award-kind">${award.n > 1 ? `${award.n * 5} 份小贡献拼成` : `「${escapeHtml(award.title)}」 · ${award.stage ? '5 份小贡献拼成' : `${escapeHtml(award.owner)} 验收`}`}${award.bonus ? ` · <b>冷门 +${award.bonus}</b>` : ''}</p>
         ${award.team?.length ? `<p class="award-team">${award.big ? `<svg class="team-emblem mini" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="#1B1D2A"/><circle cx="50" cy="40" r="19" fill="#F2B700"/>${[[64, [12, 50, 88]], [78, [31, 69]], [92, [12, 50, 88]]].map(([y, xs]) => xs.map(x => `<circle cx="${x}" cy="${y}" r="19" fill="#fff" stroke="#1B1D2A" stroke-width="4.4"/>`).join('')).join('')}</svg>大任务 · ` : ''}和 ${award.team.slice(0, 4).map(escapeHtml).join('、')}${award.team.length > 4 ? ` 等 ${award.team.length} 人` : ''} 一起完成</p>` : ''}
         ${praise ? `<p class="award-praise">${escapeHtml(praise)}<cite>— ${escapeHtml(award.owner)}</cite></p>` : ''}
-        <div class="award-meter" data-meter><span class="lv num" data-lv>Lv.${data.before.level}</span><span class="bar" style="--fill:var(--yellow)"><i style="width:${data.before.percent}%"></i></span><em><span data-xp>+0</span> 经验</em></div>
+        <div class="award-meter" data-meter><span class="lv num" data-lv>Lv.${data.before.level}</span><span class="bar" style="--fill:var(--yellow)"><i style="width:${data.before.percent}%"></i></span><em>${award.stage && !award.xp ? '经验早就跟着每一步到账了' : '<span data-xp>+0</span> 经验'}</em></div>
         ${award.opens?.length ? `<p class="award-opens"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="7" width="18" height="11" rx="5.5"/><path d="M8 10.5v4M6 12.5h4"/></svg><span>縁側解锁：${award.opens.map(escapeHtml).join('、')}</span></p>` : ''}
         ${counter()}`;
       label.textContent = summary(final);
@@ -480,7 +481,7 @@
     }
 
     function finishMeter(meter, award, instant) {
-      const xp = meter.querySelector('[data-xp]');
+      const xp = meter.querySelector('[data-xp]') || document.createElement('span');
       const bar = meter.querySelector('.bar i');
       const lv = meter.querySelector('[data-lv]');
       const last = index === gains.length - 1;
@@ -580,7 +581,7 @@
       mailbox?.classList.remove('has-mail');
       mailbox?.querySelector('b')?.remove();
       if (awards.length) {
-        toast(`${medalSvg(awards[awards.length - 1].medal_key)}<span>收进勋章柜</span><em>+${xpTotal} 经验${awards.length > 1 ? ` · ×${awards.length}` : ''}</em>`);
+        toast(`${medalSvg(awards[awards.length - 1].medal_key)}<span>收进勋章柜</span><em>${xpTotal ? `+${xpTotal} 经验` : '经验已经到账'}${medalTotal > 1 ? ` · ×${medalTotal}` : ''}</em>`);
         // 这批勋章让縁側多了东西（积木颜色、零件、玩法）：再报一声
         if (unlocks.length) setTimeout(() => {
           toast(`<span>縁側解锁：${unlocks.slice(0, 2).map(escapeHtml).join('、')}${unlocks.length > 2 ? ` 等 ${unlocks.length} 样` : ''}</span>`);

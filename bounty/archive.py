@@ -70,7 +70,7 @@ def _to_trash(db, task_id, user_id):
 def restore(path, task_id, user_id):
     """发布人从回收站恢复任务；若属于大任务，需先恢复大任务。"""
     with connect(path, write=True) as db:
-        task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NOT NULL', (task_id,)).fetchone()
+        task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NOT NULL AND purged=0', (task_id,)).fetchone()
         if not task:
             raise InvalidAction('回收站里没有这个任务。')
         if task['owner_id'] != user_id:
@@ -85,7 +85,7 @@ def restore(path, task_id, user_id):
         db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                    (task_id, user_id, 'restore', '从回收站恢复了任务。', ts))
         if task['kind'] == 'team':
-            pieces = db.execute('SELECT id FROM tasks WHERE parent_id=? AND deleted_at=?',
+            pieces = db.execute('SELECT id FROM tasks WHERE parent_id=? AND deleted_at=? AND purged=0',
                                 (task_id, batch_ts)).fetchall()
             for row in pieces:
                 db.execute('UPDATE tasks SET deleted_at=NULL,deleted_by=NULL WHERE id=?', (row['id'],))
@@ -95,7 +95,8 @@ def restore(path, task_id, user_id):
 
 
 def _purge_ids(db, task_ids):
-    """在写事务内彻底清除指定任务及其子分工与关联明细；保留队友的寄合话题、手帳记录和待办，仅解除任务关联。"""
+    """在写事务内彻底清除指定任务及其子分工与关联明细；保留队友的寄合话题、手帳记录和待办，仅解除任务关联。
+    有人靠它拿过勋章或碎片的，留一个只有标题的空壳（purged），勋章、经验和贡献账都不动。"""
     if not task_ids:
         return 0
     seen = set(task_ids)
@@ -105,10 +106,10 @@ def _purge_ids(db, task_ids):
         seen.add(row['id'])
     all_ids = sorted(seen)
     marks = ','.join('?' * len(all_ids))
-
-    # 记住受影响用户的展示勋章，删完荣誉后若某类勋章已清零，同步拿掉名牌占位
-    affected_users = [row[0] for row in db.execute(
-        f'SELECT DISTINCT user_id FROM honors WHERE task_id IN ({marks})', all_ids)]
+    shells = {row[0] for row in db.execute(f'''SELECT task_id FROM honors WHERE task_id IN ({marks}) UNION
+        SELECT d.task_id FROM deliveries d JOIN delivery_people p ON p.delivery_id=d.id WHERE d.task_id IN ({marks})''', all_ids * 2)}
+    shells |= {row[0] for row in db.execute(
+        f"SELECT parent_id FROM tasks WHERE parent_id IS NOT NULL AND id IN ({','.join('?' * len(shells))})", sorted(shells))} & seen
 
     # 私密任务清掉以后，挂在它上面的话题、手帳和待办仍旧不公开
     secret = [row[0] for row in db.execute(f'''SELECT t.id FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
@@ -126,31 +127,27 @@ def _purge_ids(db, task_ids):
     db.execute(f'UPDATE notes SET spawned_task_id=NULL WHERE spawned_task_id IN ({marks})', all_ids)
     db.execute(f'UPDATE todos SET task_id=NULL WHERE task_id IN ({marks})', all_ids)
 
-    db.execute(f'DELETE FROM delivery_people WHERE delivery_id IN (SELECT id FROM deliveries WHERE task_id IN ({marks}))', all_ids)
-    for table in ('deliveries', 'shame_pins', 'extensions', 'task_members', 'task_viewers', 'claps', 'dismissals', 'task_tags', 'honors', 'events'):
+    for table in ('shame_pins', 'extensions', 'task_members', 'task_viewers', 'claps', 'dismissals', 'task_tags'):
         db.execute(f'DELETE FROM {table} WHERE task_id IN ({marks})', all_ids)
+    # 验收时的夸奖刻在勋章背面，跟着勋章留下；其他动态和成果正文清掉
+    db.execute(f"DELETE FROM events WHERE kind<>'accept' AND task_id IN ({marks})", all_ids)
+    db.execute(f"UPDATE deliveries SET body='' WHERE task_id IN ({marks})", all_ids)
+    db.executemany("UPDATE tasks SET purged=1,description='',requirements='',brief='' WHERE id=?", [(task_id,) for task_id in shells])
+    gone = sorted(seen - shells)
+    marks = ','.join('?' * len(gone))
+    for table in ('deliveries', 'events'):
+        db.execute(f'DELETE FROM {table} WHERE task_id IN ({marks})', gone)
 
     # 先删子分工再删父任务，避免自引用外键 parent_id 冲突
-    child_deleted = db.execute(f'DELETE FROM tasks WHERE id IN ({marks}) AND parent_id IS NOT NULL', all_ids).rowcount
-    parent_deleted = db.execute(f'DELETE FROM tasks WHERE id IN ({marks}) AND parent_id IS NULL', all_ids).rowcount
-
-    for uid in affected_users:
-        valid = {row[0] for row in db.execute(
-            'SELECT DISTINCT h.medal_key FROM honors h JOIN tasks t ON t.id=h.task_id '
-            'WHERE h.user_id=? AND t.deleted_at IS NULL', (uid,))}
-        kept = [row['medal_key'] for row in db.execute(
-            'SELECT medal_key FROM featured_honors WHERE user_id=? ORDER BY slot', (uid,)) if row['medal_key'] in valid]
-        db.execute('DELETE FROM featured_honors WHERE user_id=?', (uid,))
-        db.executemany('INSERT INTO featured_honors (user_id,slot,medal_key) VALUES (?,?,?)',
-                       [(uid, i + 1, key) for i, key in enumerate(kept)])
-
-    return child_deleted + parent_deleted
+    db.execute(f'DELETE FROM tasks WHERE id IN ({marks}) AND parent_id IS NOT NULL', gone)
+    db.execute(f'DELETE FROM tasks WHERE id IN ({marks}) AND parent_id IS NULL', gone)
+    return len(all_ids)
 
 
 def purge_one(path, task_id, user_id):
     """发布人立即彻底清除回收站里的单个任务。"""
     with connect(path, write=True) as db:
-        task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NOT NULL', (task_id,)).fetchone()
+        task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NOT NULL AND purged=0', (task_id,)).fetchone()
         if not task:
             raise InvalidAction('回收站里没有这个任务。')
         if task['owner_id'] != user_id:
@@ -163,7 +160,7 @@ def purge_one(path, task_id, user_id):
 def purge_expired(db, moment):
     """定期清理：把进入回收站超过 TRASH_DAYS 天的任务彻底清除。"""
     cutoff = (moment - timedelta(days=TRASH_DAYS)).isoformat(timespec='seconds')
-    ids = [row[0] for row in db.execute('SELECT id FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at<?', (cutoff,))]
+    ids = [row[0] for row in db.execute('SELECT id FROM tasks WHERE deleted_at IS NOT NULL AND purged=0 AND deleted_at<?', (cutoff,))]
     return _purge_ids(db, ids)
 
 
@@ -212,7 +209,7 @@ def archived_listing(db, user_id, scope='all', status='', kind='', query=''):
 
 def trash_count(db, user_id):
     return db.execute('''SELECT COUNT(*) FROM tasks t
-        WHERE t.owner_id=? AND t.deleted_at IS NOT NULL
+        WHERE t.owner_id=? AND t.purged=0 AND t.deleted_at IS NOT NULL
           AND (t.parent_id IS NULL OR NOT EXISTS (
                SELECT 1 FROM tasks p WHERE p.id=t.parent_id AND p.deleted_at IS NOT NULL))''', (user_id,)).fetchone()[0]
 
@@ -222,7 +219,7 @@ def trash_listing(db, user_id):
             (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people,
             (SELECT COUNT(*) FROM tasks c WHERE c.parent_id=t.id AND c.deleted_at=t.deleted_at) pieces_trashed
         FROM tasks t LEFT JOIN tasks b ON b.id=t.parent_id
-        WHERE t.owner_id=? AND t.deleted_at IS NOT NULL
+        WHERE t.owner_id=? AND t.purged=0 AND t.deleted_at IS NOT NULL
           AND (t.parent_id IS NULL OR b.deleted_at IS NULL)
         ORDER BY t.deleted_at DESC,t.id DESC''', (user_id,)).fetchall()
     current = datetime.now(timezone.utc)

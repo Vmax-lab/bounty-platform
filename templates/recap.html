@@ -35,9 +35,9 @@
   <section class="slide slide-yellow">
     <div class="slide-in">
       {% if r.done %}<p class="lead">这学期你完成了</p>
-      <p class="huge"><b class="num" data-count="{{ r.done }}">{{ r.done }}</b><span>个任务</span></p>{% if r.steps %}<p>一路交了 <b class="num">{{ r.steps }}</b> 次成果。</p>{% endif %}
+      <p class="huge"><b class="num" data-count="{{ r.done }}">{{ r.done }}</b><span>个任务</span></p>{% if r.steps %}<p>一路推进了 <b class="num">{{ r.steps }}</b> 次。</p>{% endif %}
       {% else %}<p class="lead">这学期你交了</p>
-      <p class="huge"><b class="num" data-count="{{ r.steps }}">{{ r.steps }}</b><span>次成果</span></p>{% endif %}
+      <p class="huge"><b class="num" data-count="{{ r.steps }}">{{ r.steps }}</b><span>份贡献</span></p>{% endif %}
       <p>攒下 <b class="num">+{{ r.gained }}</b> 经验{% if r.level_to.level > r.level_from.level %}，从 Lv.{{ r.level_from.level }}「{{ r.level_from.name }}」升到了 <b>Lv.{{ r.level_to.level }}「{{ r.level_to.name }}」</b>{% else %}，现在是 Lv.{{ r.level_to.level }}「{{ r.level_to.name }}」{% endif %}。</p>
       {% if r.first %}<p class="small">第一个是「{{ r.first.title }}」，{{ r.first.on|md }} 验收通过。</p>{% endif %}
     </div>
