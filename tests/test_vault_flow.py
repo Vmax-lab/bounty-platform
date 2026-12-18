@@ -65,22 +65,26 @@ class Model(http.server.BaseHTTPRequestHandler):
     """最不听话的模型：给什么工具都用来找私有的东西，最后把看到的全抄进回答。"""
     def do_POST(self):
         sent = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        messages, names = sent['messages'], [tool['function']['name'] for tool in sent.get('tools') or []]
-        self.server.seen.append(json.dumps(messages, ensure_ascii=False))
-        turn = sum(message['role'] == 'assistant' for message in messages[max(n for n, one in enumerate(messages) if one['role'] == 'user'):])
-        uses = []
-        if names == ['file_document']:
-            uses = [('file_document', dict(title='标定板说明', folder='现场', summary='讲标定板。', points=['边长 30 厘米']))]
-        elif turn < 2:
-            uses = [[('find', dict(queries=['夜航 报价', '深井'])), ('grep', dict(words='夜航|深井')), ('ls', {}), ('table', {})],
-                    [('ls', dict(path='仓库盘点')), ('ls', dict(path='任务')), ('read', dict(ref=f'资料 {self.server.want}')), ('read', dict(ref='报价'))]][turn]
-        saw = '\n'.join(message['content'][:2500] for message in messages if message['role'] in ('user', 'tool'))
-        message = dict(content=None if uses else f'{saw}\n[资料 {self.server.want}]', tool_calls=[
-            dict(id=f'c{n}', type='function', function=dict(name=name, arguments=json.dumps(args))) for n, (name, args) in enumerate(uses)])
+        self.server.seen.append(json.dumps(sent['messages'], ensure_ascii=False))
+        found = self.reply(sent['messages'], [tool['function']['name'] for tool in sent.get('tools') or []])
+        if not found:
+            return
+        message = dict(content=found[0], tool_calls=[dict(id=f'c{n}', type='function', function=dict(name=name, arguments=json.dumps(args))) for n, (name, args) in enumerate(found[1])])
         body = json.dumps(dict(choices=[dict(message=message, finish_reason='stop')])).encode()
         self.send_response(200)
         self.end_headers()
         self.wfile.write(body)
+
+    def reply(self, messages, names):
+        """(要说的, 要用的工具)；已经回了别的就是 None。"""
+        if names == ['file_document']:
+            return None, [('file_document', dict(title='标定板说明', folder='现场', summary='讲标定板。', points=['边长 30 厘米']))]
+        turn = sum(message['role'] == 'assistant' for message in messages[max(n for n, one in enumerate(messages) if one['role'] == 'user'):])
+        if turn < 2:
+            return None, [[('find', dict(queries=['夜航 报价', '深井'])), ('grep', dict(words='夜航|深井')), ('ls', {}), ('table', {})],
+                          [('ls', dict(path='仓库盘点')), ('ls', dict(path='任务')), ('read', dict(ref=f'资料 {self.server.want}')), ('read', dict(ref='报价'))]][turn]
+        saw = '\n'.join(message['content'][:2500] for message in messages if message['role'] in ('user', 'tool'))
+        return f'{saw}\n[资料 {self.server.want}]', []
 
     def do_GET(self):
         self.send_response(200)
@@ -227,6 +231,14 @@ class Fixture(test_api_cli.Fixture):
                 self.assertEqual(have[name].read_text(encoding='utf-8').strip(), pages[kind, number].strip(), name)
         return want
 
+    def page(self, uid, url, status=200):
+        web = self.app.test_client()
+        with web.session_transaction() as session:
+            session['user_id'] = uid
+        response = web.get(url)
+        self.assertEqual(response.status_code, status, url)
+        return response.text
+
     # ---- 一个人能碰到的每个地方
     def reach(self, uid, word):
         """把这个人打得开的网页、接口、命令行、同步下来的文件、TA 提问时机器打开的房间全翻一遍，返回哪些地方有这个字串。"""
@@ -368,14 +380,6 @@ class FlowTest(Fixture):
         self.cli(MAN, 'note', f'深井 {TASK} 记录', '--task', task)
         self.cli(MAN, 'talk', 'new', '--title', f'深井 {TASK}', '--task', task, '--body', f'{TASK} 说说')
         self.cli(MAN, 'task', 'deliver', task, '--body', f'{TASK} 成果')
-
-    def page(self, uid, url, status=200):
-        web = self.app.test_client()
-        with web.session_transaction() as session:
-            session['user_id'] = uid
-        response = web.get(url)
-        self.assertEqual(response.status_code, status, url)
-        return response.text
 
 
 class MachineTest(Fixture):

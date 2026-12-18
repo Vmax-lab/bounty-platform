@@ -8,14 +8,15 @@ import zlib
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, projects, stages, tags, talk, teams, vault, work, wrapup
+from . import archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, projects, stages, tags, talk, teams, tidy, vault, work, wrapup
 from .db import connect
 from .service import InvalidAction, act, clap, create_task, edit_task, now, STATUSES
 
 api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
 SHORT_TITLE = 30   # 标题不超过这么多字，就当它本身是一句人话
 MACHINE = {f'mission_api.{name}' for name in ('vault_list', 'vault_read', 'vault_alike', 'ask_next', 'ask_step', 'ask_release', 'ask_answer',
-           'keeper_next', 'keeper_read', 'keeper_write', 'keeper_stored', 'keeper_gone', 'filing_next', 'filing_text', 'filing_done', 'filing_release')}   # 只给图书管理员用，成员的凭据不行
+           'keeper_next', 'keeper_read', 'keeper_write', 'keeper_stored', 'keeper_gone', 'filing_next', 'filing_text', 'filing_done', 'filing_release',
+           'tidy_next', 'tidy_page', 'tidy_done', 'tidy_release')}   # 只给图书管理员用，成员的凭据不行
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
 
 
@@ -39,7 +40,7 @@ def authenticate():
     if token.startswith(librarian.KEY) or request.endpoint in MACHINE:
         if len(token) > 2048 or not librarian.holds_key(database(), current_app.config['SECRET_KEY'], token):
             return failure('unauthorized', '图书管理员的钥匙不对，或者已经换过了。用 mission librarian-key 重新生成一把。', 401)
-        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取库里的内容、取问题、交回答、存取和整理附件。', 403)
+        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取库里的内容、取问题、交回答、存取附件和整理资料。', 403)
     # Cookie sessions alone never authorize API writes, so cross-site forms cannot act as the CLI.
     g.user = provider['authenticate'](token) if provider and 0 < len(token) <= 2048 else None
     if not g.user:
@@ -600,7 +601,9 @@ def answer(topic_id):
 # ---------------- 资料库 ----------------
 def docs_json(db, docs, body=False):
     keep, said = ('id', 'title', 'folder', 'task_id', 'rev', 'size', 'writer', 'updated_at', 'body' if body else 'head'), library._who(db, docs)
-    return [dict({key: doc[key] for key in keep}, project=doc['shelf'], ai=doc['via'] == 'cli', closed=said[doc['id']]['closed'] and not said[doc['id']]['follows'], seen_by=said[doc['id']]['text']) for doc in docs]
+    about = tidy.states(db, docs)
+    return [dict({key: doc[key] for key in keep}, project=doc['shelf'], ai=doc['via'] == 'cli', closed=said[doc['id']]['closed'] and not said[doc['id']]['follows'], seen_by=said[doc['id']]['text'],
+                 tidy=dict(state=about[doc['id']]['state'], text=about[doc['id']]['text']), **{key: about[doc['id']][key] for key in ('made', 'source', 'file', 'file_name')}) for doc in docs]
 
 
 def audience(data):
@@ -663,7 +666,7 @@ def doc_read():
     with connect(database()) as db:
         def load(doc_id):
             doc = library.get(db, doc_id, g.user['id'])
-            return doc and dict(docs_json(db, [doc], full)[0], shelved=bool(doc['shelved_at']))
+            return doc and dict(docs_json(db, [doc], full)[0], shelved=bool(doc['shelved_at']), **(dict(guide=tidy.guide(db, doc_id)) if full else {}))
         docs, more = vault.fill(list(dict.fromkeys(ids)), load, 'body' if full else 'head')
         return ok(dict(docs=docs, more=more))
 
@@ -675,7 +678,8 @@ def doc_show(doc_id):
         doc = library.get(db, doc_id, g.user['id'], rev)
         if not doc:
             abort(404, description='这篇资料不存在，或者没有开放给你。')
-        return ok(dict(doc=dict(docs_json(db, [doc], True)[0], latest=doc['latest'], shelved=bool(doc['shelved_at'])), revs=library.history(db, doc_id)))
+        about = tidy.of(db, doc, g.user['id'])
+        return ok(dict(doc=dict(docs_json(db, [doc], True)[0], latest=doc['latest'], shelved=bool(doc['shelved_at']), guide=about['guide'], pages=about['pages']), revs=library.history(db, doc_id)))
 
 
 def doc_receipt(doc_id, status=200, **more):
@@ -689,6 +693,11 @@ def doc_save():
     data = payload()
     number = lambda key: integer(data[key], key) if data.get(key) is not None else None
     closed, chosen = audience(data)
+    if isinstance(data.get('rev'), str):   # 旧机器端把清单里的版本原样带回来，后面可能接着导读的记号
+        data['rev'] = data['rev'].split('-')[0]
+    if data.get('file') is not None:   # 带原件的：新建一篇，或者给那篇换一份
+        return doc_receipt(attach.enclose(database(), g.user['id'], number('file'), data.get('title') and text(data, 'title'), data.get('project') and text(data, 'project'),
+                                          text(data, 'folder') if data.get('folder') is not None else None, closed, chosen, number('id'), number('rev')), 201)
     return doc_receipt(library.save(database(), g.user['id'], body_text(data), data.get('title'), data.get('project'), number('task_id'),
                                     number('id'), number('rev'), 'cli', text(data, 'folder'), closed, chosen), 201)
 
@@ -706,6 +715,16 @@ def doc_share():
         return ok(dict(changed=len(changed), docs=[dict(doc, changed=doc['id'] in changed) for doc in docs_json(db, docs)]))
 
 
+@api.post('/docs/tidy')
+def doc_tidy():
+    data = payload()
+    if not isinstance(data.get('how'), str):
+        raise InvalidAction('写上 how：ask（请图书管理员整理）、never（不用整理）或留空（自动）。')
+    changed = tidy.choose(database(), g.user['id'], people(data, 'ids'), data['how'])
+    with connect(database()) as db:
+        return ok(dict(docs=docs_json(db, [doc for doc in (library.get(db, doc_id, g.user['id']) for doc_id in changed) if doc])))
+
+
 @api.post('/docs/<int:doc_id>/move')
 def doc_move(doc_id):
     data = payload()
@@ -718,10 +737,10 @@ def doc_move(doc_id):
 
 @api.post('/docs/<int:doc_id>/shelve')
 def doc_shelve(doc_id):
-    away = payload().get('away', True)
-    if not isinstance(away, bool):
-        raise InvalidAction('away 只能是 true 或 false。')
-    library.shelve(database(), g.user['id'], doc_id, away)
+    away, pages = payload().get('away', True), payload().get('pages', False)
+    if not isinstance(away, bool) or not isinstance(pages, bool):
+        raise InvalidAction('away 和 pages 只能是 true 或 false。')
+    library.shelve(database(), g.user['id'], doc_id, away, pages)
     return ok(dict(id=doc_id, shelved=away))
 
 
@@ -924,6 +943,30 @@ def filing_done(file_id):
 @api.post('/filing/<int:file_id>/release')
 def filing_release(file_id):
     return ok(dict(attach.filing_release(database(), file_id), id=file_id))
+
+
+# 闲着时的整理，也凭图书管理员的钥匙
+@api.post('/tidy/next')
+def tidy_next():
+    return ok(dict(next=tidy.next_one(database())))
+
+
+@api.post('/tidy/<int:doc_id>/page')
+def tidy_page(doc_id):
+    data = payload()
+    return ok(tidy.page(database(), doc_id, integer(data.get('rev'), 'rev'), data.get('title'), text(data, 'folder'), body_text(data)))
+
+
+@api.post('/tidy/<int:doc_id>/done')
+def tidy_done(doc_id):
+    data = payload()
+    return ok(tidy.done(database(), doc_id, integer(data.get('rev'), 'rev'), text(data, 'summary'), data.get('points', []), data.get('titles', []), text(data, 'folder'), data.get('left_out', 0)))
+
+
+@api.post('/tidy/<int:doc_id>/release')
+def tidy_release(doc_id):
+    data = payload()
+    return ok(tidy.release(database(), doc_id, integer(data.get('rev'), 'rev'), text(data, 'why')))
 
 
 # ---------------- 手帳 ----------------

@@ -263,15 +263,35 @@ mission vault sync ~/团队的库 --at /                            # 最外层�
 - 一篇笔记要单独定，在开头的属性里写 `share: all`（全员；私密项目里就是项目里的人）、`share: leads`（主负责人）或 `share: false`（不传）。认不出的写法先不传。要传给更多人的笔记里有只给部分人看的那篇的内容（改名又改了内容、复制、拆开、盖在别的名字上都算），会先停下来：弄混了就把名字改回去，真要给就写明 `share`。不想传也不想拿的文件夹或笔记用 `--skip 名字`，可以写几次。
 - 两边都改过的不动，会告诉你怎么看线上那一版；并好后加 `--mine` 用本机的，线上的旧版还能找回。线上有同名、内容不同的也不动，本机那篇换个名字，或者把内容并进去；线上那篇看得到的人更多时，`--mine` 也不会直接换掉它。改成了另一篇已有的名字也不动，换个名字再来。
 - 本机删掉的只提醒，不收线上的；想拿回来，`--forget` 断开再重新对一次。线上收起来的、不再给你看的，本机那份留着，以后也不再传。
-- 空的、太长的、有密码或公网地址的、文件名不是正常文字的不传，会说明是哪一篇、第几行。只对 `.md`，图片不传。
-- 对应关系记在 `~/.config/mission/library.json`，不往笔记里写东西。换 `--at` 之前先 `--forget`；它只是不再对这个文件夹，两边的东西都不动。断了网再运行一次就接着来。
+- 空的、有密码或公网地址的、文件名不是正常文字的不传，会说明是哪一篇、第几行。只对 `.md`，图片不传，要传就用 `mission vault drop`。
+- 超过 6 万字的也能传（最大 20 MB），不用先拆：它当原件传上去，图书管理员有空就拆成几篇、写好导读。本机那份照旧是你写的样子，接着改、接着同步就是换新的一版，改短了也一样。换下来的原件留 7 天。
+- 别人的长文和原件不下载，只列出来；要看就 `mission vault read <编号>`，要原件就 `mission attachment get <编号>`。线上换了一份长的，本机的也不动，会告诉你怎么下载。两边都改了，先下载到别处合好，再加 `--mine`。
+- 图书管理员整理出来的那些默认不下载，单子末尾会说有几篇；想要就加 `--made`，写一次就记住，`--no-made` 改回来。
+- 放在 `待整理` 里的笔记，图书管理员理好会在线上换名字、换文件夹，本机的不跟着挪，以后改了照样传上去；换一台电脑再对，也认得出是同一篇。
+- 对应关系记在 `~/.config/mission/library.json`，传过的长文在旁边的 `长文/` 里留一份压缩的，用来比改了哪几句；不往笔记里写东西。换 `--at` 之前先 `--forget`；它只是不再对这个文件夹，两边的东西都不动。断了网再运行一次就接着来。
+
+### 乱的、长的，直接扔进来
+
+```bash
+mission vault drop 会议录音稿.txt 标定报告.pdf 一堆旧笔记/ --at 仓库盘点    # 放进仓库盘点的「待整理」
+mission vault drop 报价单.xlsx --at 仓库盘点/采购 --to 主负责人           # 写了文件夹就放那里，名字也不改
+mission vault tidy 仓库盘点/现场                                        # 请图书管理员整理这个文件夹里还没理的；--never 不用整理，--auto 让它自己看着办
+mission vault tidy 12                                                  # 写编号就是这一篇从头再理一遍
+```
+
+- 什么文件都行，单个最大 20 MB，不用先自己理。文件夹会连里面的一起传，点开头的不传。不写 `--to` 就跟着项目：公开的项目是全员，私密的是项目里的人；传完会写明给谁看。
+- 图书管理员闲着时把它读完：长的拆成几篇，每篇有标题和要点，后面附着原文；原文另放着，一个字不改。只讲一件事的不拆，只写一段导读。给谁看都跟着原文走。
+- 它自己会理的：超过 8000 字的，和放在 `待整理` 里的。`mission vault ls` 和 `read` 会写排到没有、理好没有；没理成的具体原因在机器的日志里。
+- 写「项目/文件夹/标题」碰到两篇同名的，会停下来列出编号，写编号再来。
+- 想找什么不用自己翻，直接 `mission ask`。
+- 文本文件先在本机查一遍，像有密码的不传。传到一半断了，再运行一次同一条命令会接着来，没改过的不会重复传。
 
 ### 直接在库里读写
 
 ```bash
 mission vault                                  # 看得到哪些文件夹，各多少篇，谁能看
 mission vault ls 仓库盘点/现场                   # 加 --shelved 看收起来的
-mission vault read 仓库盘点/现场/托盘尺寸 12       # 写位置或编号，一次可以几篇；--rev 3 看旧版
+mission vault read 仓库盘点/现场/托盘尺寸 12       # 写位置或编号，一次可以几篇；--rev 3 看旧版；整理过的只读一篇时先给导读
 mission vault search 托盘 --at 仓库盘点
 mission vault table 仓库盘点 --where 状态:在做 --sort=-updated_at   # 按笔记开头的属性排成表，写 status 也行
 mission vault write 仓库盘点/现场/托盘尺寸 --body-file 尺寸.md             # 新写一篇
@@ -383,9 +403,9 @@ mission --server https://mission.example.test keeper --key-file librarian.key --
 - 一个文件夹只给一个网站用，同时只能跑一个保管员，靠里面的 `.网站` 认。换了网站或数据库就换个空文件夹。附件早就取来过、文件夹却是空的，多半是硬盘没挂上，会停下来不动；确定要从头来，就照提示自己建 `.网站`。
 - 从 0.6.0 升级：`--dir` 还写原来那个文件夹，`归档/` 和 `暂存/` 里的原件会自己挪到位，不用搬。
 - `--interval` 是多久看一次附件，默认 10 秒；`--once` 只看一次就退出。
-- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_vault.py`、`mission_find.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
+- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_vault.py`、`mission_find.py`、`mission_tidy.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
 
-图书管理员也会顺手整理附件：先答问题，再整理附件，最后才算编码。
+图书管理员也会整理附件和长的资料：先答问题，再整理附件，再算编码，都没有了才走一步长文的整理，走完一步马上回头看有没有人提问。不想让它理长文就加 `--no-tidy`。
 
 - 附件只存放和抽文字，不执行。抽文字时限制解压大小，读不了的当没有文字。`pdftotext` 没装，PDF 就只存原件。
 - 模型只写标题、文件夹、摘要和要点；写错了让它重来一次，还不行就放回去，最多试三次。模型没开或正在加载时先不取，不算次数。
@@ -473,7 +493,7 @@ mission task create --input - --json < task.json
 | `GET /attachments/{id}`、`GET /attachments/{id}/bytes?at=N`、`POST /attachments/{id}/want` | 状态；取一块（响应头 `X-Size` 是总大小）；原件不在网站时请机器送回来，返回 here、keeper（机器在不在） |
 | `DELETE /attachments/{id}`、`POST /attachments/{id}/restore`、`POST /tasks/{id}/attachments` | 删掉、恢复；给已有的任务补附件（ids）。`POST /tasks` 和 `/pieces` 也收 `attachments`（编号列表） |
 | `POST /keeper/next`、`GET/POST /keeper/{id}/bytes`、`POST /keeper/{id}/stored`、`/gone` | 存文件的机器用：问有什么要取、要送、要删（room 是还能放多少字节，without 是现在找不到原件、先跳过的编号）；取和送；收齐了；删掉了 |
-| `POST /filing/next`、`POST /filing/{id}/text`、`/done`、`/release` | 整理附件用：取一个；交摘录 text 和全文字数 total，返回 messages、tools；交 title、folder、summary、points，返回 doc_id；放回去 |
+| `POST /filing/next`、`POST /filing/{id}/text`、`/done`、`/release` | 整理附件用：取一个，own 是直接放进资料库的原件，rules 是要先在机器上去掉的写法；交摘录 text 和全文字数 total，返回 messages、tools；交 title、folder、summary、points，返回 doc_id；放回去 |
 | `POST /tasks/{id}/clap` | 鼓掌 |
 | `GET /news` | 新动静；`after` 填上次的 `cursor`，返回 items（寄合）、notices（任务、到期、手帳）和新的 cursor |
 | `GET /inbox` | 只有寄合未读，给 0.2 及以前的命令行用 |

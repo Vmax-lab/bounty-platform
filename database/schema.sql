@@ -9,6 +9,11 @@
 --   tasks.deleted_at TEXT, tasks.deleted_by INTEGER REFERENCES users(id) (plus the index tasks_by_deleted ON tasks(deleted_at))
 --   tasks.by_project, docs.by_project INTEGER NOT NULL DEFAULT 0 (1: private/closed and the people are filled in from the private project it belongs to)
 --   docs.closed INTEGER NOT NULL DEFAULT 0 (1: only the people in leads, its author and the people in doc_people can see it)
+--   docs.made INTEGER NOT NULL DEFAULT 0 (1: written by the librarian out of doc_sources.source_id and not touched by anyone since)
+--   docs.tidy TEXT NOT NULL DEFAULT '' ('': automatic, 'ask': someone asked for it, 'never': leave it alone)
+--   the index docs_long ON docs(LENGTH(body),project,folder,rev,updated_at,tidy,shelved_at,task_id)
+--   attachments.chars INTEGER NOT NULL DEFAULT 0 (length of the extracted text)
+--   attachments.wrote INTEGER NOT NULL DEFAULT 0 (library originals: the doc revision whose body was filled in automatically; -1: filled in next to someone's own words; 0: nowhere to put it)
 --   tasks.id and docs.id become AUTOINCREMENT (the table is rebuilt once; ids, columns and indexes stay the same)
 --   the index events_by_task ON events(task_id)
 --   honors.bonus INTEGER NOT NULL DEFAULT 0
@@ -98,6 +103,25 @@ CREATE TABLE IF NOT EXISTS doc_links (   -- 正文里链到的名字，找「提
  PRIMARY KEY(doc_id,name)
 );
 CREATE INDEX IF NOT EXISTS doc_links_by_name ON doc_links(name);
+CREATE TABLE IF NOT EXISTS doc_sources (   -- 图书管理员整理出来的那篇，来自哪份原文；谁能看跟着原文走
+ doc_id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE,
+ source_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+ name TEXT NOT NULL,  -- 整理时起的标题，人改了名也不变
+ rev INTEGER NOT NULL DEFAULT 1,   -- 图书管理员写的是那篇的第几版；0 是不再归它管：有人改过，原文里又有了新的，另开了一篇
+ draft TEXT NOT NULL DEFAULT ''    -- 重新整理时交来的新正文，交齐了才换上
+);
+CREATE INDEX IF NOT EXISTS doc_sources_by_source ON doc_sources(source_id,name);
+CREATE TABLE IF NOT EXISTS doc_guides (   -- 原文的导读
+ doc_id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE,
+ rev INTEGER NOT NULL DEFAULT 0,           -- 按第几版写的；0 是还没写成过
+ summary TEXT NOT NULL DEFAULT '',
+ points TEXT NOT NULL DEFAULT '[]',
+ left_out INTEGER NOT NULL DEFAULT 0,
+ note TEXT NOT NULL DEFAULT '',            -- 没成的原因
+ tries INTEGER NOT NULL DEFAULT 0,
+ tried INTEGER NOT NULL DEFAULT 0,         -- tries 数的是第几版
+ updated_at TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS leads (
  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
 );

@@ -1,8 +1,10 @@
 {% from 'components/icon.html' import icon %}
 {% from 'components/ui.html' import ava, csrf %}
 {% from 'components/plain.html' import everyone %}
+{% from 'components/files.html' import picker, sheet with context %}
 {# 资料页的部件。同一篇在书架、列表、树和它自己那一页上，都是同一个颜色、同一种花纹；只给部分人看的一律是墨色的书。 #}
 
+{% set suns = ['#F2B700', '#E54465', '#00AEE0', '#F39800'] %}
 {% macro skin(doc) -%}
 {%- set hue = ['#2866B1', '#E54465', '#F2B700', '#00A27A', '#00AEE0', '#F39800'][doc.id % 6] -%}
 --c:{{ hue }};--on:{{ '#1B1D2A' if hue in ('#F2B700', '#F39800', '#00AEE0') else '#fff' }}
@@ -11,19 +13,53 @@
 {# 列表里的一小段书脊 #}
 {% macro ridge(doc) -%}<i class="ridge s{{ doc.id % 3 }}{{ ' shut' if doc.shut }}" style="{{ skin(doc) }}" aria-hidden="true"></i>{%- endmacro %}
 
-{# 书架：一本就是一篇，越厚越高字越多，点了就打开。out 是没被筛中的，沉到架子下面 #}
+{# 架上的一本，点了就打开。out 是没被筛中的；now 是正在看的这一本 #}
+{% macro spine(doc, i=0, out=false, now=false) -%}
+<a class="spine s{{ doc.id % 3 }}{{ ' shut' if doc.shut }}{{ ' out' if out }}" href="{{ url_for('library.show', doc_id=doc.id) }}" style="{{ skin(doc) }};--h:{{ [72 + doc.size // 60, 100]|min }}%;--w:{{ [36 + doc.size // 160, 56]|min }}px;--i:{{ i }}"{% if out %} tabindex="-1"{% endif %}{% if now %} aria-current="page"{% endif %} aria-label="{{ doc.name }}{{ '，只给部分人看' if doc.shut }}"><i><b>{{ doc.name }}</b>{% if doc.shut %}{{ icon('lock') }}{% endif %}</i><small aria-hidden="true">{{ doc.name }}<em>{{ doc.writer }} · {{ doc.updated_at|md }}</em></small></a>
+{%- endmacro %}
+
+{# 书架：一本就是一篇，越厚越高字越多。out 是没被筛中的，沉到架子下面 #}
 {% macro shelf(docs, limit, sun=0, hits=none) -%}
 {% set shut = docs[:limit]|selectattr('shut')|list|length %}
-<div class="shelf" style="--sun:{{ ['#F2B700', '#E54465', '#00AEE0', '#F39800'][sun % 4] }}">
-  <div class="shelf-row">{% for doc in docs[:limit] %}{% set out = hits is not none and doc.id not in hits %}<a class="spine s{{ doc.id % 3 }}{{ ' shut' if doc.shut }}{{ ' out' if out }}" href="{{ url_for('library.show', doc_id=doc.id) }}" style="{{ skin(doc) }};--h:{{ [72 + doc.size // 60, 100]|min }}%;--w:{{ [36 + doc.size // 160, 56]|min }}px;--i:{{ loop.index0 }}"{% if out %} tabindex="-1"{% endif %} aria-label="{{ doc.name }}{{ '，只给部分人看' if doc.shut }}"><i><b>{{ doc.name }}</b>{% if doc.shut %}{{ icon('lock') }}{% endif %}</i><small aria-hidden="true">{{ doc.name }}<em>{{ doc.writer }} · {{ doc.updated_at|md }}</em></small></a>{% endfor %}</div>
+<div class="shelf" style="--sun:{{ suns[sun % 4] }}">
+  <div class="shelf-row">{% for doc in docs[:limit] %}{{ spine(doc, loop.index0, hits is not none and doc.id not in hits) }}{% endfor %}</div>
   <p class="shelf-note">{{ '墨色的 ' ~ shut ~ ' 本只给部分人看' if shut else '新改的在左边' }}</p>
 </div>
 {%- endmacro %}
 
+{# 同一份原文拆出来的几篇，按原来的顺序站一格；本数少就放宽，名字写得下。本数多的，窄屏上名字看不清，下面再列一遍 #}
+{% macro set_shelf(docs, note, now=0, sun=0) -%}
+<div class="shelf low{{ ' roomy' if docs|length <= 9 }}" style="--sun:{{ suns[sun % 4] }}">
+  <div class="shelf-row">{% for doc in docs %}{{ spine(doc, loop.index0, now=doc.id == now) }}{% endfor %}</div>
+  <p class="shelf-note">{{ note }}</p>
+</div>
+{% if docs|length > 9 %}<ol class="set-list">{% for doc in docs %}<li><a href="{{ url_for('library.show', doc_id=doc.id) }}"{% if doc.id == now %} aria-current="page"{% endif %}>{{ ridge(doc) }}<span>{{ doc.name }}</span></a></li>{% endfor %}</ol>{% endif %}
+{%- endmacro %}
+
+{# 导读：灯亮着是照现在这一版写的，原文又改了灯就灭；灯下那叠书是拆成的几篇。要点前面的书脊就是它去的那一篇 #}
+{% macro guide_card(doc, guide, books) -%}
+{% set fresh = guide.rev == doc.latest %}
+<section class="guide{{ ' lit' if fresh }}" aria-label="导读">
+  <div class="guide-top">
+    <svg class="guide-art" viewBox="0 0 150 130" aria-hidden="true"><path class="glow" d="M75 34 148 130H2Z"/><circle class="lamp" cx="75" cy="26" r="18"/>
+      <g class="stack">{% for book in (books or [doc])[:6] %}<rect x="{{ [36, 44, 38, 48, 40, 45][loop.index0] }}" y="{{ 118 - 11 * loop.index0 }}" width="{{ [78, 66, 72, 60, 70, 58][loop.index0] }}" height="11" rx="2" style="{{ skin(book) }}"/>{% endfor %}</g></svg>
+    <p class="guide-by"><b>导读</b>图书管理员写的，按第 {{ guide.rev }} 版{{ '' if fresh else '，原文后来又改了' }}</p>
+    <p class="guide-sum">{{ guide.summary }}</p>
+  </div>
+  {% if guide.points %}<ul class="guide-points">{% for point in guide.points %}{% set to = books|selectattr('id', 'equalto', point.doc_id)|first if point.doc_id else none %}<li>{% if to %}<a href="{{ url_for('library.show', doc_id=to.id) }}" title="{{ to.name }}">{{ ridge(to) }}<span>{{ point.text }}<small>{{ to.name }}</small></span></a>{% else %}<p><i class="dot" aria-hidden="true"></i><span>{{ point.text }}</span></p>{% endif %}</li>{% endfor %}</ul>{% endif %}
+</section>
+{%- endmacro %}
+
+{# 先收着的长正文：字越多，底下露出来的纸边越厚。total 是原件一共多少字，这里只是摘录 #}
+{% macro folded(label, size, html, total=0) -%}
+<details class="lib-full t{{ 3 if size > 60000 else 2 if size > 12000 else 1 }}"><summary><b>{{ label }}</b><span class="num">{{ chars(size) }}{{ '，原件共 ' ~ chars(total) if total }}</span>{{ icon('down') }}</summary><div class="rt">{{ html }}</div></details>
+{%- endmacro %}
+{% macro chars(size) -%}{{ size if size < 10000 else ('%.1f'|format(size / 10000)).removesuffix('.0') ~ ' 万' }} 字{%- endmacro %}
+
 {% macro shut_tag(doc) -%}<span class="private-tag" title="只给{{ doc.seen }}看">{{ icon('lock') }}<span>{{ '主负责人' if doc.closed else '私密' }}</span></span>{%- endmacro %}
 
 {% macro row(doc, head='', task_tag=false) -%}
-<li>{{ ridge(doc) }}<a href="{{ url_for('library.show', doc_id=doc.id) }}"><b>{% if doc.task_id and task_tag %}<em class="ev-tag">任务</em>{% endif %}{{ doc.name }}</b>{% if head %}<small>{{ head }}</small>{% endif %}</a>{% if doc.shut %}{{ shut_tag(doc) }}{% endif %}<time>{{ doc.writer }} · {{ doc.updated_at|md }}</time></li>
+<li>{{ ridge(doc) }}<a href="{{ url_for('library.show', doc_id=doc.id) }}"><b>{% if doc.task_id and task_tag %}<em class="ev-tag">任务</em>{% endif %}{{ doc.name }}</b>{% if head %}<small>{{ head }}</small>{% endif %}</a>{% if doc.tidying %}<em class="ev-tag">{{ doc.tidying }}</em>{% endif %}{% if doc.shut %}{{ shut_tag(doc) }}{% endif %}<time>{{ doc.writer }} · {{ doc.updated_at|md }}</time></li>
 {%- endmacro %}
 
 {# 文件夹树。beside 是和正在看的这一篇放在一起的几篇 #}
@@ -78,3 +114,29 @@
 {% macro wait_books() -%}<span class="wait-books" aria-hidden="true"><i></i><i></i><i></i></span>{%- endmacro %}
 
 {% macro grid_icon() -%}<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M10 10v9"/></svg>{%- endmacro %}
+
+{# 拆过的原文收在最后一行，点开才列 #}
+{% macro raw_row(raws, heads) -%}
+<details class="raws"><summary>{{ icon('archive') }}<b>原文</b><span class="num">{{ raws|length }} 份</span>{{ icon('down') }}</summary><ol>{% for doc in raws %}{{ row(doc, heads[doc.id]) }}{% endfor %}</ol></details>
+{%- endmacro %}
+
+{# 左边扔进来，右边是理好的。窄的那种只有扔东西的一条 #}
+{% macro desk(tray, recent=none) -%}
+<section class="desk panel{{ ' solo' if not recent }}" id="drop" aria-label="交给图书管理员">
+  <form class="desk-in" method="post" enctype="multipart/form-data" action="{{ url_for('library.drop_in', at=tray.at or none) }}" data-over="一次最多 {{ attach_limits.count }} 份，多的没有加" data-folder="文件夹先打开，把里面的文件拖进来" data-big="太大了，先拆开">{{ csrf() }}
+    {{ picker(tray.files, false) }}
+    <div class="desk-say"><b>乱一点没关系，<br>图书管理员有空就理</b>{% if tray.waiting %}<a href="{{ url_for('library.board', queue=1) }}">{{ tray.waiting }} 份在排队{{ '' if tray.online else '，等它回来' }}</a>{% endif %}</div>
+    <div class="desk-more">
+      {% if tray.project %}<input type="hidden" name="project" value="{{ tray.project }}">{% else %}<label class="field"><span>项目</span><input name="project" required maxlength="60" value="{{ tray.typed }}" list="drop-projects" autocomplete="off" data-shut="{{ tray.shut_projects|tojson|forceescape }}"><datalist id="drop-projects">{% for name in tray.known %}<option value="{{ name }}">{% endfor %}</datalist></label>{% endif %}
+      {{ who_reads(tray.choose) }}
+      <div><button class="btn">{{ icon('check') }}交给图书管理员</button></div>
+    </div>
+  </form>
+  {% if recent %}
+  <div class="shelf low lots" style="--sun:{{ suns[1] }}"><div class="shelf-row">{% set n = namespace(i=0) %}{% for lot in recent.lots %}<div class="lot">
+      {%- if lot.books %}<a class="lot-raw" href="{{ url_for('library.show', doc_id=lot.id) }}" aria-label="原文 {{ lot.name }}，拆成 {{ lot.count }} 篇"><span>{{ sheet(lot.file) }}</span><small aria-hidden="true">{{ lot.name }}<em>拆成 {{ lot.count }} 篇{{ '，点开看全部' if lot.count > lot.books|length }}</em></small></a>{% endif -%}
+      {%- for doc in lot.books or [lot.doc] %}{{ spine(doc, n.i) }}{% set n.i = n.i + 1 %}{% endfor -%}</div>{% endfor %}</div>
+    <p class="shelf-note">{{ recent.day }}理了 {{ recent.done }} 份{% if recent.made %}，成了 {{ recent.made }} 篇{% endif %}</p></div>
+  {% endif %}
+</section>
+{%- endmacro %}

@@ -4,7 +4,8 @@
   （docs.task_id），接任务时一起读到。只放协作要用的，个人的资料留在各自本地。
 - 看得到的人都能改。改之前要先读到最新一版（rev 对得上才收），免得两个 AI 互相盖掉；旧版留 KEEP_REVS 份，改错了能找回。
 - 默认全员能看。closed 的只给主负责人（leads）、写它的人和点了名的人（doc_people）；写它的人和主负责人能改给谁看。
-  任务的上下文、从附件整理来的跟着任务走，主负责人也不例外。谁能看只在 select() 这一处判断，整份放到机器上时按 vault.py 分房间。
+  任务的上下文、从附件整理来的跟着任务走，主负责人也不例外。图书管理员从一份原文整理出来的几篇（doc_sources）跟着原文走，
+  它们自己的 closed、点名都不算数（存成 1，漏看也只会少给）。谁能看只在 clear() 这一处判断，整份放到机器上时按 vault.py 分房间。
 - 不用的收起来，不删。任务彻底删除时，它的上下文跟着删。
 - 传上来时拦下像密码、密钥和公网地址的内容，只说在第几行，不把原文再显示一遍。拦不全，写的人自己也要看。
 - 也收 Obsidian 的文件夹（命令行同步）：folder 是它在项目里的文件夹，[[双链]] 和指向别的笔记的相对链接照样能点，
@@ -23,12 +24,15 @@ TITLE_LIMIT, FOLDER_LIMIT, BODY_LIMIT = 120, 200, 60000
 KEEP_REVS, SITTING = 30, 600   # 旧版留几份；同一个人隔多少秒以内接着存的，算一口气写的
 ALIKE = 3               # 内容相近的最多列几份
 FRONT_SIZE = 4000       # 开头的属性最多看这么多字
+PENDING = '原件是「{}」，图书管理员读完会把内容写在这里。'   # 带原件的那篇，文字抽出来之前的正文
 COLUMNS, CHOICES = 6, 50   # 表格最多几列、一列最多给几个可选的值
 CONTEXT, LOOSE = '上下文', '未归项目'
+INBOX, RAW = '待整理', '原文'   # 扔进来等着整理的文件夹；拆成几篇以后，原文放的文件夹
 CONTEXTS = '任务的上下文'     # 任务的上下文都列在项目下的这个文件夹里
 NAMES = {'status': '状态', 'owner': '负责', 'members': '一起做的', 'date': '日期', 'due': '截止', 'tags': '标签', 'tag': '标签', 'project': '项目',
          'updated': '更新', 'created': '写于', 'author': '作者', 'type': '类型', 'share': '给谁看', 'aliases': '别名', 'source': '来源'}   # 常见的属性怎么说
 FRONT = re.compile(r'\A---\n(.*?\n)?---[ \t]*(?:\n|\Z)', re.S)
+CAME = re.compile(r'\A(---\n(?:(?!---)[^\n]*\n)*?)source: "\[\[[^\n]*\]\]"\n')   # 整理出来的那篇，开头写的来源
 # 代码块和行内代码原样跳过；其余认 [[名字#小节|别名]]、![[图]] 和 [文字](别的笔记.md)
 LINKS = re.compile(r'(?P<code>```.*?(?:```|\Z)|`[^`\n]*`)'
                    r'|(?P<embed>!)?\[\[(?P<target>[^\]\n|#]*)(?:#[^\]\n|]*)?(?:\|(?P<alias>[^\]\n]*))?\]\]'
@@ -71,7 +75,7 @@ def check_secrets(text, where=''):
 def _text(value, label, limit):
     if not isinstance(value, str):
         raise InvalidAction(f'{label}需要是文字。')
-    value = value.strip()
+    value = value.replace('\r\n', '\n').replace('\r', '\n').strip()   # 网页表单交来的换行不一样，存成一种
     if not value or len(value) > limit:
         raise InvalidAction(f'{label}不能为空，且不能超过 {limit} 字。' + ('太长就挑协作要用的写，或者分成几篇。' if limit == BODY_LIMIT else ''))
     return value
@@ -114,18 +118,41 @@ def _known(db, ids):
             raise InvalidAction(f'没有编号为 {uid} 的成员。')
 
 
-def opened(db, viewer):
-    """接在 WHERE 里：别名 d 的资料没有限定给谁看，或者包括这个人。viewer 是 None 时只剩全员能看的。"""
-    if viewer is None:
-        return 'd.closed=0'
-    if is_lead(db, viewer):
-        return '1'
-    return f'(d.closed=0 OR (d.user_id={int(viewer)} AND d.by_project=0) OR EXISTS(SELECT 1 FROM doc_people p WHERE p.doc_id=d.id AND p.user_id={int(viewer)}))'
+# 别名 d 是资料，b 是它的原文（不是整理出来的就没有）；谁能看一律按 BASE、CLOSED、AUTHOR、FOLLOWS 算
+DOCS = 'docs d LEFT JOIN doc_sources m ON m.doc_id=d.id LEFT JOIN docs b ON b.id=m.source_id'
+BASE, CLOSED, AUTHOR, FOLLOWS = 'COALESCE(m.source_id,d.id)', 'COALESCE(b.closed,d.closed)', 'COALESCE(b.user_id,d.user_id)', 'COALESCE(b.by_project,d.by_project)'   # FOLLOWS：跟着私密项目走的，写它的人不在项目里也看不到
+FILED = f'(SELECT f.task_id FROM attachments f WHERE f.doc_id={BASE} AND f.task_id IS NOT NULL)'   # 从哪个任务的附件整理来的
+
+
+def clear(db, viewer):
+    """谁能看只在这里判断：接在 FROM {DOCS} 的 WHERE 里，这个人看得到的资料。viewer 是 None 时只剩全员能看的。"""
+    mine = f'OR ({AUTHOR}={int(viewer)} AND {FOLLOWS}=0) OR EXISTS(SELECT 1 FROM doc_people p WHERE p.doc_id={BASE} AND p.user_id={int(viewer)})' if viewer is not None else ''
+    opened = '1' if viewer is not None and is_lead(db, viewer) else f'({CLOSED}=0 {mine})'
+    return f"{opened} AND {private.see(db, viewer, 'd.task_id')} AND {private.see(db, viewer, FILED)}"
+
+
+def _bases(db, ids):
+    """{整理出来的那篇: 它的原文 {id, closed, by_project, user_id, title}}；不是整理出来的不在里面。"""
+    found, ids = {}, list(ids)
+    for at in range(0, len(ids), 500):
+        part = ids[at:at + 500]
+        for row in db.execute(f"SELECT m.doc_id,b.id,b.closed,b.by_project,b.user_id,b.title FROM doc_sources m JOIN docs b ON b.id=m.source_id WHERE m.doc_id IN ({','.join('?' * len(part))})", part):
+            found[row['doc_id']] = dict(id=row['id'], closed=row['closed'], by_project=row['by_project'], user_id=row['user_id'], title=row['title'], task_id=None)
+    return found
+
+
+def source(db, doc_id):
+    """这篇是从哪份原文整理出来的；不是就是 None。"""
+    return _bases(db, [doc_id]).get(doc_id)
 
 
 def _who(db, docs):
-    """{编号: {closed, people, text, follows}}，一次算好几篇。follows 是跟着私密项目走的。"""
+    """{编号: {closed, people, text, follows}}，一次算好几篇。follows 是跟着私密项目走的。整理出来的照原文的算。"""
     docs = list(docs)
+    bases = _bases(db, [doc['id'] for doc in docs])
+    if bases:
+        told = _who(db, {base['id']: base for base in bases.values()}.values())
+        return {**_who(db, [doc for doc in docs if doc['id'] not in bases]), **{doc_id: told[base['id']] for doc_id, base in bases.items()}}
     shut = [doc['id'] for doc in docs if doc['closed']]
     named, heads, home = {}, {row['id'] for row in leads(db)} if shut else set(), {}
     for at in range(0, len(shut), 500):
@@ -156,8 +183,8 @@ def _on_task(db, doc):
 
 
 def can_share(db, viewer, doc):
-    """能不能改给谁看：写它的人和主负责人；跟着任务走的在任务上改。"""
-    return (doc['user_id'] == viewer or is_lead(db, viewer)) and not _on_task(db, doc)
+    """能不能改给谁看：写它的人和主负责人；跟着任务走的在任务上改，整理出来的在原文上改。"""
+    return (doc['user_id'] == viewer or is_lead(db, viewer)) and not _on_task(db, doc) and not source(db, doc['id'])
 
 
 def _share(db, user_id, doc, closed, people):
@@ -169,6 +196,9 @@ def _share(db, user_id, doc, closed, people):
     follows = inside is not None and not closed   # 私密项目里的「全员」就是项目里的人
     if old['follows'] if follows else not old['follows'] and (closed, people) == (old['closed'], sorted(person['id'] for person in old['people'])):
         return False
+    base = source(db, doc['id'])
+    if base:
+        raise InvalidAction(f'这篇是从「{base["title"]}」（资料 {base["id"]}）整理来的，给谁看在原文上改。')
     if _on_task(db, doc):
         raise InvalidAction('这篇跟着任务走，谁能看在任务上改。')
     if not can_share(db, user_id, doc):
@@ -184,31 +214,39 @@ def _share(db, user_id, doc, closed, people):
     db.execute('UPDATE docs SET closed=?,by_project=0 WHERE id=?', (int(closed), doc['id']))
     db.execute('DELETE FROM doc_people WHERE doc_id=?', (doc['id'],))
     db.executemany('INSERT INTO doc_people (doc_id,user_id) VALUES (?,?)', [(doc['id'], uid) for uid in people])
+    from .tidy import refold
+    refold(db, doc['id'])
     return True
 
 
 # ---------------- 读 ----------------
 def _source(db, viewer):
-    """谁能看只在这里判断：这个人看得到的资料。任务的上下文跟着任务走，回收站里的不算；从附件整理来的，任务改成私密后也只给看得到任务的人。"""
-    return f'''FROM docs d LEFT JOIN tasks t ON t.id=d.task_id LEFT JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+    """这个人看得到的资料。任务的上下文跟着任务走，回收站里的不算；从附件整理来的，任务改成私密后也只给看得到任务的人。"""
+    return f'''FROM {DOCS} LEFT JOIN tasks t ON t.id=d.task_id LEFT JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
         JOIN users w ON w.id=d.updated_by JOIN users o ON o.id=d.user_id
-        WHERE (d.task_id IS NULL OR (t.deleted_at IS NULL AND r.deleted_at IS NULL)) AND {opened(db, viewer)} AND {private.see(db, viewer, 'd.task_id')}
-            AND {private.see(db, viewer, '(SELECT f.task_id FROM attachments f WHERE f.doc_id=d.id)')}'''
+        WHERE (d.task_id IS NULL OR (t.deleted_at IS NULL AND r.deleted_at IS NULL)) AND {clear(db, viewer)}'''
 
 
 def select(db, viewer, full=True):
     """这个人看得到的资料。项目名以任务现在的为准。只列目录时正文取开头一截。"""
     return f'''SELECT d.id,d.project,d.task_id,d.folder,d.title,{'d.body' if full else 'SUBSTR(d.body,1,1200) body'},LENGTH(d.body) size,d.rev,d.user_id,d.via,
-            d.created_at,d.updated_at,d.updated_by,d.shelved_at,d.closed,COALESCE(r.project,d.project,'') shelf,t.title task_title,t.brief task_brief,t.kind task_kind,
+            d.created_at,d.updated_at,d.updated_by,d.shelved_at,d.made,d.tidy,m.source_id,{CLOSED} closed,COALESCE(r.project,d.project,'') shelf,t.title task_title,t.brief task_brief,t.kind task_kind,
             w.name writer,o.name author {_source(db, viewer)}'''
 
 
+def _shelved(away):
+    """在架上的，或者收起来的。图书管理员自己收的（这次没用到的、还没交齐的、跟着原文一起收的）不列出来。"""
+    return 'd.shelved_at IS NOT NULL AND d.made=0' if away else 'd.shelved_at IS NULL'
+
+
 def outline(db, viewer, shelved=False):
-    """目录：每篇一行，不带正文。最近改过的在前。"""
-    return [dict({key: row[key] for key in ('id', 'title', 'folder', 'shelf', 'task_id', 'closed', 'size', 'updated_at', 'writer')}, name=_name(row)) for row in db.execute(
-        f'''SELECT d.id,d.title,d.folder,COALESCE(r.project,d.project,'') shelf,d.task_id,d.closed,LENGTH(d.body) size,d.updated_at,w.name writer,
-            t.title task_title,t.brief task_brief,t.kind task_kind {_source(db, viewer)} AND d.shelved_at IS {'NOT ' if shelved else ''}NULL
+    """目录：每篇一行，不带正文。最近改过的在前。source_id 是从哪份原文整理来的，made 是还没有人动过；raw 是已经拆成几篇的原文。"""
+    rows = [dict({key: row[key] for key in ('id', 'title', 'folder', 'shelf', 'task_id', 'closed', 'size', 'rev', 'updated_at', 'writer', 'made', 'tidy', 'source_id')}, name=_name(row)) for row in db.execute(
+        f'''SELECT d.id,d.title,d.folder,COALESCE(r.project,d.project,'') shelf,d.task_id,{CLOSED} closed,d.rev,d.made,d.tidy,m.source_id,LENGTH(d.body) size,d.updated_at,w.name writer,
+            t.title task_title,t.brief task_brief,t.kind task_kind {_source(db, viewer)} AND {_shelved(shelved)}
             ORDER BY d.task_id IS NOT NULL,d.updated_at DESC,d.id DESC''')]
+    split = {row['source_id'] for row in rows}
+    return [dict(row, raw=row['id'] in split) for row in rows]
 
 
 def projects(db, viewer):
@@ -277,7 +315,7 @@ def _inside(db, viewer, at):
 def listing(db, viewer, project=None, query='', task_id=None, shelved=False, full=False, at=''):
     """最近改过的在前，任务的上下文排在最后。不要 full 时正文只有开头一截。"""
     where, values = _inside(db, viewer, at)
-    where.append(f"d.shelved_at IS {'NOT ' if shelved else ''}NULL")
+    where.append(_shelved(shelved))
     if project is not None:
         where.append("COALESCE(r.project,d.project,'')=?"); values.append(project)
     if task_id is not None:
@@ -321,7 +359,7 @@ def table(db, viewer, at='', where=(), sort=''):
     列名和可选的值都只按 TA 看得到的算。只看开头那一截，不读全部正文。"""
     inside, values = _inside(db, viewer, at)
     rows = []
-    for row in db.execute(f'''SELECT d.id,d.title,d.folder,d.closed,d.updated_at,w.name writer,CASE WHEN d.body LIKE '---%' THEN SUBSTR(d.body,1,{FRONT_SIZE}) ELSE '' END front
+    for row in db.execute(f'''SELECT d.id,d.title,d.folder,{CLOSED} closed,d.updated_at,w.name writer,CASE WHEN d.body LIKE '---%' THEN SUBSTR(d.body,1,{FRONT_SIZE}) ELSE '' END front
             {_source(db, viewer)} AND {' AND '.join([*inside, 'd.shelved_at IS NULL', 'd.task_id IS NULL'])} ORDER BY d.updated_at DESC,d.id DESC''', values):
         rows.append(dict(id=row['id'], name=row['title'], folder=row['folder'], closed=bool(row['closed']), updated_at=row['updated_at'], writer=row['writer'], props=props(row['front'])))
     has = lambda row, key: row['props'].get(key, []) if isinstance(row['props'].get(key, []), list) else [row['props'][key]]
@@ -474,68 +512,115 @@ def _twin(db, user_id, shelf, folder, title, own=0):
         raise InvalidAction(f'「{shelf or LOOSE}」里已经有一篇同名的（资料 {twin[0]}），改那一篇就行。')
 
 
-def save(path, user_id, body, title=None, project=None, task_id=None, doc_id=None, rev=None, via='web', folder=None, closed=None, people=None):
-    """新写一篇，或者改一篇（要说清是在第几版上改的）；返回编号。没有变化就不多出一版。
-    closed 和 people 是给谁看：新写的不说就是全员，改旧的不说就不动。"""
-    body = _text(body, '正文', BODY_LIMIT)
+def save(path, *given, **more):
+    """新写一篇，或者改一篇（要说清是在第几版上改的）；返回编号。没有变化就不多出一版。参数和 put 一样。"""
     with connect(path, write=True) as db:
-        old = None
-        if doc_id is not None:
-            old = get(db, doc_id, user_id)
-            if not old:
-                raise InvalidAction('这篇资料不存在，或者没有开放给你。')
-        elif task_id is not None:
-            if not (private.can_see(db, user_id, task_id) and db.execute('SELECT 1 FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()):
-                raise InvalidAction('任务不存在，或者没有开放给你。')
-            found = db.execute('SELECT id FROM docs WHERE task_id=?', (task_id,)).fetchone()
-            old = get(db, found[0], user_id) if found else None
-        on_task = old['task_id'] if old else task_id
-        title = CONTEXT if on_task else _text(title if title is not None else old['title'] if old else '', '标题', TITLE_LIMIT)
-        check_secrets(title, '标题')
-        check_secrets(body)
-        if not old and not on_task:
-            project, inside = private.enter(db, user_id, _text(project, '项目', 60))
-        if not on_task:
-            folder = old['folder'] if old else _folder(folder)
-            _twin(db, user_id, old['shelf'] if old else project, folder, title, old['id'] if old else 0)
-        stamp = now()
+        return put(db, *given, **more)
+
+
+def put(db, user_id, body, title=None, project=None, task_id=None, doc_id=None, rev=None, via='web', folder=None, closed=None, people=None, again=False, twins=False):
+    """closed 和 people 是给谁看：新写的不说就是全员，改旧的不说就不动。again 是内容没变也算新的一版（换了原件），twins 是重名也放下。"""
+    body, old = _text(body, '正文', BODY_LIMIT), None
+    if doc_id is not None:
+        old = get(db, doc_id, user_id)
         if not old:
-            made = db.execute('''INSERT INTO docs (project,task_id,folder,title,body,user_id,via,created_at,updated_at,updated_by)
-                VALUES (?,?,?,?,?,?,?,?,?,?)''', (None if on_task else project, on_task, '' if on_task else folder, title, body, user_id, via, stamp, stamp, user_id)).lastrowid
-            _keep(db, made)
-            _link(db, made, body)
-            if not on_task and inside is not None:
-                private.follow_doc(db, made, inside)
-            if closed is not None:
-                _share(db, user_id, dict(id=made, task_id=on_task, user_id=user_id, closed=db.execute('SELECT closed FROM docs WHERE id=?', (made,)).fetchone()[0], shelf=project), closed, people)
-            return made
-        if rev != old['rev']:
-            raise InvalidAction(f'这篇现在是第 {old["rev"]} 版，' + (f'你是在第 {rev} 版上改的。' if rev else '没有说明是在哪一版上改的。')
-                                + '先读最新的，把改动并进去再传，免得盖掉别人写的。')
-        if (title, body) != (old['title'], old['body']):
-            db.execute('UPDATE docs SET title=?,body=?,rev=rev+1,via=?,updated_at=?,updated_by=?,shelved_at=NULL WHERE id=?',
-                       (title, body, via, stamp, user_id, old['id']))
-            _keep(db, old['id'])
-            _link(db, old['id'], body)
+            raise InvalidAction('这篇资料不存在，或者没有开放给你。')
+    elif task_id is not None:
+        if not (private.can_see(db, user_id, task_id) and db.execute('SELECT 1 FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()):
+            raise InvalidAction('任务不存在，或者没有开放给你。')
+        found = db.execute('SELECT id FROM docs WHERE task_id=?', (task_id,)).fetchone()
+        old = get(db, found[0], user_id) if found else None
+    on_task = old['task_id'] if old else task_id
+    title = CONTEXT if on_task else _text(title if title is not None else old['title'] if old else '', '标题', TITLE_LIMIT)
+    check_secrets(title, '标题')
+    check_secrets(body)
+    if not old and not on_task:
+        project, inside = private.enter(db, user_id, _text(project, '项目', 60))
+    if not on_task:
+        folder = old['folder'] if old else _folder(folder)
+        if not twins and (not old or title != old['title']):   # 名字没动的不查：图书管理员挪过位置的，可能正好和别的同名
+            _twin(db, user_id, old['shelf'] if old else project, folder, title, old['id'] if old else 0)
+    stamp = now()
+    if not old:
+        made = _new(db, user_id, project, folder, title, body, via, task_id=on_task)
+        if not on_task and inside is not None:
+            private.follow_doc(db, made, inside)
         if closed is not None:
-            _share(db, user_id, old, closed, people)
-        return old['id']
+            _share(db, user_id, dict(id=made, task_id=on_task, user_id=user_id, closed=db.execute('SELECT closed FROM docs WHERE id=?', (made,)).fetchone()[0], shelf=project), closed, people)
+        return made
+    if rev != old['rev']:
+        raise InvalidAction(f'这篇现在是第 {old["rev"]} 版，' + (f'你是在第 {rev} 版上改的。' if rev else '没有说明是在哪一版上改的。')
+                            + '先读最新的，把改动并进去再传，免得盖掉别人写的。')
+    file = db.execute('SELECT name FROM attachments WHERE doc_id=? AND task_id IS NULL AND deleted_at IS NULL', (old['id'],)).fetchone()
+    if not again and file and (pending := PENDING.format(file[0])) in body and pending not in old['body']:
+        body = _text(body.replace(pending, old['body'], 1), '正文', BODY_LIMIT)   # 开着编辑页的时候，那句话换成了原件里的文字：别拿旧的盖掉
+    if again or (title, body) != (old['title'], old['body']):
+        db.execute('UPDATE docs SET title=?,body=?,rev=rev+1,via=?,updated_at=?,updated_by=?,shelved_at=NULL,made=0 WHERE id=?',
+                   (title, body, via, stamp, user_id, old['id']))
+        _keep(db, old['id'])
+        _link(db, old['id'], body)
+        if body == old['body'] and not again:
+            _renamed(db, old, title)
+        if old['shelved_at']:   # 收起来的改了就回到架上，一起收的几篇也回来
+            db.execute('UPDATE docs SET shelved_at=NULL WHERE shelved_at=? AND id IN (SELECT doc_id FROM doc_sources WHERE source_id=?)', (old['shelved_at'], old['id']))
+    if closed is not None:
+        _share(db, user_id, old, closed, people)
+    return old['id']
+
+
+def _renamed(db, doc, title):
+    """只改了名：导读还是照现在这一版写的；整理出来的、还没有人动过的几篇，开头写的来源跟着改。"""
+    db.execute('''UPDATE doc_guides SET rev=CASE rev WHEN :was THEN rev+1 ELSE rev END,tried=CASE tried WHEN :was THEN tried+1 ELSE tried END WHERE doc_id=:id''', dict(was=doc['rev'], id=doc['id']))
+    link = ''.join('-' if char in '\\/:*?"<>|' else char for char in ' '.join(title.split()))   # 和 mission_tidy.compose 一样
+    for page in db.execute('SELECT d.id,d.body,d.updated_at FROM doc_sources m JOIN docs d ON d.id=m.doc_id WHERE m.source_id=? AND d.made=1', (doc['id'],)).fetchall():
+        body = CAME.sub(lambda found: f'{found[1]}source: "[[{link}]]"\n', page['body'])
+        if body != page['body']:
+            rewrite(db, page['id'], body, updated_at=page['updated_at'])
+
+
+def _new(db, user_id, project, folder, title, body, via='cli', task_id=None, **more):
+    """添一篇，不查重名；more 是另外几列。"""
+    stamp = now()
+    values = dict(project=None if task_id else project or None, task_id=task_id, folder='' if task_id else folder, title=title, body=body, user_id=user_id, via=via,
+                  created_at=stamp, updated_at=stamp, updated_by=user_id, **more)
+    made = db.execute(f"INSERT INTO docs ({','.join(values)}) VALUES ({','.join('?' * len(values))})", list(values.values())).lastrowid
+    _keep(db, made)
+    _link(db, made, body)
+    return made
+
+
+def unique(db, project, title, beside=None, own=0):
+    """同一个项目里已经有这个名字就在后面加编号。只和全员看得到的比：编号也会说出「有一篇同名的」。beside 是哪份原文，它整理出来的几篇也比；own 是自己。"""
+    taken = {row[0] for row in db.execute(f"SELECT d.title {_source(db, None)} AND d.task_id IS NULL AND COALESCE(d.project,'')=? AND d.id<>?", (project or '', own))}
+    if beside:
+        taken |= {row[0] for row in db.execute('SELECT d.title FROM doc_sources m JOIN docs d ON d.id=m.doc_id WHERE m.source_id=?', (beside,))}
+    return next(name for name in (title, *(f'{title[:TITLE_LIMIT - 5]} ({n})' for n in range(2, len(taken) + 3))) if name not in taken)
 
 
 def add(db, user_id, project, folder, title, body):
     """图书管理员整理好的存成一篇，算传文件的人写的；同名就在标题后加编号。"""
-    folder, taken = _folder(folder), {row[0] for row in db.execute(   # 只和全员看得到的比：编号也会说出「有一篇同名的」
-        f"SELECT d.title {_source(db, None)} AND d.task_id IS NULL AND COALESCE(d.project,'')=?", (project or '',))}
-    title = next(name for name in (title, *(f'{title} ({n})' for n in range(2, len(taken) + 3))) if name not in taken)
-    stamp = now()
-    made = db.execute('''INSERT INTO docs (project,folder,title,body,user_id,via,created_at,updated_at,updated_by) VALUES (?,?,?,?,?,'cli',?,?,?)''',
-                      (project or None, folder, title, _text(body, '正文', BODY_LIMIT), user_id, stamp, stamp, user_id)).lastrowid
-    _keep(db, made)
-    _link(db, made, body)
-    inside = private.folk(db, project)
+    made, inside = _new(db, user_id, project, _folder(folder), unique(db, project, title), _text(body, '正文', BODY_LIMIT)), private.folk(db, project)
     if inside is not None:
         private.follow_doc(db, made, inside)
     return made
+
+
+def rewrite(db, doc_id, body, fresh=True, **columns):
+    """图书管理员改正文，算原来的作者写的。fresh=False 是还算这一版（原件刚抽出文字），谁拿着这一版都照样能接着改。"""
+    if fresh:
+        columns.setdefault('updated_at', now())
+    db.execute(f"UPDATE docs SET body=?,rev=rev+{int(fresh)},via='cli',updated_by=user_id{''.join(f',{key}=?' for key in columns)} WHERE id=?", (body, *columns.values(), doc_id))
+    db.execute('UPDATE doc_sources SET rev=(SELECT rev FROM docs WHERE id=:id) WHERE doc_id=:id AND rev>0', dict(id=doc_id))
+    _keep(db, doc_id)
+    _link(db, doc_id, body)
+
+
+def erase(db, ids):
+    """彻底删掉几篇，连同从它们整理出来的。"""
+    for doc_id in ids:
+        for (one,) in db.execute('SELECT doc_id FROM doc_sources WHERE source_id=? UNION SELECT ?', (doc_id, doc_id)).fetchall():
+            db.execute('DELETE FROM doc_revs WHERE doc_id=?', (one,))
+            db.execute('DELETE FROM docs WHERE id=?', (one,))
 
 
 def share(path, user_id, ids, closed, people=()):
@@ -568,11 +653,18 @@ def move(path, user_id, doc_id, project=None, folder=None, title=None):
         check_secrets('\n'.join((title, project, folder)), '要改的名字')
         if project != row['shelf']:   # 只差大小写的是同一个项目；库里怎么算就怎么算
             project = private.enter(db, user_id, project)[0] if db.execute('SELECT ?=? COLLATE NOCASE', (project, row['shelf'])).fetchone()[0] else _cross(db, user_id, row, project)
-        _twin(db, user_id, project, folder, title, doc_id)
-        linked = backlinks(db, row, user_id) if title != row['title'] else []
-        db.execute('UPDATE docs SET project=?,folder=? WHERE id=?', (project or None, folder, doc_id))
+        if (project, folder, title) != (row['shelf'], row['folder'], row['title']):
+            _twin(db, user_id, project, folder, title, doc_id)
         if title != row['title']:
-            db.execute('UPDATE docs SET title=?,rev=rev+1,updated_at=?,updated_by=? WHERE id=?', (title, now(), user_id, doc_id))
+            _renamed(db, row, title)
+        linked = [one for one in backlinks(db, row, user_id) if not (one['made'] and one['source_id'] == doc_id)] if title != row['title'] else []   # 它自己的几篇不用谁去改
+        db.execute('UPDATE docs SET project=?,folder=? WHERE id=?', (project or None, folder, doc_id))
+        if project != row['shelf']:   # 整理出来的、还没有人动过的几篇跟着走
+            db.execute('UPDATE docs SET project=? WHERE made=1 AND id IN (SELECT doc_id FROM doc_sources WHERE source_id=?)', (project or None, doc_id))
+            from .tidy import refold
+            refold(db, doc_id)
+        if title != row['title']:
+            db.execute('UPDATE docs SET title=?,rev=rev+1,updated_at=?,updated_by=?,made=0 WHERE id=?', (title, now(), user_id, doc_id))
             _keep(db, doc_id)
         return linked
 
@@ -581,6 +673,9 @@ def _cross(db, user_id, row, project):
     """换项目：挪进私密项目就跟着它；从私密项目里挪出来的，还是只给原来那些人看。返回项目名。"""
     project, inside = private.enter(db, user_id, project)
     follows = db.execute('SELECT by_project FROM docs WHERE id=?', (row['id'],)).fetchone()[0]
+    base = source(db, row['id'])
+    if base and inside is not None:
+        raise InvalidAction(f'这篇是从「{base["title"]}」（资料 {base["id"]}）整理来的，谁能看跟着原文，不能单独挪进私密项目。')
     if inside is not None:
         if not can_share(db, user_id, row):
             raise InvalidAction('挪进私密项目会改变谁能看，只有写它的人和主负责人能挪。')
@@ -603,11 +698,18 @@ def _author_back(db, doc):
         raise InvalidAction(f"这篇是{name}写的，TA 已经不在「{doc['shelf']}」里了，这样改 TA 又看得到。先在项目页把 TA 加回来，或者另存成新的一篇。")
 
 
-def shelve(path, user_id, doc_id, away=True):
+def shelve(path, user_id, doc_id, away=True, pages=False):
+    """收起来，或者放回来。pages 是连从它整理出来的几篇一起收；一起收的，放回来时也一起回来。"""
     with connect(path, write=True) as db:
-        if not get(db, doc_id, user_id):
+        old = get(db, doc_id, user_id)
+        if not old:
             raise InvalidAction('这篇资料不存在，或者没有开放给你。')
-        db.execute('UPDATE docs SET shelved_at=? WHERE id=?', (now() if away else None, doc_id))
+        stamp, mine = (old['shelved_at'] or now()) if away else None, 'id IN (SELECT doc_id FROM doc_sources WHERE source_id=?)'
+        if away and pages:
+            db.execute(f'UPDATE docs SET shelved_at=? WHERE shelved_at IS NULL AND {mine}', (stamp, doc_id))
+        elif not away and old['shelved_at']:
+            db.execute(f'UPDATE docs SET shelved_at=NULL WHERE shelved_at=? AND {mine}', (old['shelved_at'], doc_id))
+        db.execute('UPDATE docs SET shelved_at=?,made=0 WHERE id=?', (stamp, doc_id))
 
 
 def carry(db, task_id, follow):

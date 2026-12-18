@@ -205,7 +205,15 @@ def _fill(db, name, chosen):
         private.follow(db, root['id'], inside)
     for doc in docs:
         private.follow_doc(db, doc['id'], inside)
+    _refold(db, docs)
     return roots, docs
+
+
+def _refold(db, docs):
+    """换了谁能看：图书管理员整理出来的几篇，文件夹的名字也再核一遍。"""
+    from . import tidy
+    for (doc_id,) in db.execute(f"SELECT DISTINCT source_id FROM doc_sources WHERE source_id IN ({','.join(str(row['id']) for row in docs) or 0})").fetchall():
+        tidy.refold(db, doc_id)
 
 
 def _chosen(db, name):
@@ -248,6 +256,7 @@ def level(db, user_id, name, shut, viewers=None, was=None):
                 'SELECT DISTINCT tag FROM task_tags WHERE task_id IN (SELECT id FROM tasks WHERE id=? OR parent_id=?)', (root['id'], root['id']))])
         db.execute('DELETE FROM doc_people WHERE doc_id IN (SELECT id FROM docs WHERE by_project=1 AND project=? COLLATE NOCASE)', (name,))
         db.execute('UPDATE docs SET closed=0,by_project=0 WHERE by_project=1 AND project=? COLLATE NOCASE', (name,))
+        _refold(db, docs)
         db.execute('DELETE FROM project_people WHERE project=?', (name,))
         said = f'整个「{name}」项目改成所有人都能看。'
     called = lambda people: [row[0] for row in db.execute(f"SELECT name FROM users WHERE id IN ({','.join(map(str, people)) or 0}) ORDER BY name")]

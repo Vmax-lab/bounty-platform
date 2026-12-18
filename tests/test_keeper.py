@@ -378,9 +378,17 @@ class TextTest(Fixture):
         with patch.object(mission_librarian, 'ENTRIES', 3):
             self.assertEqual(self.read('a.docx', packed(**{'word/document.xml': good, '1': '', '2': '', '3': ''})), '')
         with patch.object(mission_librarian, 'MOST', 5000):   # 一小段被引用很多次
-            self.assertLessEqual(len(self.read('a.xlsx', self.book(f'<si><t>{"长" * 1000}</t></si>', '<row>' + '<c t="s"><v>0</v></c>' * 5000 + '</row>'))), 5000)
+            self.assertLessEqual(len(self.read('a.xlsx', self.book(f'<si><t>{"长" * 1000}</t></si>', '<row>' + '<c t="s"><v>0</v></c>' * 5000 + '</row>')).removesuffix(mission_librarian.SHORT).strip()), 5000)
         for broken in (b'', b'not a zip', self.word(good)[:60]):
             self.assertEqual(self.read('a.docx', broken), '')
+
+    def test_long_ones_are_read_to_the_end_or_say_so(self):
+        with patch.object(mission_librarian, 'MOST', 1000):
+            text = self.read('a.txt', '开头' + '字' * 5000 + '最后一句')                      # 本来就是文字的，再长也读完
+            self.assertTrue(text.endswith('最后一句') and len(text) == 5006)
+            paper = self.read('a.docx', self.word('<w:p><w:r><w:t>' + '字' * 5000 + '</w:t></w:r></w:p>'))
+            self.assertTrue(paper.endswith(mission_librarian.SHORT))
+            self.assertNotIn(mission_librarian.SHORT, self.read('b.docx', self.word('<w:p><w:r><w:t>短</w:t></w:r></w:p>')))
 
     def test_pdf_needs_its_program(self):
         with patch('mission_librarian.shutil.which', return_value=None):
@@ -392,7 +400,7 @@ class TextTest(Fixture):
             self.assertEqual(self.read('a;b.pdf', b'%PDF-1.4'), f'-q|-enc|UTF-8|{self.temp}/a;b.pdf|-|')
             tool.write_text('#!/bin/sh\nexec yes\n')   # 写个没完的：读够就停
             with patch.object(mission_librarian, 'MOST', 1000):
-                self.assertLessEqual(len(self.read('a.pdf', b'%PDF-1.4')), 1000)
+                self.assertLessEqual(len(self.read('a.pdf', b'%PDF-1.4').removesuffix(mission_librarian.SHORT).strip()), 1000)
             tool.write_text('#!/bin/sh\nexec sleep 30\n')   # 不出声的：到时停掉
             page = mission_librarian.Page()
             mission_librarian.pdf(self.temp / 'a.pdf', page, seconds=.2)
@@ -450,6 +458,23 @@ class FilingTest(Fixture):
         self.assertIn('模型', self.err.getvalue())
         self.model.replies = [use(GOOD)]
         self.assertEqual(self.librarian()['filed'], 3)
+
+    def test_a_secret_cut_in_half_does_not_slip_through(self):
+        """长的只交开头、中间、结尾：密码正好在截断的地方，留下的半截认不出来。先去掉再截。"""
+        secret = 'password: Zq9xKf7LmT2wRb5Yc8Nd'
+        for shift in range(0, 34, 3):
+            text = '甲' * (mission_librarian.HEAD - shift) + '\n' + secret + '\n' + ''.join(f'第 {n} 行，{n * 37}\n' for n in range(3000))
+            self.put(40 + shift, text)
+            self.site.filing[-1].update(own=True, rules=library.rules())
+            self.model.replies = [use(GOOD)]
+            self.librarian()
+            self.assertEqual([secret[n:n + 5] for n in range(10, len(secret) - 5) if secret[n:n + 5] in self.site.texts[40 + shift]['text']], [], shift)
+
+    def test_the_log_says_what_happened_to_the_file(self):
+        self.put(5, '')
+        self.librarian()
+        self.assertNotIn('不用整理', self.err.getvalue())
+        self.assertIn('原件收好了', self.err.getvalue())
 
     def test_strange_replies_do_not_stop_the_librarian(self):
         half = chr(0xd83d)
@@ -557,7 +582,7 @@ class MemberTest(Fixture):
     def test_copied_files_run_without_installing(self):
         copy = self.temp / 'copied'
         copy.mkdir()
-        for name in ('mission_cli.py', 'mission_find.py', 'mission_keeper.py', 'mission_librarian.py', 'mission_vault.py'):
+        for name in ('mission_cli.py', 'mission_find.py', 'mission_keeper.py', 'mission_librarian.py', 'mission_tidy.py', 'mission_vault.py'):
             shutil.copy(ROOT / name, copy)
         self.offer(3, '托盘'.encode())
         self.site.filing = [dict(id=3, name='笔记.txt', project='仓库')]

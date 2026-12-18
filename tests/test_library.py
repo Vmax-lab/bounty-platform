@@ -355,14 +355,14 @@ class LibraryCLITest(test_api_cli.Fixture):
             code, result = self.cli(uid, 'doc', 'sync', *args)
             self.assertEqual(code, 0, result)
             return sorted((step['kind'], step['file']) for item in result['data']['sync'] for step in item['steps'])
-        first = [('blocked', '日志/长.md'), ('blocked', '账号.md'), ('new', '入口.md'), ('new', '现场/尺寸.md')]
+        first = [('blocked', '账号.md'), ('new', '入口.md'), ('new', '日志/长.md'), ('new', '现场/尺寸.md')]   # 太长的当原件传
         self.assertEqual(sync(1, str(vault), '--skip', '私人'), first)
         self.assertEqual(self.cli(1, 'doc', 'list')[1]['data']['docs'], [])   # 没加 --yes 什么都没传
         self.assertEqual(sync(1, str(vault), '--skip', '私人', '--yes'), first)
-        left = [('blocked', '日志/长.md'), ('blocked', '账号.md')]
+        left = [('blocked', '账号.md')]
         self.assertEqual(sync(1), left)   # 记住了文件夹和要跳过的
         docs = {doc['title']: doc for doc in self.cli(2, 'doc', 'list', '--project', '仓库')[1]['data']['docs']}
-        self.assertEqual({(doc['folder'], title) for title, doc in docs.items()}, {('', '入口'), ('现场', '尺寸')})
+        self.assertEqual({(doc['folder'], title) for title, doc in docs.items()}, {('', '入口'), ('现场', '尺寸'), ('日志', '长')})
         with connect(self.path) as db:
             self.assertNotIn('abc12345', str([tuple(row) for row in db.execute('SELECT body FROM docs')]))
 

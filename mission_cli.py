@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.8.0'
+VERSION = '0.9.0'
 READS = ('/docs/read', '/vault/list', '/vault/read')   # 用 POST 问、其实只是读的：断了可以再问一次
 
 
@@ -418,10 +418,21 @@ def build_parser():
     sync.add_argument('folder', nargs='?', help='本机的文件夹，例如 Obsidian 里的一个')
     sync.add_argument('--at', metavar='项目[/文件夹]', help='对着库里的哪里，第一次要写；/ 表示最外层每个文件夹是一个项目')
     sync.add_argument('--to', nargs='+', metavar='谁', help=f'新传的{to_help}。不写就跟着项目：项目公开就是全员，私密就是项目里的人；笔记开头写 share: leads 的只给主负责人')
+    sync.add_argument('--made', action=argparse.BooleanOptionalAction, default=None, help='图书管理员整理出来的那些也下载；默认不下载，写一次就记住')
     sync.add_argument('--skip', action='append', help='不传也不拿的笔记或子文件夹的名字，可以写多次；笔记开头写 share: false 也不传')
     sync.add_argument('--yes', action='store_true', help='真的传和拿')
     sync.add_argument('--mine', action='store_true', help='两边都改过的，用本机的；线上的旧版还能找回')
     sync.add_argument('--forget', action='store_true', help='不再对这个文件夹，两边的东西都不动')
+    drop = vault.add_parser('drop', help='把文件扔进来：什么样的都行，不用先整理，图书管理员读完再起名字、归类')
+    drop.add_argument('files', nargs='+', metavar='文件或文件夹')
+    drop.add_argument('--at', default='', metavar='项目[/文件夹]', help='放进哪个项目；不写文件夹就放进「待整理」')
+    drop.add_argument('--to', nargs='+', metavar='谁', help=f'{to_help}。不写就跟着项目：项目公开就是全员，私密就是项目里的人')
+    tidy = vault.add_parser('tidy', help='请图书管理员整理：长的拆成几篇、写导读，原文不动')
+    tidy.add_argument('docs', nargs='+', metavar='哪篇或哪个文件夹')
+    how = tidy.add_mutually_exclusive_group()
+    how.add_argument('--never', dest='how', action='store_const', const='never', help='不用整理')
+    how.add_argument('--auto', dest='how', action='store_const', const='', help='让它自己看着办，默认就是这样')
+    tidy.set_defaults(how='ask')
     ls = vault.add_parser('ls', help='一个文件夹里有什么')
     ls.add_argument('at', nargs='?', default='', metavar='项目[/文件夹]')
     ls.add_argument('--shelved', action='store_true', help='看收起来的')
@@ -450,6 +461,7 @@ def build_parser():
     away = vault.add_parser('put-away', help='收起来（不删，能放回来）')
     away.add_argument('docs', nargs='+', metavar='哪篇')
     away.add_argument('--back', action='store_true', help='放回来，这时只能写编号')
+    away.add_argument('--pages', action='store_true', help='图书管理员从它整理出来的那几篇也一起')
     leads = root.add_parser('leads', help='主负责人有哪些：他们看得到全部资料（私密任务的除外）')
     leads.add_argument('--set', nargs='+', dest='people', metavar='名字', help='换成这几个人，主负责人才能改')
     doc = root.add_parser('doc', help='旧写法，照样能用；新的是 mission vault').add_subparsers(dest='operation', required=True)
@@ -496,6 +508,7 @@ def build_parser():
     librarian.add_argument('--budget', type=int, default=90000, help='一次对话最多多少字，超过就先收起最早查到的（默认 90000）')
     librarian.add_argument('--interval', type=float, default=10, help='没有问题时每隔多少秒去看一次（默认 10，最少 5）')
     librarian.add_argument('--vault', '--files', required=True, metavar='库', help='这台机器上的库，和 mission keeper 的 --dir 写同一个；答题前会先和网站对一遍')
+    librarian.add_argument('--no-tidy', dest='tidy', action='store_false', help='闲着时不整理长的和「待整理」里的')
     librarian.add_argument('--once', action='store_true', help='只处理一个就退出')
     keeper = root.add_parser('keeper', help='保管员：在存文件的机器上一直跑，把整个库和网站对上，附件取来存好、有人要时送回；不用显卡')
     keeper.add_argument('--dir', required=True, metavar='库', help='库放在哪个文件夹')
@@ -730,7 +743,7 @@ def perform(args, global_args, parser):
         import mission_keeper
         store = mission_keeper.Store(args.vault).open()
         machine = Client(server, read_file(args.key_file).strip(), global_args.timeout)
-        return plainly(lambda: mission_librarian.serve(machine.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning, store))
+        return plainly(lambda: mission_librarian.serve(machine.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning, store, args.tidy))
     if args.command == 'keeper':
         import mission_keeper
         if args.interval < 5:
@@ -942,10 +955,19 @@ def in_vault(args, client, store):
         return dict(ok=True, data=dict(folders=[dict(at=at, docs=sum(seen.values()), seen_by=seen) for at, seen in sorted(found.items())]))
     if operation == 'sync':
         given = dict(mission_vault.where(client.call, args.at) if args.at else {}, **(audience(client, args.to) if args.to else {}))
+        if args.made is not None:
+            given['made'] = args.made
         return synced(client, store, args, given, True, args.at or args.to or args.skip)
+    if operation == 'drop':
+        try:
+            return dict(ok=True, data=mission_vault.drop(client.call, client.server, store, args.files, args.at, **(audience(client, args.to) if args.to else {})))
+        except CLIError as error:
+            if error.exit_code != 5:
+                raise
+            raise CLIError('网断了，没有传完。再运行一次同一条命令会接着来，传过的不会重复。', error.code, 5, error.status) from error
 
-    def pick(words, folders=False):
-        """编号或「项目/文件夹/标题」认成编号；folders 时也可以是整个文件夹。"""
+    def pick(words, folders=False, wanted=lambda doc: True):
+        """编号或「项目/文件夹/标题」认成编号，同名的不猜；folders 时也可以是整个文件夹，只要里面 wanted 的。"""
         ids = []
         for word in words:
             if word.isdecimal():
@@ -956,7 +978,9 @@ def in_vault(args, client, store):
             same = folder or [doc for doc in listed(at=at.rpartition('/')[0]) if not doc['task_id'] and within('', doc) + '/' + doc['title'] == at]
             if not same:
                 raise CLIError(f'没有找到「{word}」。写编号，或者「项目/文件夹/标题」' + ('，也可以写文件夹。' if folders else '。'), 'input_error')
-            ids += [doc['id'] for doc in same if not doc['task_id']]
+            if not folder and len(same) > 1:
+                raise CLIError(f'叫「{word}」的有 {len(same)} 篇，写编号：' + '；'.join(f"{doc['id']}（{'图书管理员整理的' if doc.get('made') else doc['writer'] + ' 写的'}，{doc['updated_at'][:10]}）" for doc in same), 'input_error')
+            ids += [doc['id'] for doc in same if not doc['task_id'] and (not folder or wanted(doc))]
         return list(dict.fromkeys(ids))
 
     if operation == 'ls':
@@ -983,11 +1007,19 @@ def in_vault(args, client, store):
         return client.call('POST', f'/docs/{pick([args.doc])[0]}/move', data)
     if operation == 'share':
         return client.call('POST', '/docs/share', dict(asked(audience(client, args.to)), ids=pick(args.docs, True)))
+    if operation == 'tidy':
+        # 写的是文件夹：整理出来的几篇不算，已经理好的也不从头再理；没有文字的理不了
+        state = lambda doc: doc.get('tidy') or dict(state='', text='')
+        ids = pick(args.docs, True, lambda doc: not doc.get('source') and (args.how != 'ask' or state(doc)['state'] != 'done' and (state(doc)['state'] or not state(doc)['text'])))
+        done = client.call('POST', '/docs/tidy', dict(ids=ids, how=args.how))['data'] if ids else dict(docs=[])
+        return dict(ok=True, data=dict(done, ids=[doc['id'] for doc in done['docs']], how=args.how))
     if operation == 'put-away':
-        ids = pick(args.docs)
+        ids, left = pick(args.docs), {}
         for doc_id in ids:
-            client.call('POST', f'/docs/{doc_id}/shelve', dict(away=not args.back))
-        return dict(ok=True, data=dict(ids=ids, shelved=not args.back))
+            if not args.pages and (pages := client.call('GET', f'/docs/{doc_id}')['data']['doc'].get('pages')):
+                left[str(doc_id)] = [page['id'] for page in pages]
+            client.call('POST', f'/docs/{doc_id}/shelve', dict(away=not args.back, **(dict(pages=True) if args.pages else {})))
+        return dict(ok=True, data=dict(ids=ids, shelved=not args.back, **(dict(pages_left=left) if left else {})))
     ids = pick(args.docs)   # read
     if args.rev:
         if len(ids) > 1:
@@ -1050,7 +1082,17 @@ def print_reward(reward):
 
 def print_doc(doc, body=True):
     print(f"资料 {doc['id']}  {'/'.join(part for part in (doc['project'] or '未归项目', doc['folder'], doc['title']) if part)}" + (f"  · 任务 #{doc['task_id']}" if doc['task_id'] else '')
-          + f"  第 {doc['rev']} 版  {doc['writer']}{'（经 AI）' if doc['ai'] else ''}  {doc['updated_at'][:10]}" + (f"  给 {doc['seen_by']}" if doc.get('seen_by') else ''))
+          + f"  第 {doc['rev']} 版  {'图书管理员整理' if doc.get('made') else doc['writer'] + ('（经 AI）' if doc['ai'] else '')}  {doc['updated_at'][:10]}" + (f"  给 {doc['seen_by']}" if doc.get('seen_by') else ''))
+    told = [f"来自资料 {doc['source']}" if doc.get('source') else '', (doc.get('tidy') or {}).get('text') or '',
+            f"原件：mission attachment get {doc['file']}" if doc.get('file') else '']
+    if any(told):
+        print('  ' + '  '.join(part for part in told if part))
+    if body and (guide := doc.get('guide')):
+        print(f"\n导读（图书管理员写的，按第 {guide['rev']} 版）\n{guide['summary']}")
+        for point in guide['points']:
+            print(f"- {point['text']}" + (f"（资料 {point['doc_id']}）" if point.get('doc_id') else ''))
+    if body and doc.get('pages'):
+        print('拆成了：' + '、'.join(f"资料 {page['id']}「{page['name']}」" for page in doc['pages']))
     print(('\n' + doc['body']) if body and 'body' in doc else '  ' + doc.get('head', ''))
 
 
@@ -1069,7 +1111,7 @@ def print_sync(data):
             if not steps:
                 continue
             print(f'  {says}（{len(steps)} 篇）')
-            stays = kind not in mission_vault.MOVES   # 要人看的一篇篇说，别的多了只报数
+            stays = kind not in (*mission_vault.MOVES, 'far')   # 要人看的一篇篇说，别的多了只报数
             if len(steps) > MANY and not stays:
                 counts = {}
                 for step in steps:
@@ -1083,8 +1125,10 @@ def print_sync(data):
                 print(f"    {step['file']}{who}" + (f"  —— {step['note']}" if step['note'] else ''))
             if len(steps) > MANY * 4:
                 print(f'    还有 {len(steps) - MANY * 4} 篇，加 --json 看全部')
-        if not item['steps']:
+        if all(step['kind'] == 'far' for step in item['steps']):
             print('  两边一样，没有要动的。')
+        if item.get('made'):
+            print(f"  图书管理员整理出来的还有 {item['made']} 篇，没有下载。要的话加 --made，以后都带上。")
     moves = sum(step['kind'] in mission_vault.MOVES for item in data['sync'] for step in item['steps'])
     if 'forgot' in data:
         print('以后不对这个文件夹了，两边的东西都还在。' if data['forgot'] else '本来就没有对过这个文件夹。')
@@ -1094,6 +1138,19 @@ def print_sync(data):
         print(f'以上 {moves} 篇还没动。看过没问题，就在这条命令后面加 --yes 再运行一次。')
     elif moves:
         print(f'{moves} 篇都办好了。以后只写 mission vault sync --yes。')
+
+
+def print_drop(data):
+    for kind, says in dict(new='传上去了', same='以前传过了', blocked='没传').items():
+        steps = [step for step in data['dropped'] if step['kind'] == kind]
+        if steps:
+            print(f'{says}（{len(steps)} 份）')
+        for step in steps:
+            print(f"  {step['file']}" + (f"  资料 {step['id']}，放在 {step['folder']}，给 {step['who']}" if kind == 'new' else f"  —— {step['note']}"))
+    if any(step['kind'] == 'new' for step in data['dropped']):
+        print('图书管理员有空就整理，看进度：mission vault read <编号>。')
+    if not data['dropped']:
+        print('里面没有文件。')
 
 
 def print_attachments(data):
@@ -1155,6 +1212,11 @@ def show(result, machine):
             print(f"{one['name']}  {one['tasks']} 个任务开着  {one['docs']} 篇资料" + ('  私密' if one['private'] else ''))
     elif isinstance(data, dict) and isinstance(data.get('project'), dict):
         print_project(data)
+    elif isinstance(data, dict) and 'dropped' in data:
+        print_drop(data)
+    elif isinstance(data, dict) and 'how' in data and 'ids' in data:
+        says = dict(ask='排上队了，图书管理员有空就理：', never='以后不整理了：').get(data['how'], '改成让图书管理员自己看着办了：')
+        print(says + '资料 ' + '、'.join(map(str, data['ids'])) if data['ids'] else '这里没有要整理的，理好的和整理出来的几篇不用再理。要把某一篇从头再理，就写它的编号。')
     elif isinstance(data, dict) and 'folders' in data:
         for place in data['folders']:
             print(f"{place['at']}  {place['docs']} 篇  " + '，'.join(f'给{who} {n} 篇' if len(place['seen_by']) > 1 else f'给{who}' for who, n in place['seen_by'].items()))
@@ -1191,6 +1253,8 @@ def show(result, machine):
             print(f"  资料 {doc['id']}  {doc['title']}  给 {doc['seen_by']}")
     elif isinstance(data, dict) and 'shelved' in data:
         print(('收起来了，放回来加 --back：' if data['shelved'] else '放回来了：') + '资料 ' + '、'.join(str(doc_id) for doc_id in data.get('ids') or [data['id']]))
+        for doc_id, pages in (data.get('pages_left') or {}).items():
+            print(f"从资料 {doc_id} 整理出来的 {len(pages)} 篇没有动。要一起，就再运行 mission vault put-away {doc_id} {'' if data['shelved'] else '--back '}--pages")
     elif isinstance(data, dict) and 'downloaded' in data:
         print('下载到 ' + data['downloaded'])
     elif isinstance(data, dict) and 'attachments' in data and 'title' not in data:

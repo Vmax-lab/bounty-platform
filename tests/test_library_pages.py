@@ -2,7 +2,7 @@
 import json
 import re
 
-from bounty import librarian, library, library_pages
+from bounty import attach, librarian, library, library_pages, tidy
 from bounty.db import connect
 from bounty.service import create_task, now
 from tests.test_stages import Fixture
@@ -344,3 +344,212 @@ class ReadingTest(PagesTest):
         self.assertIn('接着问', self.page(MAN, '/library/asks/1'))
         with connect(self.path) as db:
             self.assertEqual(librarian.one(db, 1, ZHOU)['project'], '仓库盘点')
+
+
+class TidyTest(PagesTest):
+    """图书管理员整理出来的：导读、拆成的几篇、扔文件、最近理了什么。"""
+    def split(self, title='流水账', uid=MAN, pages=('托盘尺寸', '相机标定'), word='', **extra):
+        """一份长的，拆成几篇：(原文, {标题: 编号})。"""
+        raw = self.put(title, '待整理', body=f'# 乱记\n\n{word}' + '现场量了三次。' * 400, uid=uid, **extra)
+        made = {name: tidy.page(self.path, raw, 1, name, '测量', f'---\nstatus: 定了\nsource: "[[{title}]]"\n---\n\n{name}的结论{word}。\n\n- 要记的\n\n## 原文\n\n当时写的：{word}量了三次')['doc_id'] for name in pages}
+        tidy.done(self.path, raw, 1, f'一共三个月的事{word}。', [dict(text=f'{name}定了{word}', page=name) for name in pages] or [dict(text='先断电', page='')], list(pages), '说明书', 2 if pages else 0)
+        return raw, made
+
+    def article(self, uid, doc):
+        page = self.page(uid, f'/library/{doc}')
+        return page[page.index('<article'):page.index('</article>')]
+
+    def file(self, uid, name='十月会议.docx', data=b'x' * 50):
+        row = attach.begin(self.path, uid, name, len(data))
+        attach.put(self.path, uid, row['id'], 0, data)
+        return str(row['id'])
+
+    def test_a_split_original_leads_with_its_guide(self):
+        raw, made = self.split()
+        page = self.article(ZHOU, raw)
+        self.assertIn('图书管理员写的，按第 1 版', page)
+        self.assertIn('class="guide lit"', page)
+        self.assertIn('拆成了 2 篇，有 2 段没收进去', page)
+        for name, number in made.items():
+            self.assertRegex(page, rf'<a href="/library/{number}" title="{name}">.*?{name}定了')          # 要点通到那一篇
+            self.assertRegex(page, rf'class="spine [^>]*href="/library/{number}"')
+        self.assertIn('<details class="lib-full', page)                                                   # 长的先收着
+        self.assertNotIn('提到它的', page)                                                                # 已经在架上的不再列一遍
+        library.save(self.path, MAN, '改过的，' * 900, doc_id=raw, rev=1)
+        page = self.article(ZHOU, raw)
+        self.assertIn('按第 1 版，原文后来又改了', page)
+        self.assertNotIn('guide lit', page)
+        self.assertNotIn('class="guide', self.page(ZHOU, f'/library/{raw}?rev=1'))                        # 旧版上不摆导读和操作
+        self.assertNotIn('name="how"', self.page(ZHOU, f'/library/{raw}?rev=1'))
+
+    def test_a_guide_without_pages(self):
+        raw, _ = self.split('说明书', pages=())
+        page = self.article(ZHOU, raw)
+        self.assertIn('先断电', page)
+        self.assertNotIn('class="shelf', page)
+        self.assertIn('理了 1 份</p>', self.page(ZHOU, '/library'))
+
+    def test_a_made_page_says_where_it_came_from(self):
+        raw, made = self.split()
+        doc = made['托盘尺寸']
+        page = self.article(ZHOU, doc)
+        self.assertIn('图书管理员整理</span>', page)
+        self.assertIn('来自《流水账》', page)
+        self.assertLess(page.index('托盘尺寸的结论'), page.index('<details class="lib-full'))
+        self.assertLess(page.index('<details class="lib-full'), page.index('当时写的'))
+        self.assertNotIn('<dt>来源</dt>', page)
+        self.assertNotIn('name="how"', self.page(ZHOU, f'/library/{doc}'))
+        self.assertNotIn('在原文上改给谁看', self.page(ZHOU, f'/library/{doc}'))
+        self.assertIn(f'href="/library/{raw}/share"', self.page(MAN, f'/library/{doc}'))
+        self.assertIn('不再自动更新', self.page(ZHOU, f'/library/{doc}/edit'))
+        self.send(ZHOU, f'/library/{doc}/edit', title='托盘尺寸', body='老周重写的', rev='1')
+        page = self.article(MAN, doc)
+        self.assertIn('有人改过，以后不再自动更新', page)
+        self.assertNotIn('图书管理员整理</span>', page)
+        self.assertIn('老周重写的', page)
+
+    def test_everything_follows_the_original(self):
+        raw, made = self.split(f'{SECRET}账', word=SECRET, closed=True)
+        self.split('说明书', pages=())
+        urls = ['/library', '/library?queue=1', '/library?at=仓库盘点', '/library?at=仓库盘点/测量', '/library?at=仓库盘点/原文', '/library?at=仓库盘点&view=table', '/library?q=托盘尺寸', '/library?shelved=1']
+        for url in urls:
+            page = self.page(ZHOU, url)
+            self.assertNotIn(SECRET, page, url)
+            self.assertNotIn('aria-label="托盘尺寸"', page, url)
+        self.assertNotIn('成了', self.page(ZHOU, '/library'))                                             # 数目也不露
+        self.assertNotIn('测量', self.page(ZHOU, '/library'))
+        for doc in (raw, *made.values()):
+            for tail in ('', '/edit', '?rev=1'):
+                self.page(ZHOU, f'/library/{doc}{tail}', 404)
+            self.send(ZHOU, f'/library/{doc}/tidy', how='never')
+            self.send(ZHOU, f'/library/{doc}/shelve', away='1', pages='1')
+        self.assertIn('成了 2 篇', self.page(QING, '/library'))
+        self.assertIn('只给主负责人看', self.article(QING, made['托盘尺寸']))
+        library.share(self.path, MAN, [raw], False)
+        self.assertIn(SECRET, self.article(ZHOU, made['托盘尺寸']))
+
+    def test_originals_are_tucked_in_the_last_row(self):
+        raw, made = self.split()
+        page = self.page(ZHOU, '/library?at=仓库盘点')
+        self.assertRegex(page, r'<b>原文</b><span class="num">1 份</span>')
+        self.assertNotIn('aria-label="流水账"', page)                                                     # 不上架，只在那一行里
+        self.assertLess(page.index('托盘尺寸的结论'), page.index('<details class="raws"'))
+        self.assertIn(f'href="/library/{raw}"', page[page.index('<details class="raws"'):])
+        self.assertIn('aria-label="流水账"', self.page(ZHOU, '/library?at=仓库盘点/原文'))                # 专门进来看的直接列
+        self.assertIn('<details class="raws"', self.page(ZHOU, '/library?at=仓库盘点&view=table'))
+
+    def test_asking_and_calling_it_off(self):
+        doc = self.put('短的')
+        self.assertIn('请图书管理员整理', self.page(ZHOU, f'/library/{doc}'))
+        page = self.send(ZHOU, f'/library/{doc}/tidy', how='ask').text
+        self.assertIn('排队中，图书管理员回来就理', page)
+        self.assertIn('wait-books', page)
+        self.assertIn('aria-label="短的"', self.page(NAN, '/library?queue=1'))
+        self.assertIn('1 份在排队，等它回来', self.page(NAN, '/library'))
+        for _ in range(tidy.TRIES):
+            tidy.release(self.path, doc, 1, '没有能读的文字')
+        page = self.page(ZHOU, f'/library/{doc}')
+        self.assertIn('没整理成：试了几次没理成，原文还在，可以再试一次', page)
+        self.assertIn('再试一次', page)
+        self.assertNotIn('name="how"', self.send(ZHOU, f'/library/{doc}/shelve', away='1').text)
+        self.send(ZHOU, f'/library/{doc}/shelve', away='0')
+        self.assertIn('请图书管理员整理', self.send(ZHOU, f'/library/{doc}/tidy', how='never').text)
+        self.assertIn('how 只能是', self.send(ZHOU, f'/library/{doc}/tidy', how='别的').text)
+        task = self.task(project='仓库盘点')
+        self.assertNotIn('name="how"', self.page(ZHOU, f"/library/{library.save(self.path, QING, '做到一半', task_id=task)}"))
+
+    def test_a_picture_has_no_retry_button(self):
+        self.send(MAN, '/library/drop', project='仓库盘点', to='all', attachments=[self.file(MAN, '照片.png')])
+        with connect(self.path, write=True) as db:
+            doc = db.execute("SELECT doc_id FROM attachments WHERE name='照片.png'").fetchone()[0]
+            db.execute("UPDATE attachments SET filing='no_text',note='没有能读的文字，原件可以下载' WHERE doc_id=?", (doc,))
+        page = self.page(ZHOU, f'/library/{doc}')
+        for word in ('再试一次', '没整理成', '请图书管理员整理'):
+            self.assertNotIn(word, page)
+
+    def test_an_excerpt_says_how_long_the_original_is(self):
+        self.send(MAN, '/library/drop', project='仓库盘点', to='all', attachments=[self.file(MAN, '长的.txt')])
+        with connect(self.path, write=True) as db:
+            doc = db.execute("SELECT doc_id FROM attachments WHERE name='长的.txt'").fetchone()[0]
+            db.execute("UPDATE attachments SET filing='done',wrote=1,chars=90000,sent_at=? WHERE doc_id=?", (now(), doc))
+            library.rewrite(db, doc, '摘录的字' * 4000, fresh=False)
+        tidy.done(self.path, doc, 1, '讲盘点。', [], [], '', 0)
+        fold = re.search(r'<details class="lib-full.*?</summary>', self.article(ZHOU, doc), re.S)[0]
+        self.assertIn('摘录', fold)
+        self.assertNotIn('全文', fold)
+        self.assertRegex(fold, r'原件共 9 万 字')
+
+    def test_a_new_name_only_mentions_pages_people_changed(self):
+        raw, made = self.split()
+        ours = self.put('我写的', body='见 [[流水账]]')
+        page = self.send(MAN, f'/library/{raw}/edit', title='十一月流水账', body='# 乱记\r\n\r\n' + '现场量了三次。' * 400, rev='1').text
+        self.assertIn('我写的', page)
+        self.assertNotRegex(page, r'旧名字[^<]*托盘尺寸')
+        with connect(self.path) as db:
+            self.assertEqual([row[0] for row in db.execute("SELECT id FROM docs WHERE body LIKE '%[[流水账]]%'")], [ours])
+            self.assertNotIn('\r', db.execute('SELECT body FROM docs WHERE id=?', (raw,)).fetchone()[0])
+        self.assertNotIn('原文又改了', self.page(ZHOU, f'/library/{raw}'))
+
+    def test_many_pages_are_also_listed_by_name(self):
+        names = [f'第 {n} 件事' for n in range(12)]
+        raw, _ = self.split(pages=names)
+        page = self.article(ZHOU, raw)
+        listed = re.search(r'<ol class="set-list">.*?</ol>', page, re.S)
+        self.assertIsNotNone(listed)
+        for name in names:
+            self.assertIn(f'<span>{name}</span>', listed[0])
+        few, _ = self.split('另一份', pages=names[:3])
+        self.assertNotIn('set-list', self.article(ZHOU, few))
+
+    def test_the_numbers_agree(self):
+        self.split()
+        self.put('手写的')
+        page = self.page(ZHOU, '/library?at=仓库盘点')
+        count, = {number for name, number in self.twigs(page) if name == '仓库盘点'}
+        heading = page[page.index('class="place-h"'):]
+        self.assertEqual((count, int(re.search(r'class="num">(\d+)<', heading)[1])), (4, 4))
+
+    def test_the_front_page_shows_a_few_of_each(self):
+        raw, _ = self.split(pages=[f'第 {n} 件事' for n in range(12)])
+        page = self.page(ZHOU, '/library')
+        lot = page[page.index('class="lot"'):page.index('shelf-note', page.index('class="lot"'))]
+        self.assertEqual(lot.count('class="spine'), library_pages.BOOKS)
+        self.assertIn('拆成 12 篇', lot)
+        self.assertIn('成了 12 篇', page)
+
+    def test_putting_away_asks_about_the_pages(self):
+        raw, made = self.split()
+        self.assertIn('连拆出来的 2 篇一起', self.page(ZHOU, f'/library/{raw}'))
+        self.send(ZHOU, f'/library/{raw}/shelve', away='1')
+        self.assertIn('aria-label="托盘尺寸"', self.page(ZHOU, '/library'))
+        self.send(ZHOU, f'/library/{raw}/shelve', away='0')
+        self.send(ZHOU, f'/library/{raw}/shelve', away='1', pages='1')
+        self.assertNotIn('aria-label="托盘尺寸"', self.page(ZHOU, '/library'))
+        self.send(ZHOU, f'/library/{raw}/shelve', away='0')
+        self.assertIn('aria-label="托盘尺寸"', self.page(ZHOU, '/library'))
+
+    def test_dropping_files_in(self):
+        page = self.page(MAN, '/library')
+        self.assertRegex(page, r'value="all" checked')                                                    # 不另外说，就跟着项目
+        page = self.send(MAN, '/library/drop', project='巡检小车', to='leads', attachments=[self.file(MAN), self.file(MAN, '日志.txt')]).text
+        self.assertIn('2 份交给图书管理员了', page)
+        self.assertIn('aria-label="十月会议，只给部分人看"', page)
+        self.assertIn('待整理', self.page(MAN, '/library?at=巡检小车'))
+        self.assertNotIn('十月会议', self.page(ZHOU, '/library?queue=1'))
+        doc = re.search(r'href="/library/(\d+)"[^>]*aria-label="十月会议', page)[1]
+        self.assertIn('十月会议.docx', self.article(QING, doc))
+        page = self.send(MAN, '/library/drop?at=仓库盘点', project='仓库盘点', to='all', attachments=[self.file(MAN, '公开的.md')]).text
+        self.assertIn('aria-label="公开的"', self.page(ZHOU, '/library?queue=1'))
+
+    def test_what_could_not_be_dropped_is_still_there(self):
+        mine, others = self.file(MAN), self.file(QING, '别人的.txt')
+        page = self.send(MAN, '/library/drop', project='', to='leads', people=['4'], attachments=[mine])
+        self.assertEqual(page.status_code, 400)
+        self.assertRegex(page.text, rf'data-picked data-id="{mine}"')
+        self.assertRegex(page.text, r'name="people" value="4" checked')
+        self.assertIn('还没有选文件', self.send(MAN, '/library/drop', project='仓库盘点').text)
+        for odd in (others, '99999', 'x', str(10 ** 30)):
+            page = self.send(MAN, '/library/drop', project='仓库盘点', to='all', attachments=[odd])
+            self.assertEqual(page.status_code, 400, odd)
+            self.assertNotIn('别人的', page.text)
+        self.assertNotIn('别人的', self.page(MAN, '/library?queue=1'))

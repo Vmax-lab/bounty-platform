@@ -106,7 +106,7 @@
         event.preventDefault();
         this.drop.classList.remove('over');
         const folder = [...event.dataTransfer.items].some(item => item.webkitGetAsEntry?.()?.isDirectory);
-        if (folder) feel.toast('<span>文件夹传不了，打个包再拖进来</span>', 'files');
+        if (folder) feel.toast(`<span>${esc(this.form.dataset.folder || '文件夹传不了，打个包再拖进来')}</span>`, 'files');
         else this.add([...event.dataTransfer.files]);
       });
     }
@@ -124,7 +124,7 @@
           if (this.jobs.some(job => job.id === id)) continue;
           const job = this.row({id, name, size, got: size, state: 'done'});
           this.field(job);
-          ask(`/files/${id}/state`, {method: 'GET'}).then(now => now.task_id, error => error.status === 404).then(used => {   // 已经挂上的、清掉了的不用再列
+          ask(`/files/${id}/state`, {method: 'GET'}).then(now => now.task_id || now.doc_id, error => error.status === 404).then(used => {   // 已经挂上的、清掉了的不用再列
             if (used) { this.forget(job); this.keep(); }
           });
         }
@@ -147,10 +147,10 @@
       const big = Number(this.box.dataset.size);
       for (const file of files) {
         if (this.jobs.some(job => job.file && job.name === file.name && job.size === file.size && job.file.lastModified === file.lastModified)) continue;
-        if (this.jobs.length >= most) { feel.toast(`<span>一个任务最多 ${most} 个附件，多的没有加</span>`, 'files'); break; }
+        if (this.jobs.length >= most) { feel.toast(`<span>${esc(this.form.dataset.over || `一个任务最多 ${most} 个附件，多的没有加`)}</span>`, 'files'); break; }
         const unfit = !file.size || file.size > big;
         const job = this.row({file, name: file.name, size: file.size, got: 0, id: 0, ...(unfit ? {state: 'bad', lost: true,
-          why: file.size ? `有 ${readable(file.size)}，单个最多 ${readable(big)}。放到网盘，把位置写进说明` : '是空文件，不用传'} : {state: 'wait'})});
+          why: file.size ? `有 ${readable(file.size)}，单个最多 ${readable(big)}。${this.form.dataset.big || '放到网盘，把位置写进说明'}` : '是空文件，不用传'} : {state: 'wait'})});
         feel.play(job.row, [{opacity: 0, transform: 'translateY(10px)'}, {opacity: 1, transform: 'none'}], {duration: 240, easing: feel.C});
         if (job.state === 'wait') queue.push(job); else this.say(`${job.name} ${job.why}`);
       }

@@ -10,7 +10,7 @@ request of the day starts it) and can be run by hand with `manage.py cleanup`.
 - 「不感兴趣」 marks on tasks that are finished or past their deadline (those are never recommended again).
 - 回收站 tasks that have been deleted for more than 7 days (purge_expired).
 - 附件: uploads never finished or never put on a task after a day, copies fetched back and idle for a day, and ones
-  deleted for more than 7 days (attach.sweep); tidy then removes the files the database no longer points at.
+  deleted for more than 7 days (attach.sweep). Library originals have no task but belong to a doc, so they stay; tidy then removes the files the database no longer points at.
 """
 import sqlite3
 from collections import Counter

@@ -24,6 +24,7 @@
       <label class="field"><span>文件夹<small>可不填</small></span><input name="folder" maxlength="200" value="{{ folder or '' }}" list="lib-folders" placeholder="例如：现场/照片" autocomplete="off"><datalist id="lib-folders">{% for name in folders %}<option value="{{ name }}">{% endfor %}</datalist></label>
     </div>{% endif %}
     <label class="field"><span>正文<small>支持标题、列表、表格、代码和双链</small></span><textarea name="body" required maxlength="{{ limit }}" rows="18" placeholder="{{ '现在做到哪了：&#10;代码和数据在哪：&#10;试过什么、为什么不行：&#10;下一步，怎么算做完：'|safe if task else '' }}">{{ body }}</textarea></label>
+    {% if tidied %}<p class="state-note">这篇是图书管理员整理的。你改过以后，它就不再自动更新。</p>{% endif %}
     {% if choose %}{{ who_reads(choose) }}{% endif %}
     {% if doc and rev != doc.rev %}<p class="state-note">你写的还在上面，没有丢。先<a href="{{ url_for('library.show', doc_id=doc.id) }}" target="_blank" rel="noopener">看看最新的第 {{ doc.rev }} 版</a>，把那边改的并进来。
       <label><input type="checkbox" name="merged" value="{{ doc.rev }}"> 并好了，用我这份</label></p>{% endif %}

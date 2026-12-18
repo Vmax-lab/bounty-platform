@@ -79,10 +79,11 @@ mission vault                             # 看得到哪些文件夹，各多少
 # 同步到本机：先列出会动哪些，加 --yes 才动
 mission vault sync ~/笔记/仓库盘点 --at 仓库盘点
 mission vault sync --yes                  # 对过一次，以后发任务、记进展时笔记自动跟着走；想马上对就用这条
+mission vault drop 旧笔记/ 报告.pdf --at 仓库盘点   # 乱的、长的直接扔进来，图书管理员有空就理
 mission vault search 托盘                 # 不同步也能查、能写，见 mission vault --help
 mission ask '托盘的尺寸定下来了吗'          # 问图书管理员，它自己翻资料，答时写出处</code></pre>
     <p>新传的给谁看跟着项目：公开的项目是全员，私密的是项目里的人，用 <code>mission project 仓库盘点</code> 看。一篇要更窄，在笔记开头写 <code>share: leads</code>（主负责人），不传写 <code>share: false</code>。</p>
-    <p>写法不限，Obsidian 的双链和属性照样能用。两边都改过的不动，会单独列出来。密码、密钥和服务器地址不要传，写找谁要。</p>
+    <p>写法不限，Obsidian 的双链和属性照样能用。两边都改过的不动，会单独列出来。超过 6 万字的也能传，不用先拆。密码、密钥和服务器地址不要传，写找谁要。</p>
     <h3>把整个库放到自己的机器上</h3>
     <pre><code>mission librarian-key --out librarian.key   # 主负责人在自己电脑上生成钥匙；再生成一把，旧的就失效
 # 把钥匙文件放到那台机器上，一直开着下面这条，不用显卡
@@ -92,7 +93,7 @@ mission --server {{ site }} keeper --key-file librarian.key --dir ~/mission-vaul
     <pre><code>mission --server {{ site }} librarian --key-file librarian.key --vault ~/mission-vault \
   --llm http://127.0.0.1:8080/v1 --model qwen \
   --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding</code></pre>
-    <p>模型接口要支持工具调用。后两个参数是小的向量模型，有它就能按意思找，没有也能用。机器主动来取问题，不用对外开端口；提问的人看不到的，它也查不到。闲着时它会读附件里的文字，写好标题和摘要存成资料。两条命令分开跑，哪条停了，另一条照常。</p>
+    <p>模型接口要支持工具调用。后两个参数是小的向量模型，有它就能按意思找，没有也能用。机器主动来取问题，不用对外开端口；提问的人看不到的，它也查不到。闲着时它会读附件里的文字，写好标题和摘要存成资料，再把长的、乱的拆成几篇，原文不动；不想让它理就加 <code>--no-tidy</code>。两条命令分开跑，哪条停了，另一条照常。</p>
     <p>钥匙能取走整个库，只放在那台机器上，别贴进聊天。</p>
   </section>
   <section class="panel" id="ai">

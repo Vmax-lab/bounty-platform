@@ -3,7 +3,7 @@
 {% from 'components/ui.html' import csrf %}
 {% from 'components/source.html' import source %}
 {% from 'components/files.html' import file_row %}
-{% from 'components/library.html' import skin, tree_panel, tree_button, crumbs, value with context %}
+{% from 'components/library.html' import skin, ridge, tree_panel, tree_button, crumbs, value, guide_card, set_shelf, folded, wait_books with context %}
 {% block title %}{{ doc.name }} · 资料 · 結 YUI{% endblock %}
 {% block body_class %}page-library{% endblock %}
 {% block scripts %}{% if files %}<link rel="stylesheet" href="{{ url_for('static', filename='files.css') }}"><script src="{{ url_for('static', filename='files.js') }}" defer></script>{% endif %}{% endblock %}
@@ -17,18 +17,26 @@
       <article class="panel lib-doc book{{ ' shut' if who.text != '全员' }}" style="{{ skin(doc) }}">
         <i class="book-back s{{ doc.id % 3 }}" aria-hidden="true">{% if who.text != '全员' %}{{ icon('lock') }}{% endif %}</i>
         <header><h1>{{ doc.name }}</h1>
-          <p class="lib-by"><span class="{{ 'private-tag' if who.text != '全员' else 'open-tag' }}">{{ icon('lock' if who.text != '全员' else 'people') }}{{ who.text ~ '能看' if who.text == '全员' else '只给' ~ who.text ~ '看' }}</span><span>{{ doc.writer }}{% if doc.via == 'cli' %}<em class="ai-tag">经 AI</em>{% endif %}</span><span>第 {{ doc.rev }} 版</span><span>{{ doc.updated_at|date }}</span>{% if doc.task_id %}<a href="{{ url_for('detail', task_id=doc.task_id) }}">去任务页</a>{% endif %}</p></header>
+          <p class="lib-by"><span class="{{ 'private-tag' if who.text != '全员' else 'open-tag' }}">{{ icon('lock' if who.text != '全员' else 'people') }}{{ who.text ~ '能看' if who.text == '全员' else '只给' ~ who.text ~ '看' }}</span><span>{{ doc.author if made else doc.writer }}{% if doc.via == 'cli' and not made %}<em class="ai-tag">经 AI</em>{% endif %}</span><span>第 {{ doc.rev }} 版</span><span>{{ doc.updated_at|date }}</span>{% if doc.task_id %}<a href="{{ url_for('detail', task_id=doc.task_id) }}">去任务页</a>{% endif %}{% if origin %}{% if made %}<span class="by-keeper">{{ icon('bulb') }}图书管理员整理</span>{% else %}<span>有人改过，以后不再自动更新</span>{% endif %}<a class="by-raw" href="{{ url_for('library.show', doc_id=origin.id) }}">{{ ridge(origin) }}来自《{{ origin.name }}》</a>{% endif %}</p></header>
         {% if old %}<p class="state-note">这是旧版，<a href="{{ url_for('library.show', doc_id=doc.id) }}">看最新的第 {{ doc.latest }} 版</a>。</p>{% elif doc.shelved_at %}<p class="state-note">这篇已经收起来了。</p>{% endif %}
+        {% if note and not old %}<p class="tidy-note{{ ' bad' if note.bad }}">{% if note.wait %}{{ wait_books() }}{% endif %}<span>{{ note.text }}</span></p>{% endif %}
         {% if props %}<dl class="props">{% for key, item in props.items() if item %}<div><dt>{{ prop_name(key) }}</dt><dd>{% for one in ([item] if item is string else item) %}{% if one|length <= 40 and not old and not doc.task_id %}<a href="{{ url_for('library.board', at=at, view='table', where=key ~ ':' ~ one) }}" title="看这里还有哪些是这样的">{{ value(one) }}</a>{% else %}<span>{{ value(one) }}</span>{% endif %}{% endfor %}</dd></div>{% endfor %}</dl>{% endif %}
-        <div class="rt">{{ body|rich }}</div>
+        {% if guide %}{{ guide_card(doc, guide, books) }}
+        {% if books %}{{ set_shelf(books, '拆成了 ' ~ books|length ~ ' 篇' ~ ('，有 ' ~ left_out ~ ' 段没收进去' if left_out else '')) }}{% endif %}{% endif %}
+        {% if lead_in %}<div class="rt">{{ lead_in|rich }}</div>{% endif %}
+        {% if fold %}{{ folded('原文' if origin else '摘录' if chars else '全文', body|length, body|rich, chars) }}{% elif body.strip() %}<div class="rt">{{ body|rich }}</div>{% endif %}
+        {% if origin and books|length > 1 %}<div class="lib-set">{{ set_shelf(books, '同一份拆出来的 ' ~ books|length ~ ' 篇', doc.id) }}</div>{% endif %}
         {% if files %}<footer class="lib-files"><b>原件</b><ul class="file-list">{% for item in files %}{{ file_row(item, manage=false) }}{% endfor %}</ul></footer>{% endif %}
         {% if backlinks %}<footer class="lib-from"><b>提到它的</b>{% for item in backlinks %}{{ source('doc', item.id, item.name, (item.shelf or '未归项目') if item.shelf != doc.shelf else '') }}{% endfor %}</footer>{% endif %}
         {% if alike %}<footer class="lib-from"><b>内容相近的</b>{% for item in alike %}{{ source(item.kind, item.id, item.name, (item.project or '未归项目') if item.project != doc.shelf else '') }}{% endfor %}</footer>{% endif %}
       </article>
       <div class="manage">
         {% if not old %}<a class="m-act" href="{{ url_for('library.edit', doc_id=doc.id) }}">{{ icon('edit') }}改</a>
-        {% if can_share %}<a class="m-act" href="{{ url_for('library.share', doc_id=doc.id) }}">{{ icon('people') }}给谁看</a>{% endif %}
-        <form method="post" action="{{ url_for('library.put_away', doc_id=doc.id) }}">{{ csrf() }}<input type="hidden" name="away" value="{{ '0' if doc.shelved_at else '1' }}"><button class="m-act">{{ icon('undo' if doc.shelved_at else 'archive') }}{{ '放回来' if doc.shelved_at else '收起来' }}</button></form>{% endif %}
+        {% if can_share %}<a class="m-act" href="{{ url_for('library.share', doc_id=doc.id) }}">{{ icon('people') }}给谁看</a>{% elif share_origin %}<a class="m-act" href="{{ url_for('library.share', doc_id=origin.id) }}">{{ icon('people') }}在原文上改给谁看</a>{% endif %}
+        {% for how, words in asks %}<form method="post" action="{{ url_for('library.ask_tidy', doc_id=doc.id) }}">{{ csrf() }}<input type="hidden" name="how" value="{{ how }}"><button class="m-act">{{ icon('bulb' if how == 'ask' else 'close') }}{{ words }}</button></form>{% endfor %}
+        {% if books and not origin and not doc.shelved_at %}<details class="facet put-away" name="facet"><summary class="m-act">{{ icon('archive') }}收起来</summary>
+          <form method="post" action="{{ url_for('library.put_away', doc_id=doc.id) }}">{{ csrf() }}<input type="hidden" name="away" value="1"><button>只收原文</button><button name="pages" value="1">连拆出来的 {{ books|length }} 篇一起</button></form></details>
+        {% else %}<form method="post" action="{{ url_for('library.put_away', doc_id=doc.id) }}">{{ csrf() }}<input type="hidden" name="away" value="{{ '0' if doc.shelved_at else '1' }}"><button class="m-act">{{ icon('undo' if doc.shelved_at else 'archive') }}{{ '放回来' if doc.shelved_at else '收起来' }}</button></form>{% endif %}{% endif %}
       </div>
       {% if revs|length > 1 %}<details class="fold panel"><summary><b>旧版</b><span class="num">{{ revs|length }}</span>{{ icon('down') }}</summary><div class="fold-in"><ol class="lib-revs">{% for item in revs %}<li><a href="{{ url_for('library.show', doc_id=doc.id, rev=item.rev) }}"{% if item.rev == doc.rev %} aria-current="true"{% endif %}>第 {{ item.rev }} 版</a><span>{{ item.writer }}{% if item.via == 'cli' %}<em class="ai-tag">经 AI</em>{% endif %}</span><time>{{ item.created_at|date }}</time></li>{% endfor %}</ol></div></details>{% endif %}
     </div>
