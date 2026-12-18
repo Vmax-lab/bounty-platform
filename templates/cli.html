@@ -48,6 +48,12 @@ mission wrap                              # 该收尾的事，各用哪条命令
 mission work --period month               # 大家这个月的工作量；加 --user 看一个人的每一笔
 mission members                           # 成员编号，点名、指定人时用</code></pre>
     <p>发布和拆分工时用 <code>--brief</code> 写一句大家看得懂的话，页面先显示这一句；用命令行发的评论收在「工作记录」里，每条算一份进展。只给几个人看的任务，加 <code>--viewer 成员编号</code>。</p>
+    <h3>附件</h3>
+    <pre><code>mission task create --input task.json --attach 现场.pdf   # 发布时带上，--attach 可以写几次；task split 也能用
+mission attach 28 记录.docx 数据.csv       # 给已有的任务补
+mission attachment get 9 --out ~/Downloads  # 下载原件，编号在 task show 里
+mission attachment remove 9                # 删掉，7 天内能在网页上恢复</code></pre>
+    <p>单个最大 20 MB，一个任务最多 20 个。图书管理员会整理进资料；私密任务的只存着，不整理。密码和密钥别放。</p>
     <p>发布、修改、加入大任务、拆分工、验收、收一期和延期也都有对应命令，见 <a href="{{ repo }}/blob/main/docs/CLI.md">完整命令说明</a>。</p>
   </section>
   <section class="panel" id="talk">
@@ -80,7 +86,11 @@ mission ask '托盘的尺寸定下来了吗'          # 问图书管理员，它
 mission --server {{ site }} librarian --key-file librarian.key \
   --llm http://127.0.0.1:8080/v1 --model qwen \
   --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding</code></pre>
-    <p>模型接口要支持工具调用。机器主动来取问题，不用对外开端口；规矩和权限都在网站这边，换模型只改这条命令。后两个参数是小的向量模型，有它就能按意思找，没有也能用。钥匙只能取问题和交回答。</p>
+    <p>模型接口要支持工具调用。机器主动来取问题，不用对外开端口；规矩和权限都在网站这边，换模型只改这条命令。后两个参数是小的向量模型，有它就能按意思找，没有也能用。钥匙只能取问题、交回答，和存取、整理附件。</p>
+    <h3>存附件、整理附件</h3>
+    <pre><code># 在同一台机器上一直开着，不用显卡；刚取来的放「暂存」，整理完挪到「归档」
+mission --server {{ site }} keeper --key-file librarian.key --dir ~/mission-files</code></pre>
+    <p>上面图书管理员那条命令再加 <code>--files ~/mission-files</code>，它就会读附件里的文字，写好标题和摘要存成资料。两个分开跑：图书管理员停了，附件照样能存能取。</p>
   </section>
   <section class="panel" id="ai">
     <h2>6. 交给 AI</h2>

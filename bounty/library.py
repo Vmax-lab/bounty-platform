@@ -37,8 +37,8 @@ SECRETS = [
 ADDRESS = re.compile(r'(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])')
 
 
-def check_secrets(text):
-    """像密码、密钥、公网地址的不收。只报行号和种类，不回显原文。局域网地址（机械臂、相机这类）照收。"""
+def spot(text):
+    """第一处像密码、密钥、公网地址的：(第几行, 种类)；没有就是 None。局域网地址（机械臂、相机这类）不算。"""
     for number, line in enumerate(text.splitlines(), 1):
         kind = next((name for name, pattern in SECRETS if pattern.search(line)), None)
         if not kind:
@@ -49,7 +49,15 @@ def check_secrets(text):
                 except ValueError:
                     pass
         if kind:
-            raise InvalidAction(f'第 {number} 行像是{kind}，没有保存。改成写它放在哪、找谁要，再传一次。')
+            return number, kind
+    return None
+
+
+def check_secrets(text):
+    """像密码、密钥、公网地址的不收。只报行号和种类，不回显原文。"""
+    found = spot(text)
+    if found:
+        raise InvalidAction(f'第 {found[0]} 行像是{found[1]}，没有保存。改成写它放在哪、找谁要，再传一次。')
 
 
 def _text(value, label, limit):
@@ -68,13 +76,15 @@ def rules():
 
 # ---------------- 读 ----------------
 def select(db, viewer, full=True):
-    """这个人看得到的资料；任务的上下文跟着任务走，回收站里的不算。项目名以任务现在的为准。只列目录时正文取开头一截。"""
+    """这个人看得到的资料；任务的上下文跟着任务走，回收站里的不算。从附件整理来的，任务改成私密后也只给看得到任务的人。
+    项目名以任务现在的为准。只列目录时正文取开头一截。"""
     return f'''SELECT d.id,d.project,d.task_id,d.folder,d.title,{'d.body' if full else 'SUBSTR(d.body,1,1200) body'},LENGTH(d.body) size,d.rev,d.user_id,d.via,
             d.created_at,d.updated_at,d.updated_by,d.shelved_at,COALESCE(r.project,d.project,'') shelf,t.title task_title,t.brief task_brief,t.kind task_kind,
             w.name writer,o.name author FROM docs d
         LEFT JOIN tasks t ON t.id=d.task_id LEFT JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
         JOIN users w ON w.id=d.updated_by JOIN users o ON o.id=d.user_id
-        WHERE (d.task_id IS NULL OR (t.deleted_at IS NULL AND r.deleted_at IS NULL)) AND {private.see(db, viewer, 'd.task_id')}'''
+        WHERE (d.task_id IS NULL OR (t.deleted_at IS NULL AND r.deleted_at IS NULL)) AND {private.see(db, viewer, 'd.task_id')}
+            AND {private.see(db, viewer, '(SELECT f.task_id FROM attachments f WHERE f.doc_id=d.id)')}'''
 
 
 def headline(body, limit=70):
@@ -239,8 +249,8 @@ def save(path, user_id, body, title=None, project=None, task_id=None, doc_id=Non
             project = _text(project, '项目', 60)
         if not on_task:
             shelf, folder = old['shelf'] if old else project, old['folder'] if old else _folder(folder)
-            twin = db.execute("SELECT id FROM docs WHERE task_id IS NULL AND COALESCE(project,'')=? AND folder=? AND title=? AND id<>?",
-                              (shelf, folder, title, old['id'] if old else 0)).fetchone()
+            twin = db.execute(f"SELECT id FROM ({select(db, user_id, False)}) WHERE task_id IS NULL AND shelf=? AND folder=? AND title=? AND id<>?",
+                              (shelf, folder, title, old['id'] if old else 0)).fetchone()   # 看不到的不提
             if twin:
                 raise InvalidAction(f'「{shelf}」里已经有一篇同名的（资料 {twin[0]}），改那一篇就行。')
         stamp = now()
@@ -257,6 +267,17 @@ def save(path, user_id, body, title=None, project=None, task_id=None, doc_id=Non
                        (title, body, via, stamp, user_id, old['id']))
             _keep(db, old['id'])
         return old['id']
+
+
+def add(db, user_id, project, folder, title, body):
+    """图书管理员整理好的存成一篇，算传文件的人写的；同名就在标题后加编号。"""
+    folder, taken = _folder(folder), {row[0] for row in db.execute("SELECT title FROM docs WHERE task_id IS NULL AND COALESCE(project,'')=?", (project or '',))}
+    title = next(name for name in (title, *(f'{title} ({n})' for n in range(2, len(taken) + 3))) if name not in taken)
+    stamp = now()
+    made = db.execute('''INSERT INTO docs (project,folder,title,body,user_id,via,created_at,updated_at,updated_by) VALUES (?,?,?,?,?,'cli',?,?,?)''',
+                      (project or None, folder, title, _text(body, '正文', BODY_LIMIT), user_id, stamp, stamp, user_id)).lastrowid
+    _keep(db, made)
+    return made
 
 
 def shelve(path, user_id, doc_id, away=True):
@@ -276,7 +297,7 @@ def carry(db, task_id, follow):
 
 # ---------------- 页面 ----------------
 def install(app):
-    from . import librarian   # 它要用这里的读写，放在装页面时再引入
+    from . import attach, librarian   # 它们要用这里的读写，放在装页面时再引入
     path = app.config['DATABASE']
     page = Blueprint('library', __name__, url_prefix='/library')
 
@@ -287,7 +308,7 @@ def install(app):
 
     def projects(db):
         return [row[0] for row in db.execute(f'''SELECT DISTINCT project FROM tasks t WHERE project IS NOT NULL AND deleted_at IS NULL
-            AND {private.see(db, g.user['id'])} UNION SELECT DISTINCT project FROM docs WHERE project IS NOT NULL ORDER BY 1''')]
+            AND {private.see(db, g.user['id'])} UNION SELECT project FROM ({select(db, g.user['id'], False)}) WHERE project IS NOT NULL ORDER BY 1''')]
 
     @page.get('')
     def board():
@@ -308,7 +329,8 @@ def install(app):
             back = backlinks(db, doc, g.user['id'])
             known = {doc_id} | {row['id'] for row in [*back, *links(db, doc, g.user['id'])]}   # 已经连着的不重复推荐
             alike = [item for item in nearby.alike(db, librarian.holdings(db), ('doc', doc_id)) if item['ref'][0] != 'doc' or item['ref'][1] not in known]
-            return render_template('library_doc.html', doc=doc, body=readable(db, doc, g.user['id']), revs=history(db, doc_id), backlinks=back, alike=alike)
+            return render_template('library_doc.html', doc=doc, body=readable(db, doc, g.user['id']), revs=history(db, doc_id), backlinks=back, alike=alike,
+                                   files=attach.of_doc(db, doc_id, g.user['id']))
 
     def editor(status=200, **values):
         with connect(path) as db:
@@ -333,7 +355,7 @@ def install(app):
         if request.method == 'GET' and source.get('ask', '').isdigit():   # 把图书管理员的回答存下来，先让人改一遍
             with connect(path) as db:
                 item = librarian.one(db, int(source['ask']))
-            if item and item['answer']:
+            if item and item['answer'] and not item['closed']:
                 values.update(title=item['question'][:TITLE_LIMIT], project=item['project'], body=item['answer'])
         if request.method == 'POST':
             try:

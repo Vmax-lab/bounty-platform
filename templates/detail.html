@@ -8,9 +8,10 @@
 {% from 'components/work.html' import rich_body, piece_row, result_item %}
 {% from 'components/plain.html' import faces, lock %}
 {% from 'components/art.html' import wave, big_sea, flow %}
+{% from 'components/files.html' import picker, file_row %}
 {% block title %}{{ plain_title(task) }} · 結 YUI{% endblock %}
 {% block body_class %}page-detail{% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='work.js') }}" defer></script>{% if shame_active or (shame_can_manage and shame_candidates) %}<script src="{{ url_for('static', filename='shame.js') }}" defer></script>{% endif %}{% endblock %}
+{% block scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='files.css') }}"><script src="{{ url_for('static', filename='files.js') }}" defer></script><script src="{{ url_for('static', filename='work.js') }}" defer></script>{% if shame_active or (shame_can_manage and shame_candidates) %}<script src="{{ url_for('static', filename='shame.js') }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 {% set key = medal_key(task) %}
 {% set owner = task.owner_id == g.user.id %}
@@ -215,6 +216,7 @@
         <label>截止<small>不填就和大任务一样</small><input type="datetime-local" name="deadline" value="{{ old.get('deadline', '') }}"></label>
       </div>
       <textarea class="short" name="note" maxlength="10000" placeholder="补充说明（可不填）" aria-label="说明">{{ old.get('note', '') }}</textarea>
+      <div class="field"><span>附件<small>一次拆几份时，每份都看得到</small></span>{{ picker(attached, secret=chosen is not none) }}</div>
       <div class="m-row"><button class="btn btn-sm">{{ icon('plus') }}拆出来</button><small>你拆的由你验收，{{ task.owner_name }} 也能验收。</small></div>
     </form></div></details>
   {% endif %}
@@ -222,6 +224,11 @@
   {# ---------- 想细看的 ---------- #}
   <div class="folds" id="work" data-folds>
     {% if work.results %}{% call fold('results', '成果', work.results|length, open=(task.status == 'done')) %}<ol class="results">{% for item in work.results %}{{ result_item(item) }}{% endfor %}</ol>{% endcall %}{% endif %}
+
+    {% if files or files_dropped or (files_add and task.status != 'done') %}{% call fold('files', '附件', files|length, files|map(attribute='name')|join('、') if files else '还没有，要用的文件放这里') %}
+      <ul class="file-list" data-files-list>{% for item in files %}{{ file_row(item) }}{% endfor %}{% for item in files_dropped %}{{ file_row(item) }}{% endfor %}</ul>
+      {% if files_add %}<form class="files-more" method="post" action="{{ url_for('files.add', task_id=task.id) }}" data-files-bind>{{ csrf() }}{{ picker(secret=chosen is not none, field='ids') }}<button class="btn btn-sm" data-bind-again hidden>加到任务上</button></form>{% endif %}
+    {% endcall %}{% endif %}
 
     {% if context and (context.own or context.big or context.docs) %}{% call fold('context', '上下文', peek='接着做之前先看这里') %}
       {% for doc, label in [(context.own, '这件事的'), (context.big, '大任务的')] if doc %}

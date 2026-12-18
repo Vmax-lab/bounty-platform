@@ -45,6 +45,14 @@ Docker 网络内检查实际镜像、数据库升级、业务计数、健康与�
 请求写入，保留当前数据并报错，先核对新写入，禁止拿旧备份直接覆盖。身份、GPU 平台和节点
 均不参与。日常备份定时器不处理这里的回退资料，维护者按需要保留最近可用的回退版本。
 
+恢复访问之后尽量往前修，不要退到没有附件功能的版本：旧代码不知道资料来自哪个附件，任务改成私密后，
+由它的附件整理成的资料会重新对所有成员可见。一定要退，先查有没有这样的资料，有就不要恢复访问：
+
+```sql
+SELECT a.doc_id FROM attachments a JOIN tasks t ON t.id=a.task_id JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+WHERE a.doc_id IS NOT NULL AND (r.private=1 OR t.deleted_at IS NOT NULL);
+```
+
 ## CI 离线构建输入
 
 `requirements-cloud.txt` 将公共包固定到审查过的源码提交。准备普通依赖的 Linux wheel，并从该同一提交构建公共包（纯 Python）：

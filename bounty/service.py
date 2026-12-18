@@ -442,6 +442,9 @@ def choose_viewers(db, task, user_id, private, viewers):
     old = privacy.people(db, task['id'])
     privacy.choose(db, task['id'], private, [person['id'] for person in pick_people(db, viewers)])
     new = privacy.people(db, task['id'])
+    if new and not old:
+        from . import attach
+        attach.check_secret(db)
     if [person['id'] for person in old or ()] == [person['id'] for person in new or ()] and bool(old) == bool(new):
         return ''
     if not new:   # 公开以后，它用的标签也进团队的标签表

@@ -264,6 +264,23 @@ mission doc sync --yes                             # 以后：把记住的文件
 - 两边都改过的不动，会告诉你怎么看线上那一版；并好后加 `--mine` 用本地的，线上的旧版还能找回。本地删掉的只提醒，不收线上的。
 - 对应关系记在 `~/.config/mission/library.json`，不往笔记里写东西。`--forget` 不再对这个文件夹。
 
+### 附件
+
+```bash
+mission task create --input task.json --attach 现场.pdf --attach 尺寸.xlsx   # 发布时带上
+mission task split 15 --title '量托盘' --tag 测量 --kind light-normal --attach 照片.zip
+mission attach 28 记录.docx 数据.csv               # 给已有的任务补
+mission task show 28                              # 附件的编号、状态和整理成的资料
+mission attachment get 9 --out ~/Downloads        # 下载原件；写文件夹就用原来的名字，不覆盖已有的
+mission attachment remove 9                       # 删掉，7 天内能在网页上恢复
+```
+
+- 单个最大 20 MB，一个任务最多 20 个，空文件不收。传一半断了会接着传；有一个文件不合格，就都不传。
+- 文本文件上传前在本机查密码、密钥和公网地址，有就不传，只说第几行。Word、PDF 这类和压缩包在本机不查，传之前自己看一遍。
+- 附件会从网站挪到存文件的机器上，图书管理员读出文字，写好标题和摘要，存成一篇资料；正文是原文摘录，不改写；很长的日志里只有数字不同的行会收起来，写明省了几行。能读文本和代码、Word、PPT、Excel、网页，PDF 要那台机器装了 `pdftotext`；图片和扫描件没有文字，只存原件。
+- 下载时原件不在网站上，命令会请机器送回来并等着（`--max-wait`，默认 180 秒）。机器不在就先记下，它回来会送，过一阵再运行一次。
+- 私密任务的附件留在网站，不整理，只有看得到任务的人能下载。
+
 ## 图书管理员
 
 ```bash
@@ -302,15 +319,34 @@ mission --server https://mission.example.test librarian --key-file librarian.key
 - 它闲着的时候把新写的和改过的内容一批批算好，有人提问就先让开。Mission 只存每段文字的编码，不改正文。私密任务和只自己看的手帳不算。
 - 向量接口用 OpenAI 兼容的 `/embeddings`（llama.cpp 加 `--embeddings --pooling last`）。试过 Qwen3-Embedding-0.6B，模型约 640 MB，显存不到 3 GB。换 `--embed-model` 会全部重算，所以几台机器要用同一个。向量模型没开或者坏了，照旧按字搜。
 
-其他要知道的：
+### 存附件、整理附件
 
-- 规矩、工具和权限都在 Mission 里，这条命令只在网站和模型之间转手，不读本机文件，也不执行模型说的命令。网站更新了，它不用跟着更新；换模型只改这条命令。
+附件由保管员取来存好。它不用显卡，和图书管理员用同一把钥匙，两个分开跑：显卡让出去、图书管理员停了，附件照样能存能取。
+
+```bash
+mission --server https://mission.example.test keeper --key-file librarian.key --dir ~/mission-files
+```
+
+图书管理员那条命令再加上 `--files ~/mission-files`（和 `--dir` 写同一个文件夹），就会顺手整理附件：先答问题，再整理附件，最后才算编码。
+
+- 刚取来的在 `暂存/`，整理完挪到 `归档/<项目>/<文件夹>/`；没有文字的和像有密码的不整理，直接放进 `归档/<项目>/`。文件名前面是附件编号，别改，找的时候靠它。要备份就备份整个文件夹。
+- 磁盘剩不到 5 GB 就先不取，清出地方会接着取。断了从已有的大小接着传，大小对上了网站才删自己那份。
+- 一个文件夹只给一个网站用，同时只能跑一个保管员，靠里面的 `.网站` 认。换了网站或数据库就换个空文件夹。编号一样、名字或大小对不上的旧文件挪到 `对不上/`，不删。
+- 有人要下载而这里没找到原件时，网站只标「没找到」。硬盘挂回来以后，再点一次下载就会送。
+- 附件只存放和抽文字，不执行。抽文字时限制解压大小，读不了的当没有文字。`pdftotext` 没装，PDF 就只存原件。
+- 模型只写标题、文件夹、摘要和要点；写错了让它重来一次，还不行就放回去，最多试三次。模型没开或正在加载时先不取，不算次数。
+- `--interval` 是多久看一次，默认 10 秒；`--once` 只看一次就退出。
+- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
+
+### 其他要知道的
+
+- 规矩、工具和权限都在 Mission 里，这条命令只在网站和模型之间转手，也不执行模型说的命令；本机文件只读 `--files` 指的那个文件夹。网站更新了，它不用跟着更新；换模型只改这条命令。
 - 机器主动来取问题，Mission 不连这台机器，也不需要对外开端口。
 - 模型接口用 OpenAI 兼容的 `/chat/completions`，要支持工具调用（llama.cpp 加 `--jinja`，vLLM 和 SGLang 要打开对应的工具解析）。
 - `--llm` 只收本机地址；模型在别的机器上要加 `--remote-llm`，资料会发过去。
 - `--budget` 是一次对话最多多少字，默认 90000，超过就先收起最早查到的；`--think` 让模型先想再答；`--interval` 是没有问题时多久看一次，默认 10 秒；`--once` 处理一个就退出。
 - 模型出错时问题马上放回去重排，10 分钟没动静也会放回去，最多试三次。
-- 钥匙只能取问题、查大家都能看的内容、交回答，别的接口都用不了；成员自己的登录也不能替它交回答。钥匙不要贴进对话或寄合，丢了就重新生成一把。
+- 钥匙只能取问题、查大家都能看的内容、交回答，和存取、整理附件，别的接口都用不了；成员自己的登录也不能替它交回答。钥匙不要贴进对话或寄合，丢了就重新生成一把。
 
 ## AI 和脚本约定
 
@@ -373,6 +409,11 @@ mission task create --input - --json < task.json
 | `GET/POST /asks`、`GET /asks/{id}` | 问图书管理员：question，可选 project、after（接着哪一问）；返回状态 waiting/doing/done/failed、查过什么 trail 和出处 sources |
 | `POST /docs/index` | 跑向量模型的机器用：交回算好的编码 done，返回下一批段落 pieces 和还剩几段 left |
 | `POST /asks/next`、`POST /asks/{id}/step`、`/release`、`/answer` | 跑模型的机器用：取一个问题（返回 messages、tools）；替它查（calls，返回 results 和还能不能再查 more）；放回去；交回答（answer、model） |
+| `POST /attachments`、`POST /attachments/{id}/bytes?at=N` | 传附件：先报 name、size，返回 id、got、chunk；再一块块传（`application/octet-stream`，一块最多 96 KB），位置对不上返回 409 和 got，从 got 接着传 |
+| `GET /attachments/{id}`、`GET /attachments/{id}/bytes?at=N`、`POST /attachments/{id}/want` | 状态；取一块（响应头 `X-Size` 是总大小）；原件不在网站时请机器送回来，返回 here、keeper（机器在不在） |
+| `DELETE /attachments/{id}`、`POST /attachments/{id}/restore`、`POST /tasks/{id}/attachments` | 删掉、恢复；给已有的任务补附件（ids）。`POST /tasks` 和 `/pieces` 也收 `attachments`（编号列表） |
+| `POST /keeper/next`、`GET/POST /keeper/{id}/bytes`、`POST /keeper/{id}/stored`、`/gone` | 存文件的机器用：问有什么要取、要送、要删（room 是还能放多少字节）；取和送；收齐了；删掉了 |
+| `POST /filing/next`、`POST /filing/{id}/text`、`/done`、`/release` | 整理附件用：取一个；交摘录 text 和全文字数 total，返回 messages、tools；交 title、folder、summary、points，返回 doc_id；放回去 |
 | `POST /tasks/{id}/clap` | 鼓掌 |
 | `GET /news` | 新动静；`after` 填上次的 `cursor`，返回 items（寄合）、notices（任务、到期、手帳）和新的 cursor |
 | `GET /inbox` | 只有寄合未读，给 0.2 及以前的命令行用 |

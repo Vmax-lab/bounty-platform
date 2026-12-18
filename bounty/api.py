@@ -4,13 +4,14 @@ import sqlite3
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import archive, cli_auth, discover, extend, librarian, library, nearby, news, notes, private, progress, stages, tags, talk, teams, work, wrapup
+from . import archive, attach, cli_auth, discover, extend, librarian, library, nearby, news, notes, private, progress, stages, tags, talk, teams, work, wrapup
 from .db import connect
 from .service import InvalidAction, act, clap, create_task, edit_task, now, STATUSES
 
 api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
 SHORT_TITLE = 30   # 标题不超过这么多字，就当它本身是一句人话
-MACHINE = {f'mission_api.{name}' for name in ('doc_index', 'ask_next', 'ask_step', 'ask_release', 'ask_answer')}   # 只给图书管理员用，成员的凭据不行
+MACHINE = {f'mission_api.{name}' for name in ('doc_index', 'ask_next', 'ask_step', 'ask_release', 'ask_answer',
+           'keeper_next', 'keeper_read', 'keeper_write', 'keeper_stored', 'keeper_gone', 'filing_next', 'filing_text', 'filing_done', 'filing_release')}   # 只给图书管理员用，成员的凭据不行
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
 
 
@@ -34,12 +35,12 @@ def authenticate():
     if token.startswith(librarian.KEY) or request.endpoint in MACHINE:
         if len(token) > 2048 or not librarian.holds_key(database(), current_app.config['SECRET_KEY'], token):
             return failure('unauthorized', '图书管理员的钥匙不对，或者已经换过了。用 mission librarian-key 重新生成一把。', 401)
-        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取问题和交回答。', 403)
+        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取问题、交回答、存取和整理附件。', 403)
     # Cookie sessions alone never authorize API writes, so cross-site forms cannot act as the CLI.
     g.user = provider['authenticate'](token) if provider and 0 < len(token) <= 2048 else None
     if not g.user:
         return failure('unauthorized', '请运行 mission login 登录，或重新生成命令行访问凭据。', 401)
-    for key in ('task_id', 'topic_id', 'delivery_id'):
+    for key in ('task_id', 'topic_id', 'delivery_id', 'file_id'):
         if request.view_args and key in request.view_args:
             integer(request.view_args[key], key)
     g.cli_token = token
@@ -49,6 +50,16 @@ def authenticate():
 @api.errorhandler(InvalidAction)
 def invalid(error):
     return failure('invalid_action', str(error), 400)
+
+
+@api.errorhandler(attach.Missing)
+def missing(error):
+    return failure('http_error', str(error), 404)
+
+
+@api.errorhandler(attach.Offset)
+def offset(error):
+    return jsonify(ok=False, error=dict(code='offset', message=str(error), got=error.got), data=dict(got=error.got)), 409
 
 
 @api.errorhandler(HTTPException)
@@ -129,6 +140,7 @@ def detail(task_id):
         context = library.for_task(db, result, g.user['id'])
         result['context'] = dict(task=context['own'] and doc_json(context['own'], True), big_task=context['big'] and doc_json(context['big'], True),
                                  project_docs=[doc_json(doc) for doc in context['docs']])
+        result['attachments'] = attach.for_task(db, result, g.user['id'])
     return result
 
 
@@ -310,8 +322,16 @@ def publish():
     values['join_self'] = '1' if data.get('join_self') else ''
     values.update(who_sees(data))
     say_it_plainly(values['title'], values.get('brief'))
+    files = attach.numbers(data.get('attachments', []))
+    attach.ready(database(), g.user['id'], files, bool(values.get('private')))
     task_id = create_task(database(), g.user['id'], values, timezone.utc)
-    return ok(detail(task_id), 201)
+    return ok(carrying(files, task_id), 201)
+
+
+def carrying(files, task_id):
+    """任务建好后挂上附件；挂不上也不拆任务，在返回里说一声。"""
+    trouble = attach.bind_new(database(), g.user['id'], files, task_id)
+    return dict(detail(task_id), **(dict(attachments_error=trouble) if trouble else {}))
 
 
 def who_sees(data):
@@ -415,8 +435,10 @@ def split(task_id):
     values = {key: text(data, key) for key in ('title', 'brief', 'place', 'note', 'tag', 'kind')}
     say_it_plainly(values['title'], values['brief'])
     values['deadline'] = deadline(data, optional=True)
+    files = attach.numbers(data.get('attachments', []))
+    attach.ready(database(), g.user['id'], files, big=task_id)
     piece_id = teams.split(database(), task_id, g.user['id'], values, timezone.utc)
-    return ok(detail(piece_id), 201)
+    return ok(carrying(files, piece_id), 201)
 
 
 @api.delete('/tasks/<int:task_id>')
@@ -560,7 +582,7 @@ def doc_shelve(doc_id):
 
 
 def ask_json(row):
-    return {key: row[key] for key in ('id', 'thread_id', 'question', 'project', 'state', 'trail', 'answer', 'sources', 'model', 'user_name', 'created_at', 'answered_at')}
+    return {key: row[key] for key in ('id', 'thread_id', 'question', 'project', 'state', 'trail', 'answer', 'closed', 'sources', 'model', 'user_name', 'created_at', 'answered_at')}
 
 
 @api.get('/asks')
@@ -623,6 +645,107 @@ def ask_answer(ask_id):
     data = payload()
     librarian.answer(database(), ask_id, text(data, 'answer'), text(data, 'model'))
     return ok(dict(id=ask_id, answered=True))
+
+
+# ---------------- 附件 ----------------
+def since():
+    return integer(request.args.get('at', '0'), 'at', minimum=0)
+
+
+@api.post('/attachments')
+def file_begin():
+    data = payload()
+    return ok(attach.begun(attach.begin(database(), g.user['id'], data.get('name'), data.get('size'))), 201)
+
+
+@api.post('/attachments/<int:file_id>/bytes')
+def file_write(file_id):
+    got = attach.put(database(), g.user['id'], file_id, since(), request.get_data())
+    return ok(dict(got=got, done=attach.status(database(), g.user['id'], file_id)['here']))
+
+
+@api.get('/attachments/<int:file_id>/bytes')
+def file_read(file_id):
+    return attach.download(*attach.piece(database(), g.user['id'], file_id, since()))
+
+
+@api.get('/attachments/<int:file_id>')
+def file_status(file_id):
+    return ok(attach.status(database(), g.user['id'], file_id))
+
+
+@api.post('/attachments/<int:file_id>/want')
+def file_want(file_id):
+    return ok(attach.want(database(), g.user['id'], file_id))
+
+
+@api.delete('/attachments/<int:file_id>')
+def file_drop(file_id):
+    row = attach.drop(database(), g.user['id'], file_id)
+    return ok(dict(id=file_id, deleted=True, restorable=row['task_id'] is not None, trash_days=archive.TRASH_DAYS))
+
+
+@api.post('/attachments/<int:file_id>/restore')
+def file_restore(file_id):
+    attach.restore(database(), g.user['id'], file_id)
+    return ok(attach.status(database(), g.user['id'], file_id))
+
+
+@api.post('/tasks/<int:task_id>/attachments')
+def file_bind(task_id):
+    attach.bind(database(), g.user['id'], attach.numbers(payload().get('ids')), task_id)
+    return ok(dict(attachments=detail(task_id)['attachments']), 201)
+
+
+# 下面的也凭图书管理员的钥匙。keeper 存取文件，filing 整理
+@api.post('/keeper/next')
+def keeper_next():
+    return ok(attach.keeper_next(database(), integer(payload().get('room'), 'room', minimum=0)))
+
+
+@api.get('/keeper/<int:file_id>/bytes')
+def keeper_read(file_id):
+    return attach.download(*attach.keeper_read(database(), file_id, since()))
+
+
+@api.post('/keeper/<int:file_id>/bytes')
+def keeper_write(file_id):
+    got, done = attach.keeper_write(database(), file_id, since(), request.get_data())
+    return ok(dict(got=got, done=done))
+
+
+@api.post('/keeper/<int:file_id>/stored')
+def keeper_stored(file_id):
+    attach.keeper_stored(database(), file_id, integer(payload().get('size'), 'size', minimum=0))
+    return ok(dict(id=file_id, stored=True))
+
+
+@api.post('/keeper/<int:file_id>/gone')
+def keeper_gone(file_id):
+    attach.keeper_gone(database(), file_id)
+    return ok(dict(id=file_id, gone=True))
+
+
+@api.post('/filing/next')
+def filing_next():
+    return ok(dict(next=attach.filing_next(database())))
+
+
+@api.post('/filing/<int:file_id>/text')
+def filing_text(file_id):
+    data = payload()
+    return ok(attach.filing_text(database(), file_id, data.get('text'), data.get('total')))
+
+
+@api.post('/filing/<int:file_id>/done')
+def filing_done(file_id):
+    data = payload()
+    return ok(attach.filing_done(database(), file_id, data.get('title'), text(data, 'folder'), text(data, 'summary'), data.get('points', [])))
+
+
+@api.post('/filing/<int:file_id>/release')
+def filing_release(file_id):
+    return ok(dict(attach.filing_release(database(), file_id), id=file_id))
 
 
 # ---------------- 手帳 ----------------

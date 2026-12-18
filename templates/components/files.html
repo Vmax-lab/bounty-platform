@@ -1,0 +1,32 @@
+{% from 'components/icon.html' import icon %}
+{% from 'components/ui.html' import csrf %}
+
+{# 一页纸：颜色和图案按扩展名（files.css），传的时候从下往上填满 #}
+{% macro sheet(name) -%}<span class="sheet" data-ext="{{ name.rsplit('.', 1)[-1]|lower if '.' in name }}" aria-hidden="true"><i></i></span>{%- endmacro %}
+
+{# 正在传的一行。脚本拿空的这一行当模子；表单没过、重新填时，已经传好的几份也这样列着 #}
+{% macro picked(field, item=none) -%}
+<li class="file{{ ' ok' if item }}" data-picked{% if item %} data-id="{{ item.id }}" data-size="{{ item.size }}"{% endif %}>{{ sheet(item.name if item else '') }}<span class="file-text"><b>{{ item.name if item }}</b><small>{% if item %}{{ item.size|filesize }} · 传好了{% endif %}</small></span>
+  <button type="button" class="btn btn-line btn-sm" data-retry hidden>重试</button><button type="button" class="icon-btn" data-remove aria-label="去掉{{ ' ' ~ item.name if item }}">{{ icon('close') }}</button>{% if item %}<input type="hidden" name="{{ field }}" value="{{ item.id }}">{% endif %}</li>
+{%- endmacro %}
+
+{# 选文件或拖进来，选了就传。secret：none 是跟着表单里「谁能看到」变 #}
+{% macro picker(attached=(), secret=none, field='attachments') -%}
+<div class="files" data-files data-field="{{ field }}" data-size="{{ attach_limits.size }}" data-count="{{ attach_limits.count }}">
+  <ul class="file-list" data-files-picked>{% for item in attached %}{{ picked(field, item) }}{% endfor %}</ul>
+  <div class="drop" data-drop hidden><label class="btn btn-line btn-sm"><input type="file" multiple>{{ icon('plus') }}选文件</label><span class="drop-say">或拖到这里</span><span class="drop-art" aria-hidden="true"><i class="sheet" data-ext="csv"></i><i class="sheet" data-ext="png"></i><i class="sheet" data-ext="md"></i></span></div>
+  <noscript><small>浏览器关着脚本，传不了文件；可以用<a href="{{ url_for('mission_cli.access') }}#tasks">命令行</a>传。</small></noscript>
+  {% if secret is none or not secret %}<small class="files-open">图书管理员会整理进资料；密码和密钥别放。</small>{% endif %}{% if secret is none or secret %}<small class="files-shut">私密任务的附件只留在这里，不整理。</small>{% endif %}
+  <p class="sr-only" role="status" data-files-say></p>
+  <template>{{ picked(field) }}</template>
+</div>
+{%- endmacro %}
+
+{# 已经在任务上的一行：是什么、到哪一步了、下载。没有脚本时，下载是普通链接，删除和恢复是普通表单 #}
+{% macro file_row(item, manage=true) -%}
+<li class="file{{ ' dropped' if item.state == 'deleted' }}" data-file="{{ item.id }}" data-size="{{ item.size }}" data-name="{{ item.name }}">{{ sheet(item.name) }}<span class="file-text"><b title="{{ item.name }}">{{ item.name }}</b>
+  <small><span data-rest>{{ item.size|filesize }} · {{ item.user_name }}{% if item.from_big %} · 大任务的{% endif %}{% if manage %} · {% if item.wanted and not item.here %}{{ '正在取回' if item.keeper else '存文件的机器现在不在，回来就取' }}{% elif item.state == 'done' and item.doc_id %}<a href="{{ url_for('library.show', doc_id=item.doc_id) }}">{{ item.state_text }}</a>{% else %}<span data-state="{{ item.state }}">{{ item.state_text }}</span>{% if item.state == 'failed' and item.can_drop %} · <button class="file-again" form="refile-{{ item.id }}" aria-label="重新整理 {{ item.name }}">重新整理</button>{% endif %}{% endif %}{% elif item.task_title %} · 来自「<a href="{{ url_for('detail', task_id=item.task_id) }}">{{ item.task_title }}</a>」{% endif %}</span><span data-live role="status"></span></small></span>
+  {% if item.state == 'deleted' %}<form method="post" action="{{ url_for('files.bring_back', file_id=item.id) }}" data-files-form>{{ csrf() }}<button class="btn btn-line btn-sm" aria-label="恢复 {{ item.name }}">恢复</button></form>
+  {% else %}{% if manage and item.state == 'failed' and item.can_drop %}<form id="refile-{{ item.id }}" method="post" action="{{ url_for('files.file_again', file_id=item.id) }}" data-files-form hidden>{{ csrf() }}</form>{% endif %}<a class="btn btn-line btn-sm file-get" href="{{ url_for('files.whole', file_id=item.id) }}" data-get aria-label="下载 {{ item.name }}">{{ icon('download') }}<span>下载</span></a>
+  {% if manage and item.can_drop %}<form method="post" action="{{ url_for('files.remove_form', file_id=item.id) }}" data-files-form>{{ csrf() }}<button class="icon-btn" aria-label="删除 {{ item.name }}" title="删除，7 天内能恢复">{{ icon('trash') }}</button></form>{% endif %}{% endif %}</li>
+{%- endmacro %}

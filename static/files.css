@@ -1,0 +1,77 @@
+/* 附件：选文件、传的进度、任务页和资料页里的原件。一个文件是一页纸，颜色和图案看扩展名，传多少填多高。 */
+.files{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.files small{font-size:12.5px;line-height:1.6;color:var(--sub)}
+.files noscript a{color:var(--blue-text);text-decoration:underline}
+.files [hidden]{display:none}
+.editor:has(input[name=private][value="1"]:checked) .files-open,.editor:not(:has(input[name=private][value="1"]:checked)) .files-shut{display:none}
+
+/* 一页纸：右上角裁掉一块 */
+.sheet{--c:#61646F;--mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 38'%3E%3Ccircle cx='15' cy='21' r='6' fill='%23fff'/%3E%3C/svg%3E");position:relative;display:block;flex:none;width:30px;height:38px;border-radius:4px;background:var(--line-2);clip-path:polygon(0 0,66% 0,100% 26%,100% 100%,0 100%);overflow:hidden}
+.sheet>i,i.sheet::before{content:"";position:absolute;inset:0;background:var(--c);transform:scaleY(var(--p,1));transform-origin:bottom;transition:transform 260ms var(--arrive)}
+.sheet::after{content:"";position:absolute;inset:0;background:var(--mark) center/100% 100% no-repeat}
+/* 文字：线；表格：格子；图：日和山；幻灯：圆和线；代码：尖括号；压缩包：一串点 */
+.sheet:is([data-ext=txt],[data-ext=md],[data-ext=markdown],[data-ext=doc],[data-ext=docx],[data-ext=pdf],[data-ext=html],[data-ext=htm]){--c:var(--blue);--mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 38'%3E%3Cpath d='M7 17h16M7 23h16M7 29h9' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E")}
+.sheet:is([data-ext=pdf]){--c:var(--red)}
+.sheet:is([data-ext=csv],[data-ext=tsv],[data-ext=xls],[data-ext=xlsx]){--c:var(--green);--mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 38'%3E%3Cpath d='M7 15h7v7H7zM16 15h7v7h-7zM7 24h7v7H7zM16 24h7v7h-7z' fill='%23fff'/%3E%3C/svg%3E")}
+.sheet:is([data-ext=png],[data-ext=jpg],[data-ext=jpeg],[data-ext=gif],[data-ext=webp],[data-ext=svg],[data-ext=heic],[data-ext=mp4],[data-ext=mov]){--c:#F2B700;--mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 38'%3E%3Ccircle cx='10' cy='16' r='4.5' fill='%23fff'/%3E%3Cpath d='M0 38 15 22l15 12v4z' fill='%23fff'/%3E%3C/svg%3E")}
+.sheet:is([data-ext=ppt],[data-ext=pptx],[data-ext=key]){--c:var(--orange);--mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 38'%3E%3Ccircle cx='15' cy='19' r='6' fill='%23fff'/%3E%3Cpath d='M7 31h16' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E")}
+.sheet:is([data-ext=py],[data-ext=js],[data-ext=ts],[data-ext=c],[data-ext=h],[data-ext=cc],[data-ext=cpp],[data-ext=hpp],[data-ext=java],[data-ext=go],[data-ext=rs],[data-ext=sh],[data-ext=sql],[data-ext=json],[data-ext=yaml],[data-ext=yml],[data-ext=toml],[data-ext=ipynb],[data-ext=tex]){--c:var(--ink);--mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 38'%3E%3Cpath d='m12 17-5 6 5 6M18 17l5 6-5 6' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.sheet:is([data-ext=zip],[data-ext=rar],[data-ext="7z"],[data-ext=gz],[data-ext=tar],[data-ext=tgz]){--c:#9C6B3F;--mark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 38'%3E%3Cg fill='%23fff'%3E%3Ccircle cx='15' cy='11' r='3'/%3E%3Ccircle cx='15' cy='20' r='3'/%3E%3Ccircle cx='15' cy='29' r='3'/%3E%3C/g%3E%3C/svg%3E")}
+
+/* 一行一个文件 */
+.file{display:flex;align-items:center;gap:12px;min-height:58px;padding:9px 0;border-bottom:1px solid var(--line)}
+.file-list .file:last-child{border-bottom:0}
+.file-list:empty{display:none}
+.file-text{flex:1;min-width:0;display:grid;gap:1px}
+.file-text b{font-size:14px;line-height:1.5;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.file-text small{font-size:12.5px;line-height:1.55;color:var(--sub);overflow-wrap:anywhere}
+.file-text small a{color:var(--blue-text);font-weight:700;text-decoration:underline;text-underline-offset:3px}
+.file-again{padding:4px 0;border:0;background:none;color:var(--blue-text);font:inherit;font-weight:700;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.file>form{flex:none}
+.file>:is(.btn,.icon-btn),.file .icon-btn{flex:none}
+.file .icon-btn{width:36px;height:36px}
+.file .icon-btn svg{width:17px;height:17px}
+.file .btn svg{width:16px;height:16px}
+.file.bad small,.file :is([data-state=lost],[data-state=held]){color:var(--red-text);font-weight:700}
+.file.bad .sheet{--c:var(--red)}
+.file.dropped .sheet{opacity:.4}
+.file.dropped b{color:var(--sub);text-decoration:line-through}
+.file [data-live]:empty{display:none}
+.file:has([data-live]:not(:empty)) [data-rest]{display:none}
+/* 等机器送回来：这页纸轻轻浮着 */
+html:not([data-motion="off"]) .file.coming .sheet{animation:sheet-float 1.5s var(--arrive) infinite}
+@keyframes sheet-float{50%{transform:translateY(-5px)}}
+html:not([data-motion="off"]) .file.ok[data-fresh] .sheet{animation:sheet-in 340ms var(--pop)}
+@keyframes sheet-in{40%{transform:scale(1.18) rotate(-5deg)}}
+
+/* 选文件的地方 */
+.drop{position:relative;display:flex;align-items:center;gap:12px;min-height:72px;padding:14px 18px;border-radius:16px;background:var(--ground);box-shadow:inset 0 0 0 1.5px transparent;overflow:hidden}
+.drop.over{box-shadow:inset 0 0 0 2px var(--ink)}
+.drop label{position:relative;flex:none}
+.drop input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:0}
+.drop label:has(input:focus-visible){outline:2px solid var(--blue);outline-offset:3px}
+.drop-say{font-size:13px;font-weight:600;color:var(--sub)}
+.drop-art{position:absolute;right:22px;bottom:-12px;display:flex;pointer-events:none}
+.drop-art .sheet{width:42px;height:54px;margin-left:-10px;transition:transform 320ms var(--pop)}
+.drop-art .sheet:nth-child(1){transform:translateY(12px) rotate(-12deg)}
+.drop-art .sheet:nth-child(2){transform:translateY(3px)}
+.drop-art .sheet:nth-child(3){transform:translateY(10px) rotate(11deg)}
+.drop:is(:hover,.over) .sheet:nth-child(1){transform:translateY(4px) rotate(-16deg)}
+.drop:is(:hover,.over) .sheet:nth-child(2){transform:translateY(-7px)}
+.drop:is(:hover,.over) .sheet:nth-child(3){transform:translateY(2px) rotate(15deg)}
+@media(hover:none){.drop-say{display:none}}
+
+.files-more{display:grid;gap:8px}
+.files-more>.btn{justify-self:start}
+.files-more>[hidden]{display:none}
+.lib-files{padding-top:10px;border-top:1px solid var(--line)}
+.lib-files>b{font-size:13px}
+
+@media(max-width:600px){
+  .file{gap:10px}
+  .file .icon-btn,.file .file-get{width:44px;height:44px}
+  .file .file-get{padding:0}
+  .file .file-get span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .file>.btn:not(.file-get),.file>form>.btn,.drop label{height:44px}
+  .drop{padding:14px}
+}
