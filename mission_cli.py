@@ -2,6 +2,7 @@
 import argparse
 import getpass
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -14,13 +15,14 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.5.0'
+VERSION = '0.6.0'
 
 
 class CLIError(Exception):
     def __init__(self, message, code='client_error', exit_code=2, status=None):
         super().__init__(message)
         self.code, self.exit_code, self.status = code, exit_code, status
+        self.got = None   # 传附件时位置对不上，网站会说它收到了多少
 
 
 class Parser(argparse.ArgumentParser):
@@ -88,7 +90,8 @@ class Client:
         self.server, self.token, self.timeout = server, token, timeout
         self.opener = urllib.request.build_opener(NoRedirect())
 
-    def call(self, method, path, data=None):
+    def call(self, method, path, data=None, blob=None, raw=False):
+        """blob 是原样发出去的一块字节；raw 是要取回一块字节，返回 (内容, 整个文件多大)。"""
         if not self.token:
             raise CLIError('尚未登录，请运行 mission login，或设置 MISSION_TOKEN。', 'unauthorized', 3)
         headers = {'Authorization': 'Bearer ' + self.token, 'Accept': 'application/json',
@@ -97,6 +100,8 @@ class Client:
         if data is not None:
             body = json.dumps(data, ensure_ascii=False).encode('utf-8')
             headers['Content-Type'] = 'application/json'
+        elif blob is not None:
+            body, headers['Content-Type'] = blob, 'application/octet-stream'
         for attempt in range(2 if method == 'GET' else 1):
             try:
                 req = urllib.request.Request(self.server + '/api/v1' + path, data=body, headers=headers, method=method)
@@ -106,12 +111,15 @@ class Client:
                     response = error
                 with response:
                     status = response.code
-                    raw = response.read()
+                    content = response.read()
+                    size = response.headers.get('X-Size', '')
                 if method == 'GET' and status in (502, 503, 504) and attempt == 0:
                     time.sleep(.25)
                     continue
+                if raw and status == 200:
+                    return content, int(size) if size.isascii() and size.isdigit() else None
                 try:
-                    result = json.loads(raw)
+                    result = json.loads(content)
                 except (ValueError, UnicodeError):
                     result = None
                 if status >= 300 or not isinstance(result, dict) or result.get('ok') is not True or 'data' not in result:
@@ -124,7 +132,9 @@ class Client:
                     if method != 'GET' and (status >= 500 or not isinstance(result, dict) and status < 300):
                         message += ' 写入结果未知，请先查询任务；本命令没有自动重发。'
                         code, exit_code = 'outcome_unknown', 5
-                    raise CLIError(message, code, exit_code, status)
+                    failure = CLIError(message, code, exit_code, status)
+                    failure.got = error.get('got', result.get('got') if isinstance(result, dict) else None)
+                    raise failure
                 return result
             except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
                 if method == 'GET' and attempt == 0:
@@ -188,6 +198,89 @@ def viewer_flags(parser, edit=False):
                         help='能看到它的成员编号，可重复；写了就是私密的' + ('，会换掉原来的名单' if edit else ''))
 
 
+def attach_flag(parser):
+    parser.add_argument('--attach', action='append', metavar='文件', help='带上附件，可重复；图书管理员会整理进资料（私密任务的只存着，不整理）。密码和密钥别放')
+
+
+ATTACH_SIZE, ATTACH_COUNT = 20 * 1024 * 1024, 20   # 和网站一样，先在本机看一遍，免得传到一半才被拒
+
+
+def check_files(client, names):
+    """传之前全看一遍：有一个不行就都不传。返回要传的路径。"""
+    import mission_librarian
+    import mission_vault
+    if len(names) > ATTACH_COUNT:
+        raise CLIError(f'一个任务最多 {ATTACH_COUNT} 个附件，挑要紧的传，或者打成一个压缩包。', 'input_error')
+    paths, rules = [Path(name).expanduser() for name in names], None
+    for path in paths:
+        try:
+            if not path.is_file():
+                raise CLIError(f'没有这个文件：{path}', 'input_error')
+            size = path.stat().st_size
+            if not 0 < size <= ATTACH_SIZE:
+                raise CLIError(f'{path.name} 是空的，没有传。' if not size else f'{path.name} 超过 {ATTACH_SIZE >> 20} MB，没有传。拆小一点，或者放到别处再把位置写进任务。', 'input_error')
+            text = mission_librarian.decode(path.read_bytes())
+        except OSError as error:
+            raise CLIError(f'读不了这个文件：{path}', 'input_error') from error
+        if text and text.strip():
+            rules = rules or dict(client.call('GET', '/docs/rules')['data'], limit=float('inf'))
+            why = mission_vault.trouble('|' + text, rules)   # 前面垫一个字，开头有空行时行号才对得上
+            if why:
+                raise CLIError(f'{path.name} {why}。附件都没有传。', 'input_error')
+    return paths
+
+
+def upload(client, paths):
+    """一个个传上去，返回编号。传一半断了会接着传；没挂到任务上的，网站一天后自己清掉。"""
+    import mission_keeper
+    ids = []
+    for path in paths:
+        content = path.read_bytes()
+        item = client.call('POST', '/attachments', dict(name=path.name, size=len(content)))['data']
+        try:
+            mission_keeper.send(client.call, f"/attachments/{item['id']}/bytes", io.BytesIO(content), len(content), item.get('got') or 0)
+        except mission_keeper.Trouble as error:
+            raise CLIError(f'{path.name} 没有传好：{error}再试一次。', 'upload_failed', 5) from error
+        print(f'传好了：{path.name}', file=sys.stderr, flush=True)
+        ids.append(item['id'])
+    return ids
+
+
+def fetch_attachment(client, number, out, max_wait):
+    """下载原件；在机器上的先请它送回来，等到了再下。"""
+    import mission_keeper
+    item = client.call('GET', f'/attachments/{number}')['data']
+    target = Path(out).expanduser()
+    target = target / mission_keeper.safe(item['name']) if target.is_dir() else target
+    if target.exists():
+        raise CLIError(f'已经有 {target} 了，没有覆盖。用 --out 换个名字。', 'input_error')
+    if not target.parent.is_dir():
+        raise CLIError('没有这个文件夹：' + str(target.parent), 'input_error')
+    if not item['here']:
+        asked = client.call('POST', f'/attachments/{number}/want', {})['data']
+        if not asked['here'] and not asked['keeper']:
+            raise CLIError('存文件的机器现在不在，回来就取。过一阵再运行一次。', 'not_here', 4)
+        until = time.monotonic() + max_wait
+        while not asked['here']:
+            if time.monotonic() >= until:
+                raise CLIError('正在取回，还没到。过一会儿再运行一次。', 'not_here', 4)
+            time.sleep(3)
+            asked = client.call('GET', f'/attachments/{number}')['data']
+            if asked.get('state') == 'lost':
+                raise CLIError('原件找不到了，请传的人重新传一份。', 'not_here', 4)
+    fd, temporary = tempfile.mkstemp(prefix='.mission-', dir=target.parent)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            mission_keeper.receive(client.call, f'/attachments/{number}/bytes', handle, item['size'])
+        os.replace(temporary, target)
+    except mission_keeper.Trouble as error:
+        raise CLIError(f'没有下载好：{error}再试一次。', 'download_failed', 5) from error
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return dict(ok=True, data=dict(downloaded=str(target), id=item['id'], size=item['size']))
+
+
 def build_parser():
     common = Parser(add_help=False)
     common.add_argument('--server', help='站点根地址，也可设置 MISSION_SERVER')
@@ -232,6 +325,7 @@ def build_parser():
     create.add_argument('--member', dest='members', type=int, action='append')
     create.add_argument('--team-size', type=int, help='大任务想要几个人（不传为不限）；小任务不限人数')
     create.add_argument('--join-self', action='store_true', default=None)
+    attach_flag(create)
     for name in ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment', 'clap'):
         sub = task.add_parser(name)
         sub.add_argument('id', type=int)
@@ -269,6 +363,7 @@ def build_parser():
         split.add_argument('--' + name, required=True, help='kind 示例 standard-normal' if name == 'kind' else None)
     plain_flags(split)
     split.add_argument('--deadline')
+    attach_flag(split)
     body_flags(split)
     extension = task.add_parser('extend', help='申请、审批或直接延期').add_subparsers(dest='move', required=True)
     for name in ('ask', 'approve', 'reject', 'push'):
@@ -277,6 +372,15 @@ def build_parser():
         if name in ('ask', 'push'):
             sub.add_argument('--deadline', required=True)
         body_flags(sub)
+    attach = root.add_parser('attach', help='给已有的任务补附件')
+    attach.add_argument('task', type=int)
+    attach.add_argument('files', nargs='+', metavar='文件')
+    attachment = root.add_parser('attachment', help='下载或删除附件；编号在 task show 里').add_subparsers(dest='operation', required=True)
+    get = attachment.add_parser('get', help='下载原件；在存文件的机器上的，会等它送回来')
+    get.add_argument('id', type=int)
+    get.add_argument('--out', required=True, help='存成哪个文件，或者放进哪个文件夹；不覆盖已有的')
+    get.add_argument('--max-wait', type=float, default=180, help='最多等多少秒（默认 180）')
+    attachment.add_parser('remove', help='删掉附件，7 天内能在网页上恢复').add_argument('id', type=int)
     root.add_parser('wrap', help='该收尾的事：做完没交、等我验收、可以收掉的大任务，各用哪条命令；收工前看一眼')
     work = root.add_parser('work', help='大家的工作量：各做了几份贡献、拿了哪些勋章；加 --user 看一个人的每一笔和勋章来源')
     work.add_argument('--user', type=int, help='成员编号')
@@ -340,7 +444,13 @@ def build_parser():
     librarian.add_argument('--embed-model', help='向量模型的名字，换了会全部重算')
     librarian.add_argument('--budget', type=int, default=90000, help='一次对话最多多少字，超过就先收起最早查到的（默认 90000）')
     librarian.add_argument('--interval', type=float, default=10, help='没有问题时每隔多少秒去看一次（默认 10，最少 5）')
+    librarian.add_argument('--files', metavar='文件夹', help='保管员放附件的文件夹（mission keeper 的 --dir），写了就顺手整理附件')
     librarian.add_argument('--once', action='store_true', help='只处理一个就退出')
+    keeper = root.add_parser('keeper', help='附件保管员：在存文件的机器上一直跑，把附件取来存好，有人要时送回；不用显卡')
+    keeper.add_argument('--dir', required=True, help='附件放在哪个文件夹')
+    keeper.add_argument('--key-file', required=True, help='图书管理员的钥匙，和 mission librarian 用同一把')
+    keeper.add_argument('--interval', type=float, default=10, help='每隔多少秒去看一次（默认 10，最少 5）')
+    keeper.add_argument('--once', action='store_true', help='只看一次就退出')
     key = root.add_parser('librarian-key', help='生成图书管理员的钥匙，存进文件；旧的马上失效')
     key.add_argument('--out', required=True, help='存到哪个文件，不会显示出来')
     talk = root.add_parser('talk', help='寄合：技术交流和交接').add_subparsers(dest='operation', required=True)
@@ -553,8 +663,29 @@ def perform(args, global_args, parser):
             meaning = mission_librarian.Meaning(mission_librarian.model_url(args.embed, args.remote_llm, '/embeddings'), args.embed_model) if args.embed else None
         except mission_librarian.ModelError as error:
             raise CLIError(str(error)) from error
-        keeper = Client(server, read_file(args.key_file).strip(), global_args.timeout)
-        return mission_librarian.serve(keeper.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning)
+        store = None
+        if args.files:
+            import mission_keeper
+            store = mission_keeper.Store(args.files)
+            if not store.waiting.is_dir():
+                raise CLIError(f'{store.root} 里还没有附件的文件夹。先在这台机器上运行 mission keeper --dir，两边写同一个。', 'input_error')
+        machine = Client(server, read_file(args.key_file).strip(), global_args.timeout)
+        return mission_librarian.serve(machine.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning, store)
+    if args.command == 'keeper':
+        import mission_keeper
+        if args.interval < 5:
+            raise CLIError('--interval 最少 5 秒。')
+        machine = Client(server, read_file(args.key_file).strip(), global_args.timeout)
+        try:
+            return mission_keeper.serve(machine.call, args.dir, args.interval, args.once)
+        except mission_keeper.Trouble as error:
+            raise CLIError(str(error)) from error
+    if args.command == 'attach':
+        return client.call('POST', f'/tasks/{args.task}/attachments', dict(ids=upload(client, check_files(client, args.files))))
+    if args.command == 'attachment':
+        if args.operation == 'get':
+            return fetch_attachment(client, args.id, args.out, args.max_wait)
+        return client.call('DELETE', f'/attachments/{args.id}')
     if args.command == 'note':
         more = read_file(args.more_file) if args.more_file else (args.more or '')
         body = args.text.strip() + ('\n' + more.strip() if more.strip() else '')
@@ -599,6 +730,8 @@ def perform(args, global_args, parser):
         data.update({k: getattr(args, k) for k in fields if getattr(args, k) is not None})
         for key, value in dict(kind='solo', importance='standard', urgency='normal').items():
             data.setdefault(key, value)
+        if args.attach:
+            data['attachments'] = [*(data.get('attachments') or []), *upload(client, check_files(client, args.attach))]
         return client.call('POST', '/tasks', data)
     path = '/tasks/' + str(args.id)
     if operation == 'show':
@@ -611,8 +744,10 @@ def perform(args, global_args, parser):
             data['deadline'] = args.deadline
         return client.call('POST', path + '/extensions/' + args.move, data)
     if operation == 'split':
-        return client.call('POST', path + '/pieces', dict(title=args.title, tag=args.tag, kind=args.kind,
-                           note=body_value(args), deadline=args.deadline or '', brief=args.brief or '', place=args.place or ''))
+        data = dict(title=args.title, tag=args.tag, kind=args.kind, note=body_value(args), deadline=args.deadline or '', brief=args.brief or '', place=args.place or '')
+        if args.attach:
+            data['attachments'] = upload(client, check_files(client, args.attach))
+        return client.call('POST', path + '/pieces', data)
     if operation == 'clap':
         return client.call('POST', path + '/clap', {})
     if operation == 'deliver':
@@ -693,6 +828,13 @@ def print_doc(doc, body=True):
     print(('\n' + doc['body']) if body and 'body' in doc else '  ' + doc.get('head', ''))
 
 
+def print_attachments(data):
+    for item in data.get('attachments') or []:
+        print(f"附件 {item['id']}  {item['name']}  {item['size'] / 1024:.0f} KB  {item.get('state_text') or ''}" + (f"  资料 {item['doc_id']}" if item.get('doc_id') else ''))
+    if data.get('attachments_error'):
+        print(data['attachments_error'])
+
+
 def display(result, machine):
     if machine or not result['ok']:
         print(json.dumps(result, ensure_ascii=False))
@@ -716,6 +858,12 @@ def display(result, machine):
             print('还没有对过文件夹。先运行 mission doc sync <文件夹> --project <项目>。')
         elif moves and not data['done']:
             print(f'以上 {moves} 篇还没动。看过没问题就加 --yes。')
+    elif isinstance(data, dict) and 'downloaded' in data:
+        print('下载到 ' + data['downloaded'])
+    elif isinstance(data, dict) and 'attachments' in data and 'title' not in data:
+        print_attachments(data)
+    elif isinstance(data, dict) and 'restorable' in data:
+        print(f"附件 {data['id']} 删掉了。" + (f"{data['trash_days']} 天内能在网页上恢复。" if data['restorable'] else ''))
     elif isinstance(data, dict) and 'docs' in data:
         for doc in data['docs']:
             print_doc(doc)
@@ -741,7 +889,8 @@ def display(result, machine):
         print(f"问题 {item['id']}：{item['question']}")
         if item['state'] == 'done':
             print('\n' + item['answer'])
-            print('\n出处：' + ('、'.join(f"{one['label']}「{one['name']}」" for one in item['sources']) or '没有标出处，别直接当真'))
+            if not item.get('closed'):
+                print('\n出处：' + ('、'.join(f"{one['label']}「{one['name']}」" for one in item['sources']) or '没有标出处，别直接当真'))
         else:
             print({'failed': '图书管理员试了几次没答上来，换个问法，或者直接翻资料。'}.get(item['state'],
                   '还在排队，答好后 mission inbox 会告诉你。' if data['online'] else '图书管理员现在不在，问题先排着，答好后 mission inbox 会告诉你。'))
@@ -843,6 +992,7 @@ def display(result, machine):
             print('私密，只有这些人看得到：' + '、'.join(person['name'] for person in data.get('viewers') or []))
         print(data['description'])
         print('交付要求：' + data['requirements'])
+        print_attachments(data)
         context = data.get('context') or {}
         for doc in (context.get('task'), context.get('big_task')):
             if doc:

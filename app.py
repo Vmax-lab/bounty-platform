@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import unquote
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for, jsonify
 from werkzeug.security import check_password_hash, generate_password_hash
-from bounty import alerts, archive, art, blocks, cleanup, discover, extend, games, home, library, notes, private, progress, projects, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks, work, wrapup
+from bounty import alerts, archive, art, attach, blocks, cleanup, discover, extend, games, home, library, notes, private, progress, projects, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks, work, wrapup
 from bounty.db import connect, initialize
 from bounty.honors import COLD_DAYS, EFFORT, IMPORTANCE, URGENCY, MEDALS, award_xp, cold_bonus, medal_key, piece_xp, task_xp
 from bounty.service import (CATEGORIES, STATUSES, KINDS, MAX_INTERESTS, MAX_TEAM, PLACES, TEAM_TZ, InvalidAction, act, can_step_in, clap,
@@ -403,6 +403,8 @@ def create_app(config=None):
             payload['viewers'] = request.form.getlist('viewers')
             payload.pop('assignee', None)   # 表单只有多选的 members
             try:
+                files = attach.numbers(request.form.getlist('attachments'))
+                attach.ready(app.config['DATABASE'], g.user['id'], files, bool(payload.get('private')))
                 task_id = create_task(app.config['DATABASE'], g.user['id'], payload, g.tz)
                 if payload.get('from_note', '').isdigit():   # 从手帳里的「问题」发出来的：问题记住这个任务
                     notes.link_spawn(app.config['DATABASE'], g.user['id'], int(payload['from_note']), task_id)
@@ -419,10 +421,14 @@ def create_app(config=None):
                 if payload.get('private'):
                     message = '私密任务已发布，只有你选的人看得到。' if payload['viewers'] or payload['members'] else '私密任务已发布，现在只有你自己看得到。'
                 flash(message, 'success')
+                trouble = attach.bind_new(app.config['DATABASE'], g.user['id'], files, task_id)
+                if trouble:
+                    flash(f'附件没挂上：{trouble}', 'error')
                 return redirect(url_for('detail', task_id=task_id))
             except InvalidAction as error:
                 flash(str(error), 'error')
         with database() as db:
+            attached = attach.unbound(db, g.user['id'], request.form.getlist('attachments'))
             team_tags = tags.listing(db, g.user['id'])
             projects = stages.projects(db, g.user['id'])
             people = db.execute('SELECT id,name FROM users WHERE id<>? ORDER BY name', (g.user['id'],)).fetchall()
@@ -435,7 +441,8 @@ def create_app(config=None):
                     closed, viewers = True, [str(person['id']) for person in chosen]
         kind = request.form.get('kind') or ('team' if request.args.get('kind') == 'team' else 'solo')
         return render_template('new.html', team_tags=team_tags, projects=projects, picked=request.form.getlist('tags'),
-                               kind=kind, max_team=MAX_TEAM, people=people, picked_members=request.form.getlist('members'), closed=closed, viewers=viewers)
+                               kind=kind, max_team=MAX_TEAM, people=people, picked_members=request.form.getlist('members'), closed=closed, viewers=viewers,
+                               attached=attached)
 
     # ---------------- 团队共同维护标签 ----------------
     @app.get('/tags')
@@ -690,11 +697,16 @@ def create_app(config=None):
         row = {key: request.form.get(key, '') for key in ('tag', 'kind', 'note', 'place', 'deadline')}
         titles = [line for line in request.form.get('title', '').splitlines() if line.strip()]   # 一行一份
         try:
-            teams.split_many(app.config['DATABASE'], task_id, g.user['id'], titles, row, g.tz)
+            path, files = app.config['DATABASE'], attach.numbers(request.form.getlist('attachments'))
+            attach.ready(path, g.user['id'], files, big=task_id, pieces=len(titles))
+            pieces = teams.split_many(path, task_id, g.user['id'], titles, row, g.tz)
             with database() as db:
                 got = db.execute("SELECT importance||'-'||urgency FROM tasks WHERE parent_id=? ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()[0]
             gain = f'得到 {len(titles)} 块「{MEDALS[got]["name"]}」碎片，+{len(titles) * piece_xp(got)} 经验。'
             flash((f'拆出了 {len(titles)} 份分工，谁都能接。' if len(titles) > 1 else f'拆出了一份分工「{titles[0].strip()}」，谁都能接。') + gain, 'success')
+            trouble = attach.bind_new(path, g.user['id'], files, pieces[0] if len(pieces) == 1 else task_id)   # 拆几份时挂在大任务上，每份都看得到
+            if trouble:
+                flash(f'附件没挂上：{trouble}', 'error')
         except InvalidAction as error:
             flash(str(error), 'error')
             return detail(task_id)   # 留在原地，填过的还在
@@ -973,6 +985,10 @@ def create_app(config=None):
             chosen = private.people(db, task_id)   # 公开的任务是 None
             work = stages.board(db, task, events, g.user['id'])
             context = None if trashed else library.for_task(db, task, g.user['id'])
+            files = attach.for_task(db, task, g.user['id'])
+            files_dropped = attach.dropped(db, task, g.user['id'])
+            files_add = attach.can_add(db, task_id, g.user['id'])
+            attached = attach.unbound(db, g.user['id'], request.form.getlist('attachments'))   # 拆分工没过，传好的还在
             step_in = not trashed and can_step_in(db, task, g.user['id'], [person['id'] for person in members])
             why = []
             if not trashed and task['owner_id'] != g.user['id'] and task['status'] in ('open', 'active'):
@@ -991,6 +1007,7 @@ def create_app(config=None):
                                debuts=debuts, team=team, members=members, member=member, seat_open=seat_open,
                                pieces=pieces, piece_crews=piece_crews, team_tags=team_tags,
                                credited=credited, topics=topics, chosen=chosen, work=work, context=context, view=request.args.get('view', ''),
+                               files=files, files_dropped=files_dropped, files_add=files_add, attached=attached,
                                on_own=on_own(task, big, [person['id'] for person in members] + [g.user['id']] * step_in), ext_pending=ext_pending, ext_done=ext_done, ext_checker=ext_checker,
                                ext_ask=not trashed and task['status'] == 'active' and member and not ext_checker,
                                ext_push=not trashed and ext_checker and task['status'] in ('open', 'active'),
@@ -1098,6 +1115,7 @@ def create_app(config=None):
     stages.install(app)
     work.install(app)
     library.install(app)
+    attach.install(app)
     return app
 
 

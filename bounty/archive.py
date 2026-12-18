@@ -96,9 +96,10 @@ def restore(path, task_id, user_id):
 
 def _purge_ids(db, task_ids):
     """在写事务内彻底清除指定任务及其子分工与关联明细；保留队友的寄合话题、手帳记录和待办，仅解除任务关联。
-    有人靠它拿过勋章或碎片的，留一个只有标题的空壳（purged），勋章、经验和贡献账都不动。"""
+    有人靠它拿过勋章或碎片的，留一个只有标题的空壳（purged），勋章、经验和贡献账都不动。附件跟着删。"""
     if not task_ids:
         return 0
+    from . import attach
     seen = set(task_ids)
     # 收集随大任务关联的子分工
     placeholders = ','.join('?' * len(seen))
@@ -129,6 +130,7 @@ def _purge_ids(db, task_ids):
 
     for table in ('shame_pins', 'extensions', 'task_members', 'task_viewers', 'claps', 'dismissals', 'task_tags'):
         db.execute(f'DELETE FROM {table} WHERE task_id IN ({marks})', all_ids)
+    attach.forget(db, all_ids)
     # 任务的上下文和说明一样，跟着任务一起删
     db.execute(f'DELETE FROM doc_revs WHERE doc_id IN (SELECT id FROM docs WHERE task_id IN ({marks}))', all_ids)
     db.execute(f'DELETE FROM docs WHERE task_id IN ({marks})', all_ids)
@@ -157,7 +159,9 @@ def purge_one(path, task_id, user_id):
             raise InvalidAction('只有任务发布人才能彻底删除这个任务。')
         title = task['title']
         _purge_ids(db, [task_id])
-        return title
+    from . import attach
+    attach.tidy(path)
+    return title
 
 
 def purge_expired(db, moment):

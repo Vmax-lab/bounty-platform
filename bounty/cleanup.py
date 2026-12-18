@@ -9,12 +9,14 @@ request of the day starts it) and can be run by hand with `manage.py cleanup`.
   (the title and the term recap only need how many).
 - 「不感兴趣」 marks on tasks that are finished or past their deadline (those are never recommended again).
 - 回收站 tasks that have been deleted for more than 7 days (purge_expired).
+- 附件: uploads never finished or never put on a task after a day, copies fetched back and idle for a day, and ones
+  deleted for more than 7 days (attach.sweep); tidy then removes the files the database no longer points at.
 """
 import sqlite3
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from . import archive
+from . import archive, attach
 from .db import connect
 from .games import recent_days, today
 from .recap import term_of
@@ -31,6 +33,7 @@ def run(path, force=False):
         removed = sweep(db, datetime.now(timezone.utc))
         db.execute("INSERT INTO meta (key,value) VALUES ('cleaned_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                    (today(),))
+    attach.tidy(path)
     if any(removed.values()):
         # 删掉的多了才整理文件；有人正在写就下次再说
         try:
@@ -78,5 +81,8 @@ def sweep(db, moment):
     purged = archive.purge_expired(db, moment)
     if purged:
         removed['purged_tasks'] = purged
+    files = attach.sweep(db, moment)
+    if files:
+        removed['attachments'] = files
 
     return removed

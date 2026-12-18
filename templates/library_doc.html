@@ -2,8 +2,10 @@
 {% from 'components/icon.html' import icon %}
 {% from 'components/ui.html' import csrf %}
 {% from 'components/source.html' import source %}
+{% from 'components/files.html' import file_row %}
 {% block title %}{{ doc.name }} · 资料 · 結 YUI{% endblock %}
 {% block body_class %}page-library{% endblock %}
+{% block scripts %}{% if files %}<link rel="stylesheet" href="{{ url_for('static', filename='files.css') }}"><script src="{{ url_for('static', filename='files.js') }}" defer></script>{% endif %}{% endblock %}
 {% set old = doc.rev != doc.latest %}
 {% block content %}
 <div class="wrap library one">
@@ -13,6 +15,7 @@
       <p>第 {{ doc.rev }} 版 · {{ doc.writer }}{% if doc.via == 'cli' %}<em class="ai-tag">经 AI</em>{% endif %} · {{ doc.updated_at|date }}{% if doc.task_id %} · <a href="{{ url_for('detail', task_id=doc.task_id) }}">去任务页</a>{% endif %}</p></header>
     {% if old %}<p class="state-note">这是旧版，<a href="{{ url_for('library.show', doc_id=doc.id) }}">看最新的第 {{ doc.latest }} 版</a>。</p>{% elif doc.shelved_at %}<p class="state-note">这篇已经收起来了。</p>{% endif %}
     <div class="rt">{{ body|rich }}</div>
+    {% if files %}<footer class="lib-files"><b>原件</b><ul class="file-list">{% for item in files %}{{ file_row(item, manage=false) }}{% endfor %}</ul></footer>{% endif %}
     {% if backlinks %}<footer class="lib-from"><b>提到它的</b>{% for item in backlinks %}{{ source('doc', item.id, item.name, (item.shelf or '未归项目') if item.shelf != doc.shelf else '') }}{% endfor %}</footer>{% endif %}
     {% if alike %}<footer class="lib-from"><b>内容相近的</b>{% for item in alike %}{{ source(item.ref[0], item.ref[1], item.name, (item.project or '未归项目') if item.project != doc.shelf else '') }}{% endfor %}</footer>{% endif %}
   </article>

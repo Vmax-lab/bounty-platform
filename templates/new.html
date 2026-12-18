@@ -4,8 +4,10 @@
 {% from 'components/ui.html' import ava, csrf, big_tag %}
 {% from 'components/plain.html' import who_sees %}
 {% from 'components/art.html' import big_sea %}
+{% from 'components/files.html' import picker %}
 {% block title %}发布任务 · 結 YUI{% endblock %}
 {% block body_class %}page-new{% endblock %}
+{% block scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='files.css') }}"><script src="{{ url_for('static', filename='files.js') }}" defer></script>{% endblock %}
 {% block content %}
 {% set form = request.form if request.method == 'POST' else request.args %}
 {% set importance = form.get('importance', 'standard') %}
@@ -29,6 +31,7 @@
       <div class="place-pick">{% for key, label in {'': '都行', 'desk': '在电脑前', 'onsite': '要到现场'}.items() %}<label class="chip"><input type="radio" name="place" value="{{ key }}"{% if form.get('place', '') == key %} checked{% endif %} data-preview="place">{{ label }}</label>{% endfor %}</div></div>
     <label class="field"><span>完整说明<small>可不填；背景、链接、细节，给做的人和各自的 AI 看</small></span>
       <textarea name="description" maxlength="10000" placeholder="例如：标程在共享盘里，E 题要覆盖大数据和边界。">{{ form.get('description', '') }}</textarea></label>
+    <div class="field"><span>附件<small>可不填；单个最多 {{ attach_limits.size|filesize|replace('.0', '') }}</small></span>{{ picker(attached) }}</div>
     <div class="two">
       <div class="field"><span>标签<small>从团队的标签表里挑，最多 5 个</small></span>
         <div class="tag-pick" data-tag-pick>
