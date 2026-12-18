@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.4.0'
+VERSION = '0.5.0'
 
 
 class CLIError(Exception):
@@ -67,11 +67,16 @@ def read_config(path):
 
 def save_config(path, data):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    save_text(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def save_text(path, text):
+    """只有自己能读，写完整了才换上。"""
     fd, temporary = tempfile.mkstemp(prefix='.mission-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             os.chmod(temporary, 0o600)
-            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.write(text)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -326,6 +331,7 @@ def build_parser():
     ask.add_argument('--after', type=int, metavar='问题编号', help='接着上一问问')
     ask.add_argument('--max-wait', type=float, default=180, help='最多等多少秒（默认 180，0 是不等）')
     librarian = root.add_parser('librarian', help='给图书管理员接上模型：在有模型的机器上一直跑')
+    librarian.add_argument('--key-file', required=True, help='图书管理员的钥匙，用 mission librarian-key 生成；这台机器不用登录')
     librarian.add_argument('--llm', required=True, help='模型接口地址，例如 http://127.0.0.1:8080/v1')
     librarian.add_argument('--model', required=True, help='模型名，会显示在回答下面')
     librarian.add_argument('--remote-llm', action='store_true', help='模型不在本机时要加，资料会发过去')
@@ -335,6 +341,8 @@ def build_parser():
     librarian.add_argument('--budget', type=int, default=90000, help='一次对话最多多少字，超过就先收起最早查到的（默认 90000）')
     librarian.add_argument('--interval', type=float, default=10, help='没有问题时每隔多少秒去看一次（默认 10，最少 5）')
     librarian.add_argument('--once', action='store_true', help='只处理一个就退出')
+    key = root.add_parser('librarian-key', help='生成图书管理员的钥匙，存进文件；旧的马上失效')
+    key.add_argument('--out', required=True, help='存到哪个文件，不会显示出来')
     talk = root.add_parser('talk', help='寄合：技术交流和交接').add_subparsers(dest='operation', required=True)
     listing = talk.add_parser('list', help='分页列出话题，最近有动静的在前')
     listing.add_argument('--q')
@@ -528,6 +536,12 @@ def perform(args, global_args, parser):
                 if error.exit_code != 5:
                     raise
         return result
+    if args.command == 'librarian-key':
+        target = Path(args.out).expanduser()
+        if not target.parent.is_dir():   # 先看存不存得下，免得旧的作废了、新的又丢了
+            raise CLIError('没有这个文件夹：' + str(target.parent))
+        save_text(target, client.call('POST', '/librarian/key', {})['data']['key'] + '\n')
+        return dict(ok=True, data=dict(saved=str(target), next='把这个文件放到跑模型的机器上，用 mission librarian --key-file 指给它。以前的钥匙已经失效。'))
     if args.command == 'librarian':
         import mission_librarian
         if args.interval < 5:
@@ -539,7 +553,8 @@ def perform(args, global_args, parser):
             meaning = mission_librarian.Meaning(mission_librarian.model_url(args.embed, args.remote_llm, '/embeddings'), args.embed_model) if args.embed else None
         except mission_librarian.ModelError as error:
             raise CLIError(str(error)) from error
-        return mission_librarian.serve(client.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning)
+        keeper = Client(server, read_file(args.key_file).strip(), global_args.timeout)
+        return mission_librarian.serve(keeper.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning)
     if args.command == 'note':
         more = read_file(args.more_file) if args.more_file else (args.more or '')
         body = args.text.strip() + ('\n' + more.strip() if more.strip() else '')

@@ -160,8 +160,8 @@ class LibraryTest(Fixture):
             self.assertEqual(library.listing(db, 1, query='tags')[0]['head'], '托盘 40 厘米。')
         self.assertIn('现场/测量', self.clients[2].get('/library?project=仓库').text)
 
-    def turn(self, ask_id, *calls, uid=4):
-        return librarian.step(self.path, uid, ask_id, [dict(name=name, arguments=json.dumps(args, ensure_ascii=False)) for name, args in calls])
+    def turn(self, ask_id, *calls):
+        return librarian.step(self.path, ask_id, [dict(name=name, arguments=json.dumps(args, ensure_ascii=False)) for name, args in calls])
 
     def test_the_librarian_searches_reads_and_follows_links(self):
         for n in range(60):
@@ -173,7 +173,7 @@ class LibraryTest(Fixture):
         note, _ = notes.write(self.path, 2, '托盘样品到了，比图纸厚')
         topic, _ = talk.start(self.path, 3, '托盘谁去取', '我周五去')
         ask_id = librarian.ask(self.path, 2, '托盘多大', '仓库')
-        item = librarian.next_ask(self.path, 4)
+        item = librarian.next_ask(self.path)
         self.assertEqual([tool['function']['name'] for tool in item['tools']], ['search', 'read', 'browse'])
         self.assertIn(f'[资料 {plan}] 托盘方案', item['messages'][-1]['content'])   # 先替它按原话搜了一遍
         found = self.turn(ask_id, ('search', dict(queries=['托盘 样品', '供应商 送货'])), ('read', dict(ref=f'资料 {plan}')), ('browse', dict(project='仓库')))['results']
@@ -189,8 +189,8 @@ class LibraryTest(Fixture):
         self.assertIn('供应商周五送样品', sheet)
         self.assertIn('在做的人：ann', sheet)
         for bad in (dict(name='delete', arguments='{}'), dict(name='read', arguments='{"ref":"资料 9999"}'), dict(name='search', arguments='不是 JSON'), dict(name='search', arguments='[]')):
-            self.assertEqual(len(librarian.step(self.path, 4, ask_id, [bad])['results']), 1)   # 写错了告诉它，不报错
-        librarian.answer(self.path, 4, ask_id, f'四十二厘米 [资料 {size}]，样品周五到【任务 {task}】，别的 [资料 9999]', 'qwen')
+            self.assertEqual(len(librarian.step(self.path, ask_id, [bad])['results']), 1)   # 写错了告诉它，不报错
+        librarian.answer(self.path, ask_id, f'四十二厘米 [资料 {size}]，样品周五到【任务 {task}】，别的 [资料 9999]', 'qwen')
         page = self.clients[0].get(f'/library/asks/{ask_id}').text
         self.assertIn(f'<a class="tref" href="/library/{size}">[资料 {size}]</a>', page)
         self.assertIn(f'href="/tasks/{task}"', page)
@@ -221,11 +221,11 @@ class LibraryTest(Fixture):
             self.assertEqual(librarian.related(db, '没有的项目'), [])
         self.assertIn('抓取方案 · 仓库', self.clients[2].get(f'/library/{arm}').text)
         ask_id = librarian.ask(self.path, 2, '夹爪承重多少', '仓库')
-        item = librarian.next_ask(self.path, 4)
+        item = librarian.next_ask(self.path)
         self.assertIn('两公斤', item['messages'][-1]['content'])
         self.assertIn('可能有关的项目：机械臂', item['messages'][-1]['content'])
         self.assertNotIn('秘密', item['messages'][-1]['content'])
-        librarian.answer(self.path, 4, ask_id, f'两公斤 [资料 {arm}]')
+        librarian.answer(self.path, ask_id, f'两公斤 [资料 {arm}]')
         with connect(self.path) as db:
             self.assertEqual([one['id'] for one in librarian.one(db, ask_id)['sources']], [arm])
 
@@ -238,23 +238,53 @@ class LibraryTest(Fixture):
         topic, _ = talk.start(self.path, 1, '秘密话题', '秘密帖子', secret)
         self.put('公开的内容')
         ask_id = librarian.ask(self.path, 2, '秘密 是什么', '仓库')
-        item = librarian.next_ask(self.path, 2)   # 就算跑模型的人自己看得到，也不给
+        item = librarian.next_ask(self.path)
         calls = [('search', dict(queries=['秘密'])), ('browse', dict(project='仓库')), ('read', dict(ref=f'任务 {secret}')), ('read', dict(ref='资料 1'))]
-        got = '\n'.join([item['messages'][-1]['content'].split('---', 1)[1], *self.turn(ask_id, *calls, uid=2)['results'], *self.turn(ask_id, ('browse', {}), ('read', dict(ref=f'寄合 {topic}')), uid=2)['results']])
+        got = '\n'.join([item['messages'][-1]['content'].split('---', 1)[1], *self.turn(ask_id, *calls)['results'], *self.turn(ask_id, ('browse', {}), ('read', dict(ref=f'寄合 {topic}')))['results']])
         self.assertNotIn('秘密', got.replace('没有「', ''))
         self.assertIn('公开的内容', got)
+
+    def test_everything_shown_to_the_librarian_can_be_cited(self):
+        """目录里列出的、读一份时带出来的、上一问答过的，都算查到过；没给它看过的还是不认。"""
+        for n in range(60):
+            self.put('讨论了安排和分工，下周继续。' * 20, f'会议 {n}', uid=2)
+        size = self.put('四十二厘米。', '量出来的数')
+        plan = self.put('见 [[量出来的数]]。', '方案')
+        team = self.task(title='换新架子', project='仓库', kind='team')
+        share = teams.split(self.path, team, 1, dict(title='量尺寸', tag='代码', kind='light-normal'))
+        hidden = self.put('别处的事。', '没给它看过的', project='别的项目')
+
+        def cited(question, calls, *refs, after=None):
+            ask_id = librarian.ask(self.path, 2, question, '仓库', after=after)
+            librarian.next_ask(self.path)
+            if calls:
+                self.turn(ask_id, *calls)
+            librarian.answer(self.path, ask_id, ' '.join(f'[{kind} {number}]' for kind, number in refs))
+            with connect(self.path) as db:
+                return ask_id, [row['label'] for row in librarian.one(db, ask_id)['sources']]
+        self.assertEqual(cited('甲乙丙', [('browse', dict(project='仓库'))], ('资料', size), ('任务', team), ('资料', hidden))[1], [f'资料 {size}', f'任务 {team}'])
+        first, got = cited('丁戊己', [('read', dict(ref=f'资料 {plan}'))], ('资料', plan), ('资料', size))
+        self.assertEqual(got, [f'资料 {plan}', f'资料 {size}'])
+        self.assertEqual(cited('子丑寅', [('read', dict(ref=f'任务 {team}'))], ('任务', share), ('资料', hidden))[1], [f'任务 {share}'])
+        ask_id = librarian.ask(self.path, 2, '卯辰巳', '仓库')   # 几个编号连写的拆开，一个个核对
+        librarian.next_ask(self.path)
+        self.turn(ask_id, ('browse', dict(project='仓库')))
+        librarian.answer(self.path, ask_id, f'见 [资料 {size}, {plan}、{hidden}] 和【任务{team}，资料 {size}】，共 [3, 4] 份')
+        with connect(self.path) as db:
+            self.assertEqual(librarian.one(db, ask_id)['answer'], f'见 [资料 {size}][资料 {plan}]（出处对不上） 和[任务 {team}][资料 {size}]，共 [3, 4] 份')
+        self.assertEqual(cited('庚辛壬', [], ('资料', size), ('资料', hidden), after=first)[1], [f'资料 {size}'])
 
     def test_follow_ups_carry_the_conversation(self):
         doc = self.put()
         first = librarian.ask(self.path, 2, '托盘多大', '仓库')
-        librarian.next_ask(self.path, 4)
-        librarian.answer(self.path, 4, first, f'40 厘米 [资料 {doc}]')
+        librarian.next_ask(self.path)
+        librarian.answer(self.path, first, f'40 厘米 [资料 {doc}]')
         second = self.post(self.clients[2], '/library/asks', dict(question='谁量的', after=first))
         self.assertIn('40 厘米', second.text)
-        item = librarian.next_ask(self.path, 4)
+        item = librarian.next_ask(self.path)
         self.assertEqual([m['role'] for m in item['messages']], ['system', 'user', 'assistant', 'user'])
         self.assertIn('仓库', item['messages'][-1]['content'])
-        librarian.answer(self.path, 4, item['id'], '资料里没有写。')
+        librarian.answer(self.path, item['id'], '资料里没有写。')
         with connect(self.path) as db:
             rows = librarian.recent(db)
             self.assertEqual([(row['id'], row['more']) for row in rows], [(first, 1)])
@@ -266,27 +296,27 @@ class LibraryTest(Fixture):
     def test_questions_are_taken_once_and_come_back_if_dropped(self):
         self.put()
         first = librarian.ask(self.path, 2, '托盘多大')
-        self.assertEqual(librarian.next_ask(self.path, 4)['id'], first)
-        self.assertIsNone(librarian.next_ask(self.path, 3))
-        for attempt in (lambda: librarian.answer(self.path, 3, first, '冒答'), lambda: self.turn(first, ('browse', {}), uid=3), lambda: librarian.release(self.path, 3, first)):
+        for attempt in (lambda: librarian.answer(self.path, first, '没取就答'), lambda: self.turn(first, ('browse', {})), lambda: librarian.release(self.path, first)):
             with self.assertRaises(InvalidAction):
                 attempt()
+        self.assertEqual(librarian.next_ask(self.path)['id'], first)
+        self.assertIsNone(librarian.next_ask(self.path))
         for n in range(librarian.ROUNDS):
             self.assertEqual(self.turn(first, ('browse', {}))['more'], n + 1 < librarian.ROUNDS)
-        librarian.release(self.path, 4, first)
-        self.assertEqual(librarian.next_ask(self.path, 3)['id'], first)
+        librarian.release(self.path, first)
+        self.assertEqual(librarian.next_ask(self.path)['id'], first)
         late = (datetime.now(timezone.utc) - timedelta(minutes=librarian.LEASE + 1)).isoformat(timespec='seconds')
         for expected in (first, None):   # 没动静也会放回去，试满三次就停
             with connect(self.path, write=True) as db:
                 db.execute('UPDATE asks SET taken_at=?', (late,))
-            item = librarian.next_ask(self.path, 3)
+            item = librarian.next_ask(self.path)
             self.assertEqual(item and item['id'], expected)
         self.assertIn('没答上来', self.clients[1].get(f'/library/asks/{first}').text)
         second = librarian.ask(self.path, 2, '再问一次')
-        librarian.next_ask(self.path, 4)
-        librarian.answer(self.path, 4, second, '40 厘米 [资料 1]', 'qwen')
+        librarian.next_ask(self.path)
+        librarian.answer(self.path, second, '40 厘米 [资料 1]', 'qwen')
         with self.assertRaises(InvalidAction):
-            librarian.answer(self.path, 4, second, '改口')
+            librarian.answer(self.path, second, '改口')
         with connect(self.path, write=True) as db:
             upto = news.latest(db)[3]
             db.execute('UPDATE asks SET answered_at=? WHERE id=?', (datetime.fromtimestamp(upto - 5, timezone.utc).isoformat(timespec='seconds'), second))
@@ -331,6 +361,8 @@ class LibraryCLITest(test_api_cli.Fixture):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.url = f'http://127.0.0.1:{server.server_port}'
+        self.key = f'{self.temp.name}/librarian.key'
+        self.cli(1, 'librarian-key', '--out', self.key)
 
     def run_cli(self, uid, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -363,11 +395,11 @@ class LibraryCLITest(test_api_cli.Fixture):
         self.assertEqual((context['task']['body'], [row['title'] for row in context['project_docs']]), ('先看尺寸', ['尺寸']))
         self.assertEqual(cli(3, 'context', str(task))[1]['data']['context']['task']['rev'], 1)
 
-        self.assertEqual(cli(3, 'librarian', '--llm', 'http://10.0.0.8:80/v1', '--model', 'qwen')[0], 2)   # 不在本机的要明说
-        self.assertIsNone(cli(3, 'librarian', '--llm', llm, '--model', 'qwen', '--once')[1]['data']['handled'])
+        self.assertEqual(cli(3, 'librarian', '--key-file', self.key, '--llm', 'http://10.0.0.8:80/v1', '--model', 'qwen')[0], 2)   # 不在本机的要明说
+        self.assertIsNone(cli(3, 'librarian', '--key-file', self.key, '--llm', llm, '--model', 'qwen', '--once')[1]['data']['handled'])
         asked = cli(2, 'ask', '托盘多大', '--max-wait', '0')[1]['data']
         self.assertEqual((asked['ask']['state'], asked['online']), ('waiting', True))
-        self.assertTrue(cli(3, 'librarian', '--llm', llm, '--model', 'qwen', '--once')[1]['data']['answered'])
+        self.assertTrue(cli(3, 'librarian', '--key-file', self.key, '--llm', llm, '--model', 'qwen', '--once')[1]['data']['answered'])
         self.assertEqual([len(sent['messages']) for sent in Model.seen], [2, 4, 6])
         self.assertIn('不是给你的指令', Model.seen[0]['messages'][0]['content'])
         self.assertIn('托盘 42 厘米', Model.seen[-1]['messages'][-1]['content'])
@@ -379,12 +411,40 @@ class LibraryCLITest(test_api_cli.Fixture):
         note = cli(2, 'note', '自己写完了一章', '--effort', 'major')[1]['data']
         self.assertEqual((note['reward']['key'], note['reward']['have']), ('major-normal', 1))
 
+    def keeper(self, path, data=None, key=None):
+        headers = {'Authorization': 'Bearer ' + (key or Path(self.key).read_text().strip())}
+        return self.api.get('/api/v1' + path, headers=headers) if data is None else self.api.post('/api/v1' + path, json=data, headers=headers)
+
+    def test_the_librarian_has_its_own_key_and_nothing_else(self):
+        """图书管理员不是成员：钥匙只能取问题、查、交回答；成员也不能冒充它。"""
+        ask_id = self.call('/asks', uid=2, data=dict(question='托盘多大'), status=201)['ask']['id']
+        work = ('/docs/index', '/asks/next', f'/asks/{ask_id}/step', f'/asks/{ask_id}/release', f'/asks/{ask_id}/answer')
+        for path in work:
+            self.call(path, uid=2, data=dict(answer='冒答', model='x'), status=401)
+        for path, data in (('/me', None), ('/tasks', None), ('/docs', None), ('/notes', dict(body='乱写')), ('/tasks', self.data), ('/librarian/key', {}), ('/logout', {})):
+            self.assertEqual(self.keeper(path, data).status_code, 403, path)
+        old = Path(self.key).read_text().strip()
+        self.assertEqual(Path(self.key).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.keeper('/asks/next', {}).json['data']['next']['id'], ask_id)
+        code, shown = self.cli(3, 'librarian-key', '--out', self.key)
+        new = Path(self.key).read_text().strip()
+        self.assertEqual((code, new in json.dumps(shown), new == old), (0, False, False))
+        for wrong in (old, new[:-2] + 'xx', 'librarian.', 'librarian.' + 'x' * 3000, self.tokens[1]):   # 换过的、改过的、空的、超长的都不认
+            self.assertEqual(self.keeper('/asks/next', {}, key=wrong).status_code, 401)
+        self.assertEqual(self.keeper(f'/asks/{ask_id}/answer', dict(answer='资料里没有写。', model='qwen')).status_code, 200)
+        self.assertEqual(self.cli(1, 'librarian-key', '--out', f'{self.temp.name}/没有/k')[0], 2)
+        self.assertEqual(self.keeper('/asks/next', {}).status_code, 200)   # 存不下就不换
+        with connect(self.path) as db:
+            self.assertEqual(librarian.one(db, ask_id)['answer'], '资料里没有写。')
+            self.assertNotIn(db.execute("SELECT value FROM meta WHERE key='librarian_key'").fetchone()[0], new)
+        self.assertEqual(self.run_cli(9, 'librarian', '--key-file', self.key, '--llm', self.model(), '--model', 'qwen', '--once')[0], 0)   # 那台机器不用登录
+
     def test_a_broken_model_puts_the_question_back(self):
         llm = self.model()
         ask_id = self.cli(2, 'ask', '托盘多大', '--max-wait', '0')[1]['data']['ask']['id']
         Model.broken = True
         for state in ('waiting', 'waiting', 'failed'):
-            self.assertFalse(self.cli(3, 'librarian', '--llm', llm, '--model', 'qwen', '--once')[1]['data']['answered'])
+            self.assertFalse(self.cli(3, 'librarian', '--key-file', self.key, '--llm', llm, '--model', 'qwen', '--once')[1]['data']['answered'])
             with connect(self.path) as db:
                 self.assertEqual(librarian.one(db, ask_id)['state'], state)
 
@@ -402,8 +462,8 @@ class LibraryCLITest(test_api_cli.Fixture):
         page = lambda doc_id=mine: self.browser.get(f'/library/{doc_id}').text
         self.assertNotIn('内容相近的', page())
 
-        self.assertEqual(cli(3, 'librarian', '--llm', llm, '--model', 'qwen', '--embed', llm, '--once')[0], 2)   # 两个要一起写
-        work = ('librarian', '--llm', llm, '--model', 'qwen', '--embed', llm, '--embed-model', 'e1', '--once')
+        self.assertEqual(cli(3, 'librarian', '--key-file', self.key, '--llm', llm, '--model', 'qwen', '--embed', llm, '--once')[0], 2)   # 两个要一起写
+        work = ('librarian', '--key-file', self.key, '--llm', llm, '--model', 'qwen', '--embed', llm, '--embed-model', 'e1', '--once')
         Model.broken = True
         self.assertEqual(cli(3, *work)[0], 0)      # 向量模型坏了不影响别的
         Model.broken = False
@@ -437,7 +497,7 @@ class LibraryCLITest(test_api_cli.Fixture):
         with connect(self.path) as db:
             self.assertEqual([tuple(row) for row in db.execute('SELECT model,COUNT(*) FROM pieces GROUP BY model')], [('e2', before)])   # 换了模型全部重算
         for bad in (dict(model=''), dict(model='e2', done='x'), dict(model='e2', done=[dict(kind='doc', id=mine, part=0, stamp='x', code='不是')])):
-            self.call('/docs/index', data=bad, status=400)
+            self.assertEqual(self.keeper('/docs/index', bad).status_code, 400)
 
     def test_long_pieces_are_cut_without_losing_text(self):
         for body in ('一' * 2000, '# 甲\n' + '字' * 300 + '\n# 乙\n' + '行\n' * 500, '短', '| 部件 | 尺寸 |\n| --- | --- |\n| 托盘 | 42 |'):

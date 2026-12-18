@@ -10,6 +10,7 @@ from .service import InvalidAction, act, clap, create_task, edit_task, now, STAT
 
 api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
 SHORT_TITLE = 30   # 标题不超过这么多字，就当它本身是一句人话
+MACHINE = {f'mission_api.{name}' for name in ('doc_index', 'ask_next', 'ask_step', 'ask_release', 'ask_answer')}   # 只给图书管理员用，成员的凭据不行
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
 
 
@@ -30,6 +31,10 @@ def authenticate():
     header = request.headers.get('Authorization', '')
     provider = current_app.extensions.get('mission_cli_auth')
     token = header[7:] if header.startswith('Bearer ') else ''
+    if token.startswith(librarian.KEY) or request.endpoint in MACHINE:
+        if len(token) > 2048 or not librarian.holds_key(database(), current_app.config['SECRET_KEY'], token):
+            return failure('unauthorized', '图书管理员的钥匙不对，或者已经换过了。用 mission librarian-key 重新生成一把。', 401)
+        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取问题和交回答。', 403)
     # Cookie sessions alone never authorize API writes, so cross-site forms cannot act as the CLI.
     g.user = provider['authenticate'](token) if provider and 0 < len(token) <= 2048 else None
     if not g.user:
@@ -585,7 +590,12 @@ def ask_new():
     return ask_reply(librarian.ask(database(), g.user['id'], text(data, 'question'), text(data, 'project'), 'cli', after), 201)
 
 
-# 下面几个给跑模型的机器用：算意思编码、取一个问题、替它查、放回去、交回答
+@api.post('/librarian/key')
+def librarian_key():
+    return ok(dict(key=librarian.new_key(database(), current_app.config['SECRET_KEY'])), 201)
+
+
+# 下面几个给跑模型的机器用，凭图书管理员的钥匙：算意思编码、取一个问题、替它查、放回去、交回答
 @api.post('/docs/index')
 def doc_index():
     data = payload()
@@ -594,24 +604,24 @@ def doc_index():
 
 @api.post('/asks/next')
 def ask_next():
-    return ok(dict(next=librarian.next_ask(database(), g.user['id'])))
+    return ok(dict(next=librarian.next_ask(database())))
 
 
 @api.post('/asks/<int:ask_id>/step')
 def ask_step(ask_id):
-    return ok(librarian.step(database(), g.user['id'], ask_id, payload().get('calls')))
+    return ok(librarian.step(database(), ask_id, payload().get('calls')))
 
 
 @api.post('/asks/<int:ask_id>/release')
 def ask_release(ask_id):
-    librarian.release(database(), g.user['id'], ask_id)
+    librarian.release(database(), ask_id)
     return ok(dict(id=ask_id, released=True))
 
 
 @api.post('/asks/<int:ask_id>/answer')
 def ask_answer(ask_id):
     data = payload()
-    librarian.answer(database(), g.user['id'], ask_id, text(data, 'answer'), text(data, 'model'))
+    librarian.answer(database(), ask_id, text(data, 'answer'), text(data, 'model'))
     return ok(dict(id=ask_id, answered=True))
 
 

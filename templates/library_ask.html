@@ -15,7 +15,7 @@
       {% if item.state == 'done' %}<div class="rt">{{ item.answer|rich }}</div>
       <footer class="lib-from">{% if item.sources %}<b>出处</b>{% for one in item.sources %}{{ source(one.kind, one.id, one.name) }}{% endfor %}{% else %}<b>没有标出处，别直接当真</b>{% endif %}</footer>
       <div class="lib-acts"><details class="lib-trail"><summary>{% if item.trail %}翻了 {{ item.trail|length }} 次{% else %}直接看资料答的{% endif %}{{ icon('down') }}</summary>
-        <ol>{% for say in item.trail %}<li>{{ say|rich }}</li>{% endfor %}<li>{{ item.model or '模型' }} 回答，{{ item.by_name }} 的机器在跑。它也会看错，要紧的事点开出处核对。</li></ol></details>
+        <ol>{% for say in item.trail %}<li>{{ say|rich }}</li>{% endfor %}<li>{{ item.model or '模型' }} 回答。它也会看错，要紧的事点开出处核对。</li></ol></details>
         <a class="m-act" href="{{ url_for('library.new', ask=item.id) }}">{{ icon('edit') }}存成资料</a></div>
       {% elif item.state == 'failed' %}<p class="state-note">试了几次没答上来。换个问法，或者直接翻资料。</p>
       {% else %}<div class="lib-wait" role="status"><span aria-hidden="true"><i></i><i></i><i></i></span><b>{{ (item.trail[-1] if item.trail else '在翻资料') if item.state == 'doing' else '在排队' if online else '图书管理员现在不在，先排着' }}</b></div>{% endif %}
