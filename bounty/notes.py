@@ -1,16 +1,17 @@
 """手帳：每个人的待办和记录，大家都能看到彼此在做什么、卡在哪。
 有进展、遇到问题才记一笔，不用每天写；第一行是结论，后面是补充。可以挂在任务上、@ 别人（对方会收到提示），
 也可以设成只自己看。遇到问题能顺手发成任务，那个任务做完，问题就算解决了。
-加入、拆分工、提交、拿勋章这些任务上的事不用写，自动排进时间线。记录和待办都不删：待办「不做了」只是收起来。"""
+记一条进展就算一份小贡献，一个人做完的活不用先发任务。加入、拆分工、提交、拿勋章这些任务上的事不用写，自动排进时间线。记录和待办都不删：待办「不做了」只是收起来。"""
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, abort, flash, g, jsonify, redirect, render_template, request, url_for
 from markupsafe import Markup, escape
 
+from . import stages
 from .db import connect
 from .private import can_see, see
-from .honors import medal_key
+from .honors import EFFORT, IMPORTANCE, medal_key
 from .service import InvalidAction, now, zone
 from .richtext import render
 from .talk import _named, mentions_of
@@ -63,15 +64,20 @@ def _mention(db, note_id, body, author):
 
 
 # ---------------- 写 ----------------
-def write(path, user_id, body, kind='progress', task_id=None, private=False, via='web', tz=None):
-    """Record one note; returns (note id, ids of the people it names). A private note names nobody."""
+def write(path, user_id, body, kind='progress', task_id=None, private=False, via='web', tz=None, effort='light'):
+    """Record one note; returns (note id, ids of the people it names). A private note names nobody.
+    Progress counts as one contribution: on its task, or by how long the work took when it belongs to no task."""
     body = _text(body, '记录', BODY_LIMIT)
     if kind not in KINDS:
         raise InvalidAction('记录只分「进展」和「问题」。')
+    if effort not in IMPORTANCE:
+        raise InvalidAction('花了多久只能是 light（半天内）、standard（一两天）或 major（一周左右）。')
     with connect(path, write=True) as db:
         _task_ok(db, task_id, user_id)
         note_id = db.execute('''INSERT INTO notes (user_id,kind,body,task_id,private,via,tz,created_at,updated_at)
             VALUES (?,?,?,?,?,?,?,?,?)''', (user_id, kind, body, task_id, int(bool(private)), via, tz or None, now(), now())).lastrowid
+        if kind == 'progress':
+            stages.count_note(db, db.execute('SELECT * FROM notes WHERE id=?', (note_id,)).fetchone(), effort)
         return note_id, ([] if private else _mention(db, note_id, body, user_id))
 
 
@@ -441,13 +447,14 @@ def install(app):
             data = timeline(db, owner, g.user['id'], g.tz, before or None)
             groups = todos(db, owner, g.user['id'])
             tasks = my_tasks(db) if owner == g.user['id'] else []
+            reward = stages.note_receipt(db, request.args.get('new', type=int), g.user['id'])
             people = db.execute('SELECT id,name FROM users ORDER BY name').fetchall()
             crew = {row[0] for row in db.execute('''SELECT DISTINCT b.user_id FROM task_members a
                 JOIN task_members b ON b.task_id=a.task_id JOIN tasks t ON t.id=a.task_id
                 WHERE a.user_id=? AND t.deleted_at IS NULL AND t.status IN ('open','active','review')''', (g.user['id'],))}
         return render_template('notes.html', person=person, mine=owner == g.user['id'], data=data, groups=groups,
                                tasks=tasks, before=before, fresh=request.args.get('new', type=int),
-                               solved=request.args.get('solved', type=int),
+                               solved=request.args.get('solved', type=int), efforts=EFFORT, reward=reward,
                                people=[dict(id=p['id'], name=p['name'], crew=p['id'] in crew)
                                        for p in people if p['id'] != g.user['id']])
 
@@ -496,7 +503,7 @@ def install(app):
         kind = 'problem' if form.get('kind') == 'problem' else 'progress'
         try:
             note_id, named = write(path, g.user['id'], form.get('body', ''), kind, task_id, form.get('private') == '1',
-                                   tz=g.get('tz_name') or None)
+                                   tz=g.get('tz_name') or None, effort=form.get('effort') or 'light')
         except InvalidAction as error:
             flash(str(error), 'error')
             return redirect(url_for('notes.mine'))

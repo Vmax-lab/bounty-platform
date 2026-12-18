@@ -8,12 +8,14 @@
 - 发布者和一起做大任务的人不用先点加入，直接交成果就算加入。
 - 「全部做完」也算一份贡献，另外走原来的验收；只有发布者自己在做的任务直接完成。
 - 大任务做得久、分工越拆越多：发布者可以「收一期」，这一期先完成、发勋章，没做完的分工转进下一期；整个做完了就直接收尾。
-- 每块碎片记着拼进了哪一枚勋章，所以每枚勋章都查得到来源。"""
+- 每块碎片记着拼进了哪一枚勋章，所以每枚勋章都查得到来源。
+- 手帳里记的「进展」也算写进展，一个人做完的活不用先发任务。挂了任务的按任务算；没挂的按花了多久算，
+  记在本人的一个空壳任务上（shelf），它一直在回收站外面看不见，只给贡献账和勋章用。"""
 import re
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, session, url_for
 
-from . import private
+from . import library, private
 from .db import connect
 from .honors import MEDALS, PIECES, medal_key, piece_xp
 from .service import LONG_TALK, WORK_LOG, InvalidAction, act, edit_task, finish, insert_task, join_to_hand, members_of, now, on_own, parse_deadline, plain_title
@@ -112,11 +114,11 @@ def trace(db):
                            [(place[0], stages[place], row['rowid']) for row in batch])
 
 
-def record(db, task, user_id, body='', people=(), final=False, via='web', kind='result', event_id=None):
+def record(db, task, user_id, body='', people=(), final=False, via='web', kind='result', event_id=None, note_id=None, at=None):
     """在已经开始的写事务里记一份贡献，给写到的每个人发碎片；返回编号。"""
-    key, stamp = medal_key(task), now()
-    delivery = db.execute('INSERT INTO deliveries (task_id,user_id,body,final,via,created_at,kind,event_id) VALUES (?,?,?,?,?,?,?,?)',
-                          (task['id'], user_id, body, int(final), via, stamp, kind, event_id)).lastrowid
+    key = medal_key(task)
+    delivery = db.execute('INSERT INTO deliveries (task_id,user_id,body,final,via,created_at,kind,event_id,note_id) VALUES (?,?,?,?,?,?,?,?,?)',
+                          (task['id'], user_id, body, int(final), via, at or now(), kind, event_id, note_id)).lastrowid
     for uid in dict.fromkeys([user_id, *people]):
         db.execute('INSERT INTO delivery_people (delivery_id,user_id,seen) VALUES (?,?,?)',
                    (delivery, uid, int(uid == user_id and via == 'web')))   # 自己在网页上交的，当场就看到碎片落下来
@@ -134,6 +136,46 @@ def count_comment(path, task_id, user_id, event_id):
         if db.execute('SELECT 1 FROM deliveries WHERE event_id=? AND user_id=?', (event_id, user_id)).fetchone():
             raise InvalidAction('这一条已经算过了。')
         record(db, task, user_id, kind='log', event_id=event_id)
+
+
+SHELF = '手帳'
+
+
+def shelf(db, user_id, importance):
+    """没挂任务的手帳记录落在哪：每人每种分量一个空壳，和彻底删除后剩下的空壳一样到处都不列出。"""
+    found = db.execute('''SELECT * FROM tasks WHERE owner_id=? AND title=? AND category=? AND importance=? AND urgency='normal'
+        AND purged=1 AND parent_id IS NULL''', (user_id, SHELF, SHELF, importance)).fetchone()
+    if found:
+        return found
+    stamp = now()
+    made = db.execute('''INSERT INTO tasks (title,description,category,importance,urgency,deadline,requirements,owner_id,status,created_at,
+        deleted_at,deleted_by,purged) VALUES (?,'',?,?,'normal',?,'',?,'open',?,?,?,1)''',
+                      (SHELF, SHELF, importance, stamp, user_id, stamp, stamp, user_id)).lastrowid
+    return db.execute('SELECT * FROM tasks WHERE id=?', (made,)).fetchone()
+
+
+def count_note(db, note, effort='light'):
+    """一条手帳进展记成一份贡献；返回落在哪个任务上。"""
+    task = db.execute('SELECT * FROM tasks WHERE id=?', (note['task_id'],)).fetchone() if note['task_id'] else None
+    task = task or shelf(db, note['user_id'], effort)
+    record(db, task, note['user_id'], via=note['via'], kind='log', note_id=note['id'], at=note['created_at'])
+    return task['id']
+
+
+def uncounted(db, user_id=None):
+    """还没算进贡献账的手帳进展：升级前写的。"""
+    return db.execute(f'''SELECT n.* FROM notes n WHERE n.kind='progress' {'AND n.user_id=?' if user_id else ''}
+        AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.note_id=n.id) ORDER BY n.id''', (user_id,) if user_id else ()).fetchall()
+
+
+def catch_up(path, user_id=None):
+    """把以前写的手帳进展补进贡献账。放在有人来看的时候补，不放在升级那一步：升级前后任务数要对得上。"""
+    with connect(path) as db:
+        waiting = bool(uncounted(db, user_id))
+    if waiting:
+        with connect(path, write=True) as db:
+            for note in uncounted(db, user_id):
+                count_note(db, note)
 
 
 def backfill(db):
@@ -175,6 +217,12 @@ def receipt(db, task_id, user_id):
                       (task_id, user_id, user_id)).fetchone()
     key = medal_key(last)
     return dict(pieces(db, user_id, key), medal=bool(last['used']), key=key, name=MEDALS[key]['name'], xp=piece_xp(key))
+
+
+def note_receipt(db, note_id, user_id):
+    """刚记的那条手帳进展得了什么；问题和别人的记录没有。"""
+    row = db.execute('SELECT task_id FROM deliveries WHERE note_id=? AND user_id=?', (note_id, user_id)).fetchone() if note_id else None
+    return receipt(db, row['task_id'], user_id) if row else None
 
 
 def is_checker(db, task, user_id):
@@ -237,6 +285,7 @@ def settle(path, task_id, user_id, body, raw_deadline, credit=None, tz=None):
         # 截止跟着上一期走的、已经过期的分工，换成下一期的截止；单独定过时间的不动
         db.execute('''UPDATE tasks SET parent_id=?,deadline=CASE WHEN deadline=? OR deadline<=? THEN ? ELSE deadline END
             WHERE parent_id=? AND status<>'done' ''' , (follow, task['deadline'], now(), deadline, task_id))
+        library.carry(db, task_id, follow)
         finish(db, task, user_id, body, credit, alone=on_own(task, None, members))
         _event(db, task_id, user_id, 'phase', f'这一期收了，{moved} 份没做完的分工转到下一期 #{follow}。')
         _event(db, follow, user_id, 'phase', f'接着上一期 #{task_id} 做，带过来 {moved} 份分工。')
@@ -276,9 +325,11 @@ def tally(db, user_id):
 
 
 def name_for(row, viewer, owner, secret):
-    """(标题, 能不能点开)。看别人的账时，自己看不到的私密任务和已经删掉的任务不写名字；本人的照写，只是删掉的点不开。"""
+    """(标题, 能不能点开)。看不到的私密任务不写名字，后来才改成私密的也一样；别人删掉的任务不写名字，本人的照写，只是点不开。"""
     if row['task_id'] in secret:
         return '私密任务', False
+    if row['purged'] and row['title'] == row['category'] == SHELF:
+        return SHELF, False
     if row['deleted_at'] and viewer != owner:
         return '已删除的任务', False
     return plain_title(dict(title=row['title'], brief=row['brief'], kind=row['task_kind'])), not row['deleted_at']
@@ -287,21 +338,24 @@ def name_for(row, viewer, owner, secret):
 def ledger(db, user_id, viewer=None, limit=200, since='', until='9999'):
     """一个人的贡献账，新的在前；viewer 是谁在看（默认本人）。每一笔都带上落在任务页的哪一条（view、anchor）和拼进了哪一枚勋章。"""
     viewer, rows = viewer or user_id, []
-    secret = private.hidden(db, viewer) if viewer != user_id else set()
-    for row in db.execute('''SELECT d.id,d.kind,d.created_at at,COALESCE(NULLIF(d.body,''),e.body,'') body,d.event_id,e.via,LENGTH(e.body) size,
-            t.id task_id,t.title,t.brief,t.kind task_kind,t.status,t.deadline,t.deleted_at,t.importance||'-'||t.urgency key,p.medal_task,p.medal_stage
+    secret = private.hidden(db, viewer)
+    for row in db.execute('''SELECT d.id,d.kind,d.created_at at,COALESCE(NULLIF(d.body,''),e.body,n.body,'') body,d.event_id,d.user_id author,e.via,LENGTH(e.body) size,
+            d.note_id,n.private note_private,t.id task_id,t.title,t.brief,t.kind task_kind,t.status,t.deadline,t.deleted_at,t.purged,t.category,t.importance||'-'||t.urgency key,p.medal_task,p.medal_stage
             FROM delivery_people p JOIN deliveries d ON d.id=p.delivery_id
             JOIN tasks t ON t.id=d.task_id LEFT JOIN events e ON e.id=d.event_id AND e.task_id=d.task_id
-            WHERE p.user_id=? AND d.created_at>=? AND d.created_at<? ORDER BY d.created_at DESC,d.id DESC LIMIT ?''', (user_id, since, until, limit)):
+            LEFT JOIN notes n ON n.id=d.note_id WHERE p.user_id=? AND d.created_at>=? AND d.created_at<? ORDER BY d.created_at DESC,d.id DESC LIMIT ?''', (user_id, since, until, limit)):
         title, opens = name_for(row, viewer, user_id, secret)
-        shown = opens or viewer == user_id
+        # 手帳记录跟着它自己的可见范围走：只自己看的、挂在看不到的任务上的，不露内容也点不开
+        note = row['note_id'] if row['note_id'] and (viewer == user_id or not row['note_private'] and row['task_id'] not in secret) else None
+        mine = viewer == user_id and (row['task_id'] not in secret or row['author'] == viewer)   # 看不到的任务上，只剩自己写的那句
+        shown = mine or (bool(note) if row['note_id'] else opens)
         talk = row['via'] == 'web' or not row['via'] and (row['size'] or 0) <= LONG_TALK   # 和任务页分栏的规矩一样
         view, anchor = {'result': ('results', f"d{row['id']}"), 'check': ('results', f"e{row['event_id']}"), 'split': ('', ''),
                         'log': ('talk' if talk else 'log', f"e{row['event_id']}")}[row['kind']]
         rows.append(dict(id=row['id'], kind=row['kind'], label=CONTRIBUTIONS[row['kind']], at=row['at'], key=row['key'], xp=piece_xp(row['key']),
                          line=headline(row['body'], 60) if shown and row['kind'] != 'split' and row['body'].strip() else '',
-                         title=title, task_id=row['task_id'] if opens else None, group=row['task_id'], status=row['status'], deadline=row['deadline'],
-                         view=view, anchor=anchor, medal=(row['medal_task'], row['medal_stage']) if row['medal_stage'] else None))
+                         title=title, task_id=row['task_id'] if opens else None, note_id=note, group=row['task_id'],
+                         status='' if title == SHELF else row['status'], deadline=row['deadline'], view=view, anchor=anchor, medal=(row['medal_task'], row['medal_stage']) if row['medal_stage'] else None))
     return rows
 
 
@@ -368,7 +422,11 @@ def install(app):
 
     @app.template_global()
     def entry_url(row):
-        """贡献账里的一笔在任务页上的位置。"""
+        """贡献账里的一笔在任务页上的位置；手帳记的就到手帳那一条。点不开的返回 None。"""
+        if row.get('note_id'):
+            return url_for('notes.go', note_id=row['note_id'])
+        if not row['task_id']:
+            return None
         return url_for('detail', task_id=row['task_id'], view=row['view'] or None, all=1 if row['view'] in ('talk', 'log') else None,
                        _anchor=row['anchor'] or None)
 

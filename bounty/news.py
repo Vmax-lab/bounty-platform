@@ -150,10 +150,19 @@ def _noted(db, me, after, upto):
                    who_id=row['user_id'], task_id=row['task_id'], title=head, deadline=None, note_id=row['id'], at=row['at'])
 
 
+def _answered(db, me, after, upto):
+    """我问图书管理员的，答好了。"""
+    moment = lambda seconds: _iso(datetime.fromtimestamp(seconds, timezone.utc))
+    for row in db.execute('SELECT * FROM asks WHERE user_id=? AND answered_at>=? AND answered_at<?', (me, moment(after), moment(upto))):
+        title = _line(row['question'], 60)
+        yield dict(kind='answer', todo=False, text=f'图书管理员答了：{title}', excerpt=_line(row['answer']), who=None, who_id=None,
+                   task_id=None, title=title, deadline=None, note_id=None, ask_id=row['id'], at=row['answered_at'])
+
+
 def since(db, me, raw='', limit=50):
     """寄合的新帖（items，和 talk.inbox 一样）、其他动静（notices，新的在前）和下次接着用的 cursor。"""
     upto = latest(db)
     after = start(db, raw, upto)
-    found = [*_events(db, me, after[1], upto[1]), *_noted(db, me, after[2], upto[2]), *_deadlines(db, me, after[3], upto[3])]
+    found = [*_events(db, me, after[1], upto[1]), *_noted(db, me, after[2], upto[2]), *_deadlines(db, me, after[3], upto[3]), *_answered(db, me, after[3], upto[3])]
     found.sort(key=lambda item: item['at'], reverse=True)
     return dict(items=talk.inbox(db, me, after[0], upto[0], limit), notices=found[:limit], cursor='-'.join(map(str, upto)))

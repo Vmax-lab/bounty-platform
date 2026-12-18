@@ -223,6 +223,16 @@
   <div class="folds" id="work" data-folds>
     {% if work.results %}{% call fold('results', '成果', work.results|length, open=(task.status == 'done')) %}<ol class="results">{% for item in work.results %}{{ result_item(item) }}{% endfor %}</ol>{% endcall %}{% endif %}
 
+    {% if context and (context.own or context.big or context.docs) %}{% call fold('context', '上下文', peek='接着做之前先看这里') %}
+      {% for doc, label in [(context.own, '这件事的'), (context.big, '大任务的')] if doc %}
+      <div class="ctx"><div class="ctx-h"><b>{{ label }}</b><small>第 {{ doc.rev }} 版 · {{ doc.writer }}{% if doc.via == 'cli' %}<em class="ai-tag">经 AI</em>{% endif %} · {{ doc.updated_at|date }}</small>
+        <a href="{{ url_for('library.edit', doc_id=doc.id) }}">{{ icon('edit') }}改</a><a href="{{ url_for('library.show', doc_id=doc.id) }}">旧版</a></div>{{ rich_body(doc.body) }}</div>
+      {% endfor %}
+      {% if context.docs %}<div class="ctx"><div class="ctx-h"><b>{{ context.project }}的资料</b></div><ul class="ctx-docs">{% for doc in context.docs[:12] %}<li><a href="{{ url_for('library.show', doc_id=doc.id) }}">{{ doc.title }}</a><small>{{ doc.head }}</small></li>{% endfor %}</ul>
+        {% if context.docs|length > 12 %}<a class="btn btn-line btn-sm" href="{{ url_for('library.board', project=context.project) }}">看全部 {{ context.docs|length }} 篇</a>{% endif %}</div>{% endif %}
+      {% if not context.own and task.status != 'done' %}<a class="btn btn-line btn-sm" href="{{ url_for('library.new', task=task.id) }}">{{ icon('plus') }}写这件事的上下文</a>{% endif %}
+    {% endcall %}{% endif %}
+
     {% set last = work.comments[0] if work.comments else none %}
     {% call fold('talk', '讨论', work.comments|length, (last.name ~ '：' ~ last.body|plain|truncate(60, true, '…')) if last else '有疑问就在这里问') %}
       {% if not trashed %}
@@ -280,6 +290,7 @@
   <div class="manage">
     {% if checker and task.status != 'done' %}<a class="m-act" href="{{ url_for('stages.edit', task_id=task.id) }}">{{ icon('edit') }}改任务</a>{% endif %}
     {% if member %}<a class="m-act" href="{{ url_for('notes.mine', task=task.id) }}#jot">{{ icon('book') }}在手帳记一笔</a>{% endif %}
+    {% if context and not (context.own or context.big or context.docs) and task.status != 'done' %}<a class="m-act" href="{{ url_for('library.new', task=task.id) }}">{{ icon('list') }}写上下文</a>{% endif %}
     {% if not topics %}<a class="m-act" href="{{ url_for('talk.new', task=task.id) }}">{{ icon('talk') }}开个寄合话题</a>{% endif %}
     {% if ext_pending and member and not ext_checker %}<span class="m-act" id="extend">已申请延到 {{ ext_pending.new_deadline|date }}，等 {{ task.owner_name }} 回复</span>
     {% elif ext_ask and not ext_pending %}

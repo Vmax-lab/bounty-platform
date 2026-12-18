@@ -43,6 +43,7 @@
 {# 一笔：点进去就落在任务页的那一条上；named=false 时上面已经写了是哪个任务，只写做了什么 #}
 {% macro ledger_row(row, named=true) -%}
 {% set words = row.title if named else row.line or {'split': '拆出这份分工', 'check': '验收通过'}.get(row.kind, row.title) %}
+{% set url = entry_url(row) %}
 <li>{{ ribbon(row.kind, row.key) }}<time class="num">{{ row.at|md }}</time><em>{{ row.label }}</em>
-  <span>{% if row.task_id %}<a href="{{ entry_url(row) }}">{{ words }}</a>{% else %}<b>{{ words }}</b>{% endif %}{% if named and row.line %}<small>{{ row.line }}</small>{% endif %}</span><strong class="num">+{{ row.xp }}</strong></li>
+  <span>{% if url %}<a href="{{ url }}">{{ words }}</a>{% else %}<b>{{ words }}</b>{% endif %}{% if named and row.line %}<small>{{ row.line }}</small>{% endif %}</span><strong class="num">+{{ row.xp }}</strong></li>
 {%- endmacro %}

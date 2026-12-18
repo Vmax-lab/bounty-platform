@@ -129,6 +129,9 @@ def _purge_ids(db, task_ids):
 
     for table in ('shame_pins', 'extensions', 'task_members', 'task_viewers', 'claps', 'dismissals', 'task_tags'):
         db.execute(f'DELETE FROM {table} WHERE task_id IN ({marks})', all_ids)
+    # 任务的上下文和说明一样，跟着任务一起删
+    db.execute(f'DELETE FROM doc_revs WHERE doc_id IN (SELECT id FROM docs WHERE task_id IN ({marks}))', all_ids)
+    db.execute(f'DELETE FROM docs WHERE task_id IN ({marks})', all_ids)
     # 验收时的夸奖刻在勋章背面，跟着勋章留下；其他动态和成果正文清掉
     db.execute(f"DELETE FROM events WHERE kind<>'accept' AND task_id IN ({marks})", all_ids)
     db.execute(f"UPDATE deliveries SET body='' WHERE task_id IN ({marks})", all_ids)

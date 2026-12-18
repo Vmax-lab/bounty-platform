@@ -1,0 +1,2 @@
+{% from 'components/icon.html' import icon %}
+{% macro source(kind, id, name, project='') %}<a class="chip" href="{{ {'doc': url_for('library.show', doc_id=id), 'task': url_for('detail', task_id=id), 'note': url_for('notes.go', note_id=id), 'talk': url_for('talk.thread', topic_id=id)}[kind] }}">{{ icon('book') if kind == 'doc' else icon('list') }}{{ name }}{% if project %} · {{ project }}{% endif %}</a>{% endmacro %}

@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/ui.html' import csrf %}
+{% from 'components/source.html' import source %}
+{% block title %}{{ doc.name }} · 资料 · 結 YUI{% endblock %}
+{% block body_class %}page-library{% endblock %}
+{% set old = doc.rev != doc.latest %}
+{% block content %}
+<div class="wrap library one">
+  <a class="back" href="{{ url_for('library.board', project=doc.shelf or none) }}">{{ icon('back') }}{{ doc.shelf or '资料' }}{% if doc.folder %} / {{ doc.folder }}{% endif %}</a>
+  <article class="panel lib-doc">
+    <header><h1>{{ doc.name }}</h1>
+      <p>第 {{ doc.rev }} 版 · {{ doc.writer }}{% if doc.via == 'cli' %}<em class="ai-tag">经 AI</em>{% endif %} · {{ doc.updated_at|date }}{% if doc.task_id %} · <a href="{{ url_for('detail', task_id=doc.task_id) }}">去任务页</a>{% endif %}</p></header>
+    {% if old %}<p class="state-note">这是旧版，<a href="{{ url_for('library.show', doc_id=doc.id) }}">看最新的第 {{ doc.latest }} 版</a>。</p>{% elif doc.shelved_at %}<p class="state-note">这篇已经收起来了。</p>{% endif %}
+    <div class="rt">{{ body|rich }}</div>
+    {% if backlinks %}<footer class="lib-from"><b>提到它的</b>{% for item in backlinks %}{{ source('doc', item.id, item.name, (item.shelf or '未归项目') if item.shelf != doc.shelf else '') }}{% endfor %}</footer>{% endif %}
+    {% if alike %}<footer class="lib-from"><b>内容相近的</b>{% for item in alike %}{{ source(item.ref[0], item.ref[1], item.name, (item.project or '未归项目') if item.project != doc.shelf else '') }}{% endfor %}</footer>{% endif %}
+  </article>
+  <div class="manage">
+    {% if not old %}<a class="m-act" href="{{ url_for('library.edit', doc_id=doc.id) }}">{{ icon('edit') }}改</a>
+    <form method="post" action="{{ url_for('library.put_away', doc_id=doc.id) }}">{{ csrf() }}<input type="hidden" name="away" value="{{ '0' if doc.shelved_at else '1' }}"><button class="m-act">{{ icon('archive') }}{{ '放回来' if doc.shelved_at else '收起来' }}</button></form>{% endif %}
+  </div>
+  {% if revs|length > 1 %}<details class="fold panel"><summary><b>旧版</b><span class="num">{{ revs|length }}</span>{{ icon('down') }}</summary><div class="fold-in"><ol class="lib-revs">{% for item in revs %}<li><a href="{{ url_for('library.show', doc_id=doc.id, rev=item.rev) }}"{% if item.rev == doc.rev %} aria-current="true"{% endif %}>第 {{ item.rev }} 版</a><span>{{ item.writer }}{% if item.via == 'cli' %}<em class="ai-tag">经 AI</em>{% endif %}</span><time>{{ item.created_at|date }}</time></li>{% endfor %}</ol></div></details>{% endif %}
+</div>
+{% endblock %}

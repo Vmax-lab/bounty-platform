@@ -1,0 +1,21 @@
+{% extends 'base.html' %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/ui.html' import csrf %}
+{% set heading = '写上下文' if task else '改资料' if doc else '写一篇资料' %}
+{% block title %}{{ heading }} · 結 YUI{% endblock %}
+{% block body_class %}page-library{% endblock %}
+{% block content %}
+<div class="wrap library one">
+  <a class="back" href="{{ url_for('detail', task_id=task.id) if task else url_for('library.show', doc_id=doc.id) if doc else url_for('library.board') }}">{{ icon('back') }}{{ plain_title(task) if task else '返回' }}</a>
+  <form class="editor panel" method="post" enctype="multipart/form-data">
+    {{ csrf() }}<input type="hidden" name="rev" value="{{ doc.rev if doc else '' }}">
+    <h1>{{ heading }}</h1>
+    <p class="intro">{{ '让接手的人和 AI 不用从头再问。' if task else '怎么写都行，写 [[别的资料]] 就能连过去。' }}密码、密钥和服务器地址不要写，写找谁要。</p>
+    {% if task %}<input type="hidden" name="task" value="{{ task.id }}">{% else %}
+    <label class="field"><span>标题</span><input name="title" required maxlength="120" value="{{ title }}" placeholder="例如：托盘和柜位的尺寸"></label>
+    {% if not doc %}<label class="field"><span>项目</span><input name="project" required maxlength="60" value="{{ project or '' }}" list="lib-projects"><datalist id="lib-projects">{% for name in known %}<option value="{{ name }}">{% endfor %}</datalist></label>{% endif %}{% endif %}
+    <label class="field"><span>正文<small>支持标题、列表、表格、代码和双链</small></span><textarea name="body" required maxlength="{{ limit }}" rows="18" placeholder="{{ '现在做到哪了：&#10;代码和数据在哪：&#10;试过什么、为什么不行：&#10;下一步，怎么算做完：'|safe if task else '' }}">{{ body }}</textarea></label>
+    <div><button class="btn btn-big">{{ icon('check') }}保存</button></div>
+  </form>
+</div>
+{% endblock %}

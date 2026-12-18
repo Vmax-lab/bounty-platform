@@ -598,6 +598,18 @@
     next();
   }
 
+  // 问图书管理员：等答好了刷新这一页；切到别的标签页时不问
+  const asked = document.querySelector('[data-ask-state]');
+  if (asked) {
+    const timer = setInterval(async () => {
+      if (document.hidden) return;
+      const response = await fetch(asked.dataset.askState, {headers: {Accept: 'application/json'}}).catch(() => null);
+      const {state, say} = response?.ok ? await response.json() : {};
+      if (state === 'done' || state === 'failed') { clearInterval(timer); location.reload(); }
+      else if (say) asked.querySelector('.lib-wait b').textContent = say;
+    }, 3000);
+  }
+
   function escapeHtml(text) {
     return String(text ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   }
