@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS asks (
  question TEXT NOT NULL,
  via TEXT NOT NULL DEFAULT 'web' CHECK(via IN ('web','cli')),
  created_at TEXT NOT NULL,
- taken_by INTEGER REFERENCES users(id),
+ taken_by INTEGER REFERENCES users(id),   -- 旧版用，现在不写
  taken_at TEXT,
  tries INTEGER NOT NULL DEFAULT 0,
  rounds INTEGER NOT NULL DEFAULT 0,

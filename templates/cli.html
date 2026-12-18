@@ -75,10 +75,12 @@ mission doc sync ~/obsidian/仓库盘点       # 和 Obsidian 对上：先列出
 mission ask '托盘的尺寸定下来了吗'          # 问图书管理员，它自己翻资料，答时写出处</code></pre>
     <p>写法不限，双链照样能点。只放协作要用的，个人的留在自己电脑上：笔记开头写 <code>share: false</code>，或用 <code>--skip</code> 跳过。密码、密钥和服务器地址不要传，写找谁要。</p>
     <h3>给图书管理员接上自己的模型</h3>
-    <pre><code>mission librarian --llm http://127.0.0.1:8080/v1 --model qwen
-# 再加一个小的向量模型，就能按意思找、自动把同一件事连起来
-mission librarian --llm http://127.0.0.1:8080/v1 --model qwen --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding</code></pre>
-    <p>模型接口要支持工具调用。机器主动来取问题，不用对外开端口；规矩和权限都在网站这边，换模型只改这条命令。给它单独开一个账号，不要用个人的。</p>
+    <pre><code>mission librarian-key --out librarian.key   # 在自己电脑上生成钥匙；再生成一把，旧的就失效
+# 把钥匙文件放到跑模型的机器上，在那边运行，不用登录
+mission --server {{ site }} librarian --key-file librarian.key \
+  --llm http://127.0.0.1:8080/v1 --model qwen \
+  --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding</code></pre>
+    <p>模型接口要支持工具调用。机器主动来取问题，不用对外开端口；规矩和权限都在网站这边，换模型只改这条命令。后两个参数是小的向量模型，有它就能按意思找，没有也能用。钥匙只能取问题和交回答。</p>
   </section>
   <section class="panel" id="ai">
     <h2>6. 交给 AI</h2>

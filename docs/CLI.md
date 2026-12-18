@@ -277,16 +277,25 @@ mission ask '谁量的' --after 31                      # 接着上一问问
 
 ### 接上自己的模型
 
-在有模型的那台机器上运行下面这条，它就上岗：
+图书管理员是网站自带的，不占成员账号，凭一把专用钥匙干活。先在自己电脑上生成钥匙：
 
 ```bash
-mission librarian --llm http://127.0.0.1:8080/v1 --model qwen
+mission librarian-key --out librarian.key    # 存进文件，不显示；再生成一把，旧的马上失效
+```
+
+把这个文件放到有模型的那台机器上，运行下面这条，它就上岗。那台机器不用登录：
+
+```bash
+mission --server https://mission.example.test librarian --key-file librarian.key \
+  --llm http://127.0.0.1:8080/v1 --model qwen
 ```
 
 要让它按意思找，再加一个小的向量模型：
 
 ```bash
-mission librarian --llm http://127.0.0.1:8080/v1 --model qwen --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding
+mission --server https://mission.example.test librarian --key-file librarian.key \
+  --llm http://127.0.0.1:8080/v1 --model qwen \
+  --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding
 ```
 
 - 大家各写各的，同一件事说法不同、也没有互相链接。有了向量模型，搜的时候两种说法都找得到，资料页上还会自动列出「内容相近的」资料、任务、手帳和寄合，只当线索，不一定有关。
@@ -301,7 +310,7 @@ mission librarian --llm http://127.0.0.1:8080/v1 --model qwen --embed http://127
 - `--llm` 只收本机地址；模型在别的机器上要加 `--remote-llm`，资料会发过去。
 - `--budget` 是一次对话最多多少字，默认 90000，超过就先收起最早查到的；`--think` 让模型先想再答；`--interval` 是没有问题时多久看一次，默认 10 秒；`--once` 处理一个就退出。
 - 模型出错时问题马上放回去重排，10 分钟没动静也会放回去，最多试三次。
-- 给它单独开一个账号，不要把个人账号的凭据放在共用机器上。
+- 钥匙只能取问题、查大家都能看的内容、交回答，别的接口都用不了；成员自己的登录也不能替它交回答。钥匙不要贴进对话或寄合，丢了就重新生成一把。
 
 ## AI 和脚本约定
 
