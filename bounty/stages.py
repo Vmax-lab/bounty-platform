@@ -304,7 +304,7 @@ def settled_work(db, task_id):
 def projects(db, viewer):
     """已有的项目名，发布和改任务时可以直接选。"""
     return [row[0] for row in db.execute(f'''SELECT DISTINCT project FROM tasks t
-        WHERE project IS NOT NULL AND deleted_at IS NULL AND {private.see(db, viewer)} ORDER BY project''')]
+        WHERE parent_id IS NULL AND project IS NOT NULL AND deleted_at IS NULL AND {private.see(db, viewer)} ORDER BY project''')]
 
 
 def listing(db, task_id):
@@ -463,7 +463,7 @@ def install(app):
             from . import projects as level
             shut = level.shut(db, g.user['id'])
             along = level.reach(db, task['project'], task_id) if task['kind'] == 'team' and task['project'] and not task['private'] and level.runs(db, g.user['id'], task['project']) else None
-        along = along if along and (along['tasks'] or along['docs']) else None
+        alone, along = bool(along) and not (along['tasks'] or along['docs']), along if along and (along['tasks'] or along['docs']) else None
         viewers, closed = [str(person['id']) for person in chosen], bool(task['private']) and not task['by_project']
         values = {key: task[key] or '' for key in ('title', 'brief', 'place', 'description', 'requirements', 'project')}
         if request.method == 'POST':
@@ -471,16 +471,30 @@ def install(app):
             picked, viewers = request.form.getlist('tags'), request.form.getlist('viewers')
             closed = request.form.get('private') == '1'
             # 分工没有这一栏，谁能看跟着大任务走
-            who = dict(private=closed, viewers=viewers if closed else [], whole_project=bool(request.form.get('whole_project'))) if 'private' in request.form and not task['parent_id'] else {}
+            whole = {'0': False, '1': True}.get((request.form.getlist('whole_project') or [''])[-1])   # 页面上没有这一栏就不说
+            who = dict(private=closed, viewers=viewers if closed else [], whole_project=whole) if 'private' in request.form and not task['parent_id'] else {}
+            same = values['project'].strip().lower() == (task['project'] or '').lower()
+            if task['by_project'] and not closed and not same:
+                who = {}   # 挪出私密项目，选着的是「项目里的人」，不是要公开
+            sent = {key: values[key] for key in values if key != 'project' or not task['parent_id']}
             try:
-                changed = edit_task(path, task_id, g.user['id'],
-                                    dict(values, tags=' '.join(picked + [request.form.get('new_tags', '')]), **who))
-                flash('改好了。' if changed else '没有改动。', 'success')
+                changed = edit_task(path, task_id, g.user['id'], dict(sent, tags=' '.join(picked + [request.form.get('new_tags', '')]), **who))
+                with connect(path) as db:
+                    now_is = db.execute('SELECT private,by_project FROM tasks WHERE id=?', (task_id,)).fetchone()
+                if task['by_project'] and not same and now_is['private']:
+                    flash(f"改好了，「{values['project'].strip()}」里的人看得到。" if now_is['by_project'] else '改好了。它还是只给原来那些人看；想让大家都看到，再改一次。', 'success')
+                elif now_is['by_project'] and not task['by_project'] and same and not task['parent_id'] and closed:
+                    with connect(path) as db:
+                        inside = private.folk(db, task['project']) or set()
+                        lost = [row['name'] for row in members if row['id'] in set(level.reach(db, task['project'])['writers']) - inside]
+                    flash(f"改好了，整个「{task['project']}」项目都只给选中的人看了。" + (f"{'、'.join(lost)}写过里面的资料，没选上，现在看不到了。" if lost else ''), 'success')
+                else:
+                    flash('改好了。' if changed else '没有改动。', 'success')
                 return redirect(url_for('detail', task_id=task_id))
             except InvalidAction as error:
                 flash(str(error), 'error')
         return render_template('edit.html', task=task, values=values, picked=picked, team_tags=team_tags, projects=known,
-                               shut_projects=shut, along=along, closed=closed, members=members, viewers=viewers, fixed=[person['id'] for person in chosen if person['fixed']],
+                               shut_projects=shut, along=along, alone=alone, closed=closed, members=members, viewers=viewers, fixed=[person['id'] for person in chosen if person['fixed']],
                                extra=[tag for tag in picked if tag not in {row['name'] for row in team_tags}])
 
     app.register_blueprint(page)

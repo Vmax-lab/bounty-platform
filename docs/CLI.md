@@ -99,12 +99,13 @@ mission wrap                                                    # 该收尾的�
 mission project                                   # 看得到的项目，各有几个任务、几篇资料
 mission project 仓库盘点                           # 开工先看：谁能看、还开着的任务、资料；本机的笔记也顺手对好
 mission project 仓库盘点 --private --with 小满 老周   # 整个项目只给主负责人、在做的人和这两个人看
+mission project 仓库盘点 --with 小林                 # 再加一个人，原来的人还在；--without 去掉人
 mission project 仓库盘点 --public                  # 改回大家都能看
 ```
 
-项目跟着大任务走。给新项目发的第一个大任务写了 `private`，整个项目就只给这些人看，之后的任务、分工、附件和资料都一样。已有的项目用上面的命令改，任务和资料一起变；能改的是主负责人和最早给它发大任务的人，`--with` 会换掉原来选的人，主负责人、发布的和在做的人一直在里面。外面的人看不到，也不能往里面发任务、写资料。自己另外选过人的任务、写明只给主负责人的资料比项目更窄，不跟着变。
+项目跟着大任务走。给新项目发的第一个大任务写了 `private`，整个项目就只给这些人看，之后的任务、分工、附件和资料都一样。已有的项目用上面的命令改，任务和资料一起变；能改的是主负责人和最早给它发大任务的人；主负责人、发布的和在做的人一直在里面，去不掉。返回的 `changed` 写着跟着变的有几个任务、几篇资料，加了谁、去掉了谁，和写过里面的资料、没在名单里所以看不到了的是谁。发布或改一个大任务时，项目里只有它，项目就跟着变，返回里会有 `whole_project`；不想这样就加 `--no-whole-project`，项目里还有别的、想一起变就加 `--whole-project`。外面的人看不到，也不能往里面发任务、写资料。自己另外选过人的任务、写明只给主负责人的资料比项目更窄，不跟着变。
 
-**笔记跟着任务走。** 一个项目在这台电脑上用 `mission vault sync` 对过一次文件夹，以后发任务、拆分工、记进展、交成果、提交、验收、收尾和写上下文时，改过的笔记会一起传，队友写的会一起拿回来，结果写在返回的 `notes` 里：`sent`、`fetched` 各几篇，`left` 是没动的和原因，`next` 是还没对过文件夹时要运行的命令。笔记没对成，任务那边照样算办好了。
+**笔记跟着任务走。** 一个项目在这台电脑上用 `mission vault sync` 对过一次文件夹，以后发任务、拆分工、记进展、交成果、提交、验收、收尾和写上下文时，改过的笔记会一起传，队友写的会一起拿回来，结果写在返回的 `notes` 里：`sent`、`fetched` 各几篇，`to` 是新传的给谁看，`left` 是没动的和原因（最多五篇，其余的数目在 `more`），`next` 是还没对过文件夹时要运行的命令。网断了会写明，下次接着传，不会重复。笔记没对成，任务那边照样算办好了，不要再写一遍。
 
 ## 发布和多人协作
 
@@ -440,15 +441,15 @@ mission task create --input - --json < task.json
 | --- | --- |
 | `GET /me`、`/mine`、`/members`、`/tags` | 身份、待办、成员、标签 |
 | `GET /activity` | 项目最新编号，必填 project，limit 默认 100，offset 默认 0 |
-| `GET /projects`、`GET /project?name=` | 看得到的项目；一个项目谁能看（private、people、can_change）、还开着的任务 tasks、资料 docs（brief=1 只要谁能看） |
-| `POST /project` | 整个项目谁能看：name、private、viewers；任务和资料一起变，返回 changed |
+| `GET /projects`、`GET /project?name=` | 看得到的项目；一个项目谁能看（private、people、can_change、keepers；member 为假是只被单独选进了其中的任务）、还开着的任务 tasks、资料 docs（brief=1 只要谁能看） |
+| `POST /project` | 整个项目谁能看：name、private、viewers（整份名单，不写就照现在的）；任务和资料一起变，返回 changed。带上 `GET /project` 给的 was，中间有人改过就会停下 |
 | `GET /tasks` | 分页查询，参数见 CLI list |
 | `GET/POST /notes`、`POST /notes/{id}/solve` | 手帳记录：查（user_id、limit、before）、记一笔（body、kind、task_id、private、effort）、标成解决 |
 | `GET /team` | 卡住的问题和每个人在做的事（scope=crew 只看一起做任务的人） |
 | `GET/POST /todos`、`POST /todos/{id}` | 自己的待办：列、加（title、task_id、private）、改状态（todo、doing、done、dropped） |
 | `GET /tasks/{id}`、`/tasks/{id}/events` | 详情和交付历史 |
 | `POST /tasks` | 发布；字段见上面的 JSON，支持 assignee、members、team_size、join_self、private、viewers |
-| `PATCH /tasks/{id}` | 发布者修改 title、brief、place、description、requirements、project、tags、private、viewers，只传要改的；改大任务谁能看时带 whole_project，整个项目一起改 |
+| `PATCH /tasks/{id}` | 发布者修改 title、brief、place、description、requirements、project、tags、private、viewers，只传要改的；改大任务谁能看时带 whole_project（true 或 false），说明整个项目要不要一起改；分工不能改 project |
 | `POST /tasks/{id}/actions` | `action` 为 claim/join/leave/submit/accept/return/comment，正文为 body，发奖名单为 credit，submit 可带一起做的人 people |
 | `POST /tasks/{id}/deliveries` | 交阶段成果：body，可选 people；返回任务和 reward |
 | `POST /tasks/{id}/phase` | 大任务收一期：deadline，可选 body、credit；返回下一期任务 |

@@ -274,11 +274,13 @@ def create_app(config=None):
             abort(400, description='请选择项目里的任务范围。')
         with database() as db:
             name = request.args.get('name', '')
-            found, level = projects.board(db, g.user['id'], name, mode=mode), projects.about(db, g.user['id'], name)
+            level = projects.about(db, g.user['id'], name)
+            found = projects.board(db, g.user['id'], name, mode=mode) or (projects.board(db, g.user['id'], level['name'], mode=mode) if level else [])
             if not found and not level:
                 abort(404, description='找不到这个项目，请回到发现。')
-            more = dict(people=db.execute('SELECT id,name FROM users ORDER BY name').fetchall(), reach=projects.reach(db, level['name']),
-                        picked=[str(one['id']) for one in level['people']]) if level and level['can_change'] else {}
+            more = dict(people=db.execute('SELECT id,name FROM users ORDER BY name').fetchall(), reach=projects.reach(db, level['name'])) if level and level['can_change'] else {}
+            if more:   # 还公开着的，先把写过资料的人选上：没在名单里的，连自己写的也看不到
+                more['picked'] = [str(one['id']) for one in level['people']] if level['private'] else list(map(str, more['reach']['writers']))
         return render_template('project.html', project=found[0] if found else projects.bare(level), mode=mode, level=level, **more)
 
     @app.post('/project')
@@ -286,8 +288,10 @@ def create_app(config=None):
     def project_level():
         name, closed = request.form.get('name', ''), request.form.get('private') == '1'
         try:
-            changed = projects.set_level(app.config['DATABASE'], g.user['id'], name, closed, request.form.getlist('viewers') if closed else [])
-            flash(f"改好了，{changed['tasks']} 个任务、{changed['docs']} 篇资料跟着变了。" if any(changed.values()) else '改好了。', 'success')
+            changed = projects.set_level(app.config['DATABASE'], g.user['id'], name, closed, request.form.getlist('viewers') if closed else [], request.form.get('was'))
+            moved = '、'.join(f'{changed[key]} {unit}' for key, unit in (('tasks', '个任务'), ('docs', '篇资料')) if changed[key])
+            flash('没有改动。' if changed['same'] else '改好了' + (f'，{moved}跟着变了' if moved else '') + '。'
+                  + (f"{'、'.join(changed['lost'])}写过里面的资料，没在名单里，现在看不到了。" if changed['lost'] else ''), 'success')
         except InvalidAction as error:
             flash(str(error), 'error')
         return redirect(url_for('project', name=name) + '#who')
@@ -454,8 +458,11 @@ def create_app(config=None):
             closed, viewers = request.form.get('private') == '1', request.form.getlist('viewers')
             if request.method == 'GET' and request.args.get('from_note', '').isdigit():
                 # 私密任务上遇到的问题发成新任务：默认还是给那几个人看
-                note = db.execute('SELECT task_id FROM notes WHERE id=? AND user_id=?', (int(request.args['from_note']), g.user['id'])).fetchone()
-                chosen = private.people(db, note['task_id']) if note and note['task_id'] else None
+                note = db.execute('''SELECT n.task_id,r.by_project,r.project FROM notes n JOIN tasks t ON t.id=n.task_id JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+                    WHERE n.id=? AND n.user_id=?''', (int(request.args['from_note']), g.user['id'])).fetchone()
+                if note and note['by_project'] and not request.args.get('project'):   # 跟着项目走的，放进同一个项目就只有里面的人看得到
+                    return redirect(url_for('new_task', **{**request.args.to_dict(), 'project': note['project']}))
+                chosen = private.people(db, note['task_id']) if note and not note['by_project'] else None
                 if chosen:
                     closed, viewers = True, [str(person['id']) for person in chosen]
         kind = request.form.get('kind') or ('team' if request.args.get('kind') == 'team' else 'solo')

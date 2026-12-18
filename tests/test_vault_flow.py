@@ -354,7 +354,7 @@ class FlowTest(Fixture):
         self.settle()
         self.aligned()
         self.assertEqual(self.reach(ZHOU, TASK), everywhere)
-        self.cli(MAN, 'project', TASK, '--private')                                    # 又把老周去掉
+        self.cli(MAN, 'project', TASK, '--without', '老周')
         self.settle()
         self.aligned()
         self.assertEqual(self.reach(ZHOU, TASK), set())

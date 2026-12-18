@@ -102,6 +102,7 @@
 .sea-name .private-tag{margin-top:8px}
 :is(summary>a,.line-name b)>.private-tag{margin-left:8px;vertical-align:2px}
 /* 谁能看到这个项目：一行说清，能改的人点开就改 */
+.project-top .trail{margin-right:auto}
 .level{scroll-margin-top:calc(var(--top) + 16px);margin:-8px 0 22px;border-radius:20px}
 .level>p,.level summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-height:56px;padding:8px 20px;font-size:14px}
 .level summary{cursor:pointer;list-style:none}
@@ -113,6 +114,7 @@
 .level summary .m-more svg{transition:transform 240ms var(--arrive)}
 .level [open] summary .m-more svg{transform:rotate(180deg)}
 .level form{padding:6px 20px 20px}
+@media(max-width:640px){.level summary .faces{order:3;flex-basis:100%}}
 .level-go{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 20px;margin-top:18px}
 .root-info .add-branch+a{margin-left:0}
 .match-group .root-info form{margin-left:auto}

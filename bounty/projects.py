@@ -90,7 +90,7 @@ def board(db, viewer, name=None, *, picks=(), filtered=False, mode='all'):
         t['pick'] = t['id'] in rank and t['join']
         t['priority'] = (t['archived'], t['root_status'] == 'done', rank.get(t['id'], len(rank)),
                          not t['check'], t['status'] == 'done', not t['mine'], t['deadline'], t['id'])
-    projects, locked, result = group(sorted(rows, key=lambda t: t['priority'])), {row[0] for row in db.execute('SELECT name FROM projects WHERE private=1')}, []
+    projects, locked, result = group(sorted(rows, key=lambda t: t['priority'])), set(shut(db, viewer)), []
     for project in projects:
         branches = project['branches']
         roots = [b['root'] for b in branches if b['root']]
@@ -144,133 +144,202 @@ FOLLOWING = '(private=0 OR by_project=1)'      # 自己另外选过人的任务�
 
 
 def _roots(db, name):
-    return db.execute(f'SELECT id,owner_id,kind,title FROM tasks WHERE parent_id IS NULL AND project=? COLLATE NOCASE AND {FOLLOWING} ORDER BY id', (name,)).fetchall()
+    return db.execute(f'SELECT id,owner_id,kind,title,deleted_at FROM tasks WHERE parent_id IS NULL AND project=? COLLATE NOCASE AND {FOLLOWING} ORDER BY id', (name,)).fetchall()
+
+
+def _docs(db, name):
+    return db.execute('SELECT id,shelved_at FROM docs WHERE task_id IS NULL AND project=? COLLATE NOCASE AND (closed=0 OR by_project=1)', (name,)).fetchall()
+
+
+def _count(roots, docs):
+    """说给人听的数目，回收站里的和收起来的不算。"""
+    return dict(tasks=sum(not row['deleted_at'] for row in roots), docs=sum(not row['shelved_at'] for row in docs))
 
 
 def _doers(db, name):
-    """发布和在做这个项目的人：他们一直看得到。"""
-    return {row[0] for row in db.execute(f'''SELECT t.owner_id FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+    """发布和在做这个项目的人，和最早给它发大任务的人：他们一直看得到。"""
+    return {row[0] for row in db.execute('''SELECT t.owner_id FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
             WHERE r.project=:name COLLATE NOCASE AND (r.private=0 OR r.by_project=1)
         UNION SELECT m.user_id FROM task_members m JOIN tasks t ON t.id=m.task_id JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
-            WHERE r.project=:name COLLATE NOCASE AND (r.private=0 OR r.by_project=1)''', dict(name=name))}
+            WHERE r.project=:name COLLATE NOCASE AND (r.private=0 OR r.by_project=1)
+        UNION SELECT owner_id FROM projects WHERE name=:name AND owner_id IS NOT NULL''', dict(name=name))}
 
 
 def _heads(db):
     return {row[0] for row in db.execute('SELECT user_id FROM leads')}
 
 
+def _others(db, user_id, name):
+    """项目里有没有别人的任务或资料。"""
+    return db.execute('''SELECT 1 FROM tasks WHERE parent_id IS NULL AND purged=0 AND owner_id<>:me AND project=:name COLLATE NOCASE
+        UNION ALL SELECT 1 FROM docs WHERE user_id<>:me AND project=:name COLLATE NOCASE LIMIT 1''', dict(me=user_id, name=name)).fetchone()
+
+
+def claim(db, user_id, name):
+    """给一个新项目发第一个大任务的人，以后能改它谁能看。记下来，不按任务编号猜：旧任务挪进来，编号可能更早。"""
+    if not _others(db, user_id, name):
+        db.execute('INSERT INTO projects (name,owner_id) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET owner_id=excluded.owner_id WHERE private=0', (name, user_id))
+
+
 def runs(db, user_id, name):
-    """能不能定这个项目谁能看：主负责人，和最早给它发大任务的人；还什么都没有的，谁先用谁定。"""
-    if user_id in _heads(db):
-        return True
-    roots = db.execute("SELECT owner_id FROM tasks WHERE parent_id IS NULL AND project=? COLLATE NOCASE ORDER BY kind<>'team',id", (name,)).fetchall()
-    return roots[0][0] == user_id if roots else not db.execute('SELECT 1 FROM docs WHERE project=? COLLATE NOCASE', (name,)).fetchone()
+    """能不能改这个项目谁能看。"""
+    row = db.execute('SELECT owner_id FROM projects WHERE name=?', (name,)).fetchone()
+    return user_id in _heads(db) or (row['owner_id'] == user_id if row and row['owner_id'] else not _others(db, user_id, name))
 
 
-def _fill(db, name, inside):
-    """照这份名单，把项目里的任务和资料都填上。"""
+def _called(db, name):
+    """项目原来的写法，大小写照它。"""
+    row = db.execute('''SELECT name FROM projects WHERE name=:name UNION ALL SELECT project FROM tasks WHERE parent_id IS NULL AND project=:name COLLATE NOCASE
+        UNION ALL SELECT project FROM docs WHERE project=:name COLLATE NOCASE LIMIT 1''', dict(name=name)).fetchone()
+    return row[0] if row else name
+
+
+def _fill(db, name, chosen):
+    """项目里的人：选中的、在做的和主负责人。照这份名单把任务和资料都填上。"""
+    sure = set(chosen) | _doers(db, name)
+    inside = sure | _heads(db)
     db.execute('DELETE FROM project_people WHERE project=?', (name,))
-    db.executemany('INSERT INTO project_people (project,user_id) VALUES (?,?)', [(name, uid) for uid in sorted(inside)])
-    roots = _roots(db, name)
+    db.executemany('INSERT INTO project_people (project,user_id,by_lead) VALUES (?,?,?)', [(name, uid, int(uid not in sure)) for uid in sorted(inside)])
+    roots, docs = _roots(db, name), _docs(db, name)
     for root in roots:
         private.follow(db, root['id'], inside)
-    docs = [row[0] for row in db.execute('SELECT id FROM docs WHERE task_id IS NULL AND project=? COLLATE NOCASE AND (closed=0 OR by_project=1)', (name,))]
-    for doc_id in docs:
-        private.follow_doc(db, doc_id, inside)
-    return roots, len(docs)
+    for doc in docs:
+        private.follow_doc(db, doc['id'], inside)
+    return roots, docs
 
 
-def level(db, user_id, name, shut, viewers=()):
-    """定整个项目谁能看：任务、分工、讨论、资料一起变。返回变了几个任务、几篇资料；和现在一样就都是 0。"""
-    name, before = private.enter(db, user_id, name)
+def _chosen(db, name):
+    return {row[0] for row in db.execute('SELECT user_id FROM project_people WHERE project=? AND by_lead=0', (name,))}
+
+
+def level(db, user_id, name, shut, viewers=None, was=None):
+    """定整个项目谁能看：任务、分工、讨论、资料一起变。viewers 是另外选的人，没说就照现在的；was 是打开页面时的样子，中间有人改过就停下。
+    返回跟着变的有几个任务、几篇资料，新加了谁、去掉了谁，和写过里面的资料、现在看不到了的是谁。"""
+    before = private.enter(db, user_id, name)[1]
+    name = _called(db, name)
+    if was is not None and was != _spell(before):
+        raise InvalidAction('刚刚有人改过这个项目谁能看。看一下现在的，再改一次。')
     if not runs(db, user_id, name):
-        raise InvalidAction('只有主负责人和最早给这个项目发大任务的人，能改整个项目谁能看。')
-    chosen = {person['id'] for person in pick_people(db, viewers)}
-    if chosen and not shut:
+        raise InvalidAction(f"只有{'、'.join(private.keepers(db, name))}能改整个项目谁能看，找 TA 们改。")
+    chosen = _chosen(db, name) if viewers is None else {person['id'] for person in pick_people(db, viewers)}
+    if chosen and not shut and viewers:
         raise InvalidAction('公开的项目大家都看得到，不用再选人。')
-    inside = {user_id} | chosen | _heads(db) | _doers(db, name) if shut else None
+    heads = _heads(db)
+    inside = ({user_id} | chosen | heads | _doers(db, name)) if shut else None
     loose = shut and db.execute('''SELECT 1 FROM tasks WHERE parent_id IS NULL AND private=0 AND project=:name COLLATE NOCASE
         UNION ALL SELECT 1 FROM docs WHERE task_id IS NULL AND closed=0 AND project=:name COLLATE NOCASE''', dict(name=name)).fetchone()   # 退回旧版那阵子新写的，还没收进来
-    if inside == before and not loose:
-        return dict(tasks=0, docs=0)
+    same = inside == before and not loose
     db.execute('INSERT INTO projects (name,private) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET private=excluded.private', (name, int(shut)))
     if shut:
         for table in ('tasks', 'docs'):   # 大小写写得不一样的，也是这个项目
             db.execute(f'UPDATE {table} SET project=? WHERE project=? COLLATE NOCASE', (name, name))
-        roots, docs = _fill(db, name, inside)
+        roots, docs = _fill(db, name, chosen | ({user_id} - heads))
         from . import attach
-        attach.check_secret(db)
+        if not same:
+            attach.check_secret(db)
         names = '、'.join(row['name'] for row in db.execute(f"SELECT name FROM users WHERE id IN ({','.join(map(str, inside))}) ORDER BY name"))
         said = f'整个「{name}」项目只给这些人看：{names}。'
     else:
-        roots = db.execute('SELECT id,kind FROM tasks WHERE parent_id IS NULL AND by_project=1 AND project=? COLLATE NOCASE', (name,)).fetchall()
+        roots = db.execute('SELECT id,kind,deleted_at FROM tasks WHERE parent_id IS NULL AND by_project=1 AND project=? COLLATE NOCASE', (name,)).fetchall()
+        docs = db.execute('SELECT id,shelved_at FROM docs WHERE by_project=1 AND project=? COLLATE NOCASE', (name,)).fetchall()
         for root in roots:
             private.choose(db, root['id'], False)
             list_tags(db, user_id, [row[0] for row in db.execute(   # 公开以后，它用的标签也进团队的标签表
                 'SELECT DISTINCT tag FROM task_tags WHERE task_id IN (SELECT id FROM tasks WHERE id=? OR parent_id=?)', (root['id'], root['id']))])
         db.execute('DELETE FROM doc_people WHERE doc_id IN (SELECT id FROM docs WHERE by_project=1 AND project=? COLLATE NOCASE)', (name,))
-        docs = db.execute('UPDATE docs SET closed=0,by_project=0 WHERE by_project=1 AND project=? COLLATE NOCASE', (name,)).rowcount
+        db.execute('UPDATE docs SET closed=0,by_project=0 WHERE by_project=1 AND project=? COLLATE NOCASE', (name,))
         db.execute('DELETE FROM project_people WHERE project=?', (name,))
         said = f'整个「{name}」项目改成所有人都能看。'
+    called = lambda people: [row[0] for row in db.execute(f"SELECT name FROM users WHERE id IN ({','.join(map(str, people)) or 0}) ORDER BY name")]
+    people = dict(added=called((inside or set()) - before) if before else [], removed=called(before - inside) if before and inside else [],
+                  lost=called({row[0] for row in db.execute(f"SELECT user_id FROM docs WHERE id IN ({','.join(str(row['id']) for row in docs) or 0})")} - inside) if inside else [])
+    if same:
+        return dict(people, tasks=0, docs=0, same=True)
     for root in roots:
         if root['kind'] == 'team':
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)', (root['id'], user_id, 'edit', said, now()))
-    return dict(tasks=len(roots), docs=docs)
+    return dict(people, **_count(roots, docs), same=False)
 
 
-def set_level(path, user_id, name, shut, viewers=()):
+def _spell(inside):
+    """谁能看写成一句，好比有没有变过。"""
+    return 'all' if inside is None else ','.join(map(str, sorted(inside)))
+
+
+def set_level(path, user_id, name, shut, viewers=None, was=None):
     with connect(path, write=True) as db:
         name = (name or '').strip()
-        if not name or len(name) > 30:
+        if not name:
             raise InvalidAction('写上是哪个项目。')
-        if not shut and not _about(db, user_id, name):
-            raise InvalidAction('没有这个项目，或者没有开放给你。')
-        return level(db, user_id, name, shut, viewers)
+        if not _about(db, user_id, name):   # 打错的名字不能顺手建一个出来
+            raise InvalidAction(f'没有「{name}」这个项目，或者没有开放给你。')
+        return level(db, user_id, name, shut, viewers, was)
 
 
-def lead_with(db, user_id, task_id, viewers, whole=False):
-    """一个大任务刚选成私密：项目里没有别的任务和别人的资料，或者写明了整个项目，项目就跟着它。"""
+def lead_with(db, user_id, task_id, viewers, whole=None):
+    """一个大任务刚选成私密。whole 写明了整个项目要不要一起；没写的，项目里没有别的任务和别人的资料就一起。"""
     name = db.execute('SELECT project FROM tasks WHERE id=?', (task_id,)).fetchone()[0]
-    alone = not db.execute('''SELECT 1 FROM tasks WHERE parent_id IS NULL AND id<>:id AND purged=0 AND project=:name COLLATE NOCASE
-        UNION SELECT 1 FROM docs WHERE user_id<>:me AND project=:name COLLATE NOCASE''', dict(id=task_id, name=name, me=user_id)).fetchone()
-    if private.folk(db, name) is None and (whole or alone and runs(db, user_id, name)):
+    if whole is None:
+        whole = runs(db, user_id, name) and not _others(db, user_id, name) and not db.execute(
+            'SELECT 1 FROM tasks WHERE parent_id IS NULL AND id<>? AND purged=0 AND project=? COLLATE NOCASE', (task_id, name)).fetchone()
+    if whole and private.folk(db, name) is None:
         db.execute('UPDATE tasks SET private=0,by_project=0 WHERE id=? OR parent_id=?', (task_id, task_id))   # 和项目里别的一起填
         level(db, user_id, name, True, viewers)
 
 
 def refresh(db):
-    """主负责人换了：新来的也要看得到每个私密项目。"""
+    """主负责人换了：新来的看得到每个私密项目，卸任的、又没有另外选过也没在做的，就不在里面了。"""
     for row in db.execute('SELECT name FROM projects WHERE private=1').fetchall():
-        inside = private.folk(db, row['name'])
-        if _heads(db) - inside:
-            _fill(db, row['name'], inside | _heads(db))
+        chosen = _chosen(db, row['name'])
+        if private.folk(db, row['name']) != chosen | _heads(db) | _doers(db, row['name']):
+            _fill(db, row['name'], chosen)
+
+
+def begin(db):
+    """刚升级上来：每个已有的项目记下最早给它发大任务的人。"""
+    db.execute('''INSERT OR IGNORE INTO projects (name,owner_id) SELECT project,owner_id FROM tasks
+        WHERE kind='team' AND parent_id IS NULL AND purged=0 AND COALESCE(project,'')<>'' ORDER BY id''')
+
+
+def mend(db):
+    """每次启动对一遍，平常什么都不用动。旧版不认识「跟着项目」：退回去那阵子挪走的不再跟着原来的项目，换过的主负责人补进来。"""
+    db.execute('''UPDATE tasks SET project=(SELECT r.project FROM tasks r WHERE r.id=tasks.parent_id)
+        WHERE parent_id IS NOT NULL AND project IS NOT (SELECT r.project FROM tasks r WHERE r.id=tasks.parent_id)''')   # 分工的项目照大任务的
+    for table in ('tasks', 'docs'):   # 项目已经不是私密的
+        db.execute(f"UPDATE {table} SET by_project=0 WHERE by_project=1 AND COALESCE(project,'') COLLATE NOCASE NOT IN (SELECT name FROM projects WHERE private=1)")
+    refresh(db)
 
 
 def _about(db, viewer, name):
     from . import library
     if not name:
         return ''
+    if viewer in (private.folk(db, name) or ()):
+        return _called(db, name)
     here = db.execute(f'''SELECT project FROM tasks t WHERE parent_id IS NULL AND deleted_at IS NULL AND project=:name COLLATE NOCASE AND {private.see(db, viewer)}
         UNION ALL SELECT COALESCE(r.project,d.project,'') {library._source(db, viewer)} AND COALESCE(r.project,d.project,'')=:name COLLATE NOCASE LIMIT 1''', dict(name=name)).fetchone()
-    return here[0] if here else db.execute('SELECT name FROM projects WHERE name=?', (name,)).fetchone()[0] if viewer in (private.folk(db, name) or ()) else ''
+    return here[0] if here else ''
 
 
 def about(db, viewer, name):
-    """一个项目：谁能看、有谁、能不能改；看不到就是 None。"""
+    """一个项目：谁能看、有谁、能不能改；看不到的是 None。member 是在不在里面：只被单独选进了其中一个任务的人不在，也不告诉 TA 里面有谁。"""
     name = _about(db, viewer, (name or '').strip())
+    inside = private.folk(db, name)
     if not name:
         return None
-    inside = private.folk(db, name)
+    if inside is not None and viewer not in inside:
+        return dict(name=name, private=True, member=False, people=[], can_change=False, keepers=[])
     fixed = _heads(db) | _doers(db, name)
     people = [dict(id=row['id'], name=row['name'], fixed=row['id'] in fixed) for row in db.execute('SELECT id,name FROM users ORDER BY name')
               if inside is not None and row['id'] in inside]
-    return dict(name=name, private=inside is not None, people=people, can_change=runs(db, viewer, name))
+    return dict(name=name, private=inside is not None, member=True, people=people, can_change=runs(db, viewer, name), keepers=private.keepers(db, name), was=_spell(inside))
 
 
 def reach(db, name, besides=0):
-    """改这个项目谁能看，会跟着变的：几个任务、几篇资料。"""
-    return dict(tasks=sum(row['id'] != besides for row in _roots(db, name)), fixed=sorted(_heads(db) | _doers(db, name)), docs=db.execute(
-        'SELECT COUNT(*) FROM docs WHERE task_id IS NULL AND project=? COLLATE NOCASE AND (closed=0 OR by_project=1)', (name,)).fetchone()[0])
+    """改这个项目谁能看时页面要的：跟着变的有几个任务、几篇资料；谁一直在里面；谁写过里面的资料。"""
+    docs = _docs(db, name)
+    return dict(_count([row for row in _roots(db, name) if row['id'] != besides], docs), fixed=sorted(_heads(db) | _doers(db, name)),
+                writers=sorted({row[0] for row in db.execute(f"SELECT user_id FROM docs WHERE id IN ({','.join(str(row['id']) for row in docs) or 0})")}))
 
 
 def bare(here):
@@ -293,8 +362,8 @@ def names(db, viewer):
     for row in library.outline(db, viewer):
         if row['shelf']:
             found.setdefault(row['shelf'], dict(tasks=0, docs=0))['docs'] += 1
-    shut = {row[0].casefold() for row in db.execute('SELECT name FROM projects WHERE private=1')}
-    return [dict(name=name, private=name.casefold() in shut, **found[name]) for name in sorted(found)]
+    closed = set(shut(db, viewer))
+    return [dict(name=name, private=name in closed, **found[name]) for name in sorted(found)]
 
 
 def siblings(db, parent, viewer, current):

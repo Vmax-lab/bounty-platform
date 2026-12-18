@@ -213,7 +213,7 @@ def install(app):
         with connect(path) as db:
             rows = library.outline(db, g.user['id'])
             known = sorted({row['shelf'] for row in rows if row['shelf']} | {row[0] for row in db.execute(
-                f"SELECT DISTINCT project FROM tasks t WHERE project IS NOT NULL AND deleted_at IS NULL AND {private.see(db, g.user['id'])}")})
+                f"SELECT DISTINCT project FROM tasks t WHERE parent_id IS NULL AND project IS NOT NULL AND deleted_at IS NULL AND {private.see(db, g.user['id'])}")})
             choose = picker(db, doc, closed, beyond, values['project']) if not values['task'] and (not doc or library.can_share(db, g.user['id'], doc)) else None
             return render_template('library_edit.html', action=action, known=known, shut_projects=projects.shut(db, g.user['id']), folders=sorted({row['folder'] for row in rows if row['folder'] and not row['task_id']}), choose=choose,
                                    limit=library.BODY_LIMIT, web_bytes=WEB_BYTES, too_long=request.method == 'GET' and len(values['body'].encode()) > WEB_BYTES, **values), status

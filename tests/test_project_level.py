@@ -54,7 +54,8 @@ class ProjectLevelTest(unittest.TestCase):
             return got
 
     def level(self, who, shut=True, viewers=(), name='巡检小车'):
-        return projects.set_level(self.path, who, name, shut, viewers)
+        changed = projects.set_level(self.path, who, name, shut, viewers)
+        return dict(tasks=changed['tasks'], docs=changed['docs'])
 
     # ---- 大任务定了，项目跟着
     def test_first_big_task_decides_for_the_whole_project(self):
@@ -102,11 +103,11 @@ class ProjectLevelTest(unittest.TestCase):
     def test_only_leads_and_the_one_who_started_it_decide(self):
         self.task(), self.doc(BOB)
         for who in (BOB, EVE):
-            with self.assertRaisesRegex(InvalidAction, '只有主负责人'):
+            with self.assertRaisesRegex(InvalidAction, '只有小满、阿青能改'):
                 self.level(who)
         sneaky = self.task(EVE, title='混进来', private='1')   # 给别人的项目发一个私密大任务，收不走整个项目
         self.assertEqual(self.sees(sneaky), [EVE])
-        with self.assertRaisesRegex(InvalidAction, '只有主负责人'):
+        with self.assertRaisesRegex(InvalidAction, '只有小满、阿青能改'):
             edit_task(self.path, self.task(EVE, title='再来'), EVE, dict(private=True, viewers=[], whole_project=True))
         self.assertIsNone(self.one("SELECT 1 FROM projects WHERE private=1"))
         self.doc(BOB, project='只有资料')
@@ -202,6 +203,129 @@ class ProjectLevelTest(unittest.TestCase):
         self.level(ANN)
         self.assertEqual(self.sees(stray), [LEAD, ANN])
 
+    # ---- 谁能改，名单里有谁
+    def test_an_older_task_moved_in_does_not_take_the_project_over(self):
+        older = self.task(BOB, project='老周自己的')
+        self.task(ANN); note = self.doc(ANN)
+        edit_task(self.path, older, BOB, dict(project='巡检小车'))
+        for shut in (True, False):
+            with self.assertRaisesRegex(InvalidAction, '只有小满、阿青能改'):
+                self.level(BOB, shut)
+        edit_task(self.path, older, BOB, dict(private=True, viewers=[]))
+        self.assertEqual((self.sees(older), self.reads(note)), ([BOB], [LEAD, ANN, BOB, EVE]))
+        with self.assertRaisesRegex(InvalidAction, '只有小满、阿青能改'):
+            edit_task(self.path, self.task(BOB), BOB, dict(private=True, viewers=[], whole_project=True))
+        self.level(ANN)
+
+    def test_everybody_on_the_list_can_see_it_and_nobody_else(self):
+        self.task(); his = self.doc(BOB, '接线')
+        changed = projects.set_level(self.path, ANN, '巡检小车', True, [EVE])
+        self.assertEqual((changed['lost'], self.reads(his)), (['老周'], [LEAD, ANN, EVE]))      # 写它的人没在名单里，也看不到
+        changed = projects.set_level(self.path, ANN, '巡检小车', True, [BOB])
+        self.assertEqual((changed['added'], changed['removed'], changed['lost'], self.reads(his)), (['老周'], ['eve'], [], [LEAD, ANN, BOB]))
+        self.assertTrue(projects.set_level(self.path, ANN, '巡检小车', True)['same'])              # 没说名单就照现在的
+        self.assertEqual(self.reads(his), [LEAD, ANN, BOB])
+        self.level(ANN)
+        for change in (lambda: library.move(self.path, LEAD, his, project='别处'), lambda: library.share(self.path, LEAD, [his], True)):
+            with self.assertRaisesRegex(InvalidAction, '这篇是老周写的，TA 已经不在「巡检小车」里了'):
+                change()
+        self.level(ANN, viewers=[BOB])
+        library.move(self.path, BOB, his, project='别处')
+        self.assertEqual(self.reads(his), [LEAD, ANN, BOB])
+        with connect(self.path) as db:
+            self.assertEqual(library.who(db, library.get(db, his, BOB))['text'], '主负责人和 小满')
+
+    def test_a_former_lead_leaves_unless_chosen_or_working(self):
+        big = self.task(private=True, viewers=[])
+        library.set_leads(self.path, None, [LEAD, EVE])
+        self.assertEqual(self.sees(big), [LEAD, ANN, EVE])
+        self.level(ANN, viewers=None)
+        library.set_leads(self.path, None, [LEAD])
+        self.assertEqual(self.sees(big), [LEAD, ANN])
+        library.set_leads(self.path, None, [LEAD, EVE])
+        self.level(ANN, viewers=[EVE])
+        library.set_leads(self.path, None, [LEAD])
+        self.assertEqual(self.sees(big), [LEAD, ANN, EVE])                                         # 另外选过的还在
+
+    def test_narrowed_to_the_leads_stays_there(self):
+        self.task(LEAD, private=True, viewers=[ANN]); note = self.doc(ANN)
+        library.share(self.path, ANN, [note], True)
+        self.level(LEAD, viewers=[ANN, BOB])
+        self.assertEqual(self.reads(note), [LEAD, ANN])
+        library.share(self.path, ANN, [note], False)
+        self.assertEqual(self.reads(note), [LEAD, ANN, BOB])
+
+    def test_only_people_inside_can_be_brought_along(self):
+        self.task(private=True, viewers=[])
+        alone = self.task(BOB, project='老周自己的', private=True, viewers=[EVE], kind='solo')
+        with self.assertRaisesRegex(InvalidAction, '没有开放给你'):
+            edit_task(self.path, alone, BOB, dict(project='巡检小车'))
+        self.level(ANN, viewers=[BOB])
+        with self.assertRaisesRegex(InvalidAction, 'eve 还不在「巡检小车」里.*能加人的是小满、阿青'):
+            edit_task(self.path, alone, BOB, dict(project='巡检小车'))
+        edit_task(self.path, alone, BOB, dict(private=True, viewers=[]))
+        edit_task(self.path, alone, BOB, dict(project='巡检小车'))
+        self.assertEqual(self.sees(alone), [BOB])
+        self.level(ANN)                                                                            # 又不在里面了，自己那件还是只有自己看得到
+        with self.assertRaisesRegex(InvalidAction, '老周 还不在'):
+            edit_task(self.path, alone, BOB, dict(private=False))
+        self.assertEqual(self.sees(alone), [BOB])
+
+    def test_names_are_one_project_however_they_are_written(self):
+        big = self.task(project='Robot Car'); note = self.doc(project='Robot Car')
+        self.assertEqual(self.level(ANN, name='robot car'), dict(tasks=1, docs=1))
+        self.assertEqual((self.sees(big), self.reads(note)), ([LEAD, ANN], [LEAD, ANN]))
+        with connect(self.path) as db:
+            self.assertEqual([tuple(row) for row in db.execute('SELECT name,private FROM projects')], [('Robot Car', 1)])
+        self.task(project='Π0', private=True, viewers=[])
+        away = self.doc(BOB, '参数', project='π0')                                                  # 库里只认得英文的大小写，这是两个项目
+        with self.assertRaisesRegex(InvalidAction, '没有开放给你'):
+            library.move(self.path, BOB, away, project='Π0')
+        for wrong in ('没有的', '', '  '):
+            with self.assertRaisesRegex(InvalidAction, '没有「没有的」这个项目|写上是哪个项目'):
+                self.level(LEAD, name=wrong)
+        with connect(self.path) as db:
+            self.assertIsNone(private.folk(db, '没有的'))
+
+    # ---- 分工、回收站、退回旧版
+    def test_pieces_go_where_the_big_task_goes(self):
+        with connect(self.path, write=True) as db:
+            db.execute("INSERT OR IGNORE INTO org_tags (name,note,position,created_at) VALUES ('代码','',9,'2026-01-01')")
+        big = self.task(); piece = teams.split(self.path, big, ANN, dict(title='一份分工', tag='代码', kind='light-normal'))
+        edit_task(self.path, big, ANN, dict(project='新车'))
+        self.assertEqual(self.one('SELECT project FROM tasks WHERE id=?', piece)[0], '新车')
+        with self.assertRaisesRegex(InvalidAction, '分工跟着大任务的项目走'):
+            edit_task(self.path, piece, ANN, dict(project='巡检小车'))
+        web, post = self.browse(ANN)
+        self.assertNotIn('name="project"', web.get(f'/tasks/{piece}/edit').text)
+        self.assertIn('改好了', post(f'/tasks/{piece}/edit', title='换个说法', requirements='', tags='代码'))
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE tasks SET project='巡检小车' WHERE id=?", (piece,))                   # 旧版留下的
+        initialize(self.path)
+        self.assertEqual(self.one('SELECT project FROM tasks WHERE id=?', piece)[0], '新车')
+
+    def test_counts_leave_out_what_was_thrown_away(self):
+        big, gone = self.task(), self.task(title='扔了的'); self.doc(); away = self.doc(title='收起来的')
+        archive.soft_delete(self.path, gone, ANN); library.shelve(self.path, ANN, away)
+        with connect(self.path) as db:
+            self.assertEqual([projects.reach(db, '巡检小车')[key] for key in ('tasks', 'docs')], [1, 1])
+        self.assertEqual(self.level(ANN), dict(tasks=1, docs=1))
+        with connect(self.path) as db:
+            self.assertFalse([uid for uid in (BOB, EVE) if private.can_see(db, uid, big) or private.can_see(db, uid, gone) or library.get(db, away, uid)])
+
+    def test_after_running_the_older_version_for_a_while(self):
+        big, moved = self.task(private=True, viewers=[]), self.task(title='后来挪走的'); note = self.doc()
+        library.set_leads(self.path, None, [LEAD, BOB])
+        with connect(self.path, write=True) as db:                                                 # 旧版不认识这几张表：挪走不改标记，换主负责人不补人
+            db.execute("UPDATE tasks SET project='别处' WHERE id=?", (moved,))
+            db.execute('DELETE FROM leads WHERE user_id=?', (BOB,))
+            db.execute('INSERT INTO leads (user_id) VALUES (?)', (EVE,))
+        initialize(self.path)
+        self.assertEqual((self.sees(big), self.reads(note)), ([LEAD, ANN, EVE],) * 2)
+        self.assertEqual(self.one('SELECT private,by_project FROM tasks WHERE id=?', moved)[:], (1, 0))
+        self.level(ANN, shut=False)
+        self.assertEqual((self.sees(big), EVE in self.sees(moved)), ([LEAD, ANN, BOB, EVE], False))
+
     def test_old_library_upgrades_without_changing_who_sees_what(self):
         shut, open_ = self.task(BOB, private='1', kind='solo'), self.task(title='公开的')
         with connect(self.path, write=True) as db:
@@ -227,7 +351,7 @@ class ProjectLevelTest(unittest.TestCase):
         self.assertIn('大家都看得到', ann.get('/project?name=巡检小车').text)
         self.assertNotIn('id="who"', bob.get('/project?name=巡检小车').text)
         post = lambda client, url, **data: client.post(url, data=dict(data, csrf=re.search(r'name="csrf" value="([^"]+)"', client.get('/tasks/new').text)[1]), follow_redirects=True)
-        self.assertIn('只有主负责人', post(bob, '/project', name='巡检小车', private='1').text)
+        self.assertIn('只有小满、阿青能改', post(bob, '/project', name='巡检小车', private='1').text)
         page = post(ann, '/project', name='巡检小车', private='1', viewers=[BOB]).text
         self.assertIn('1 个任务、1 篇资料跟着变了', page)
         self.assertIn('只有项目里的 3 个人看得到', page)
@@ -243,6 +367,89 @@ class ProjectLevelTest(unittest.TestCase):
         post(ann, f'/tasks/{big}/edit', **values)
         self.assertEqual(self.sees(big), [LEAD, ANN, BOB])
         self.assertEqual(ann.get('/project?name=只有资料').status_code, 200)
+
+    def browse(self, uid):
+        web = self.app.test_client()
+        with web.session_transaction() as session:
+            session['user_id'], session['csrf'] = uid, 'x'
+        return web, lambda url, **data: web.post(url, data=dict(data, csrf='x'), follow_redirects=True).text
+
+    def answer(self, uid, method, url, status=200, **data):
+        self.app.extensions['mission_cli_auth'] = dict(authenticate=lambda token: self.one('SELECT id,name FROM users WHERE id=?', token), revoke=lambda token: None)
+        response = getattr(self.app.test_client(), method)('/api/v1' + url, headers=dict(Authorization=f'Bearer {uid}'), **({} if method == 'get' else dict(json=data)))
+        self.assertEqual(response.status_code, status, response.text)
+        return response.json['data'] if status < 400 else response.json['error']['message']
+
+    def test_moving_out_on_the_page_does_not_open_it(self):
+        big = self.task(private=True, viewers=[BOB])
+        web, post = self.browse(ANN)
+        form = dict(title='做一件事', requirements='能用', tags='代码', private='')
+        self.task(EVE, project='有人用的')
+        self.assertIn('它还是只给原来那些人看', post(f'/tasks/{big}/edit', project='有人用的', **form))
+        self.assertEqual(self.sees(big), [LEAD, ANN, BOB])
+        post(f'/tasks/{big}/edit', project='有人用的', **form)
+        self.assertEqual(self.sees(big), [LEAD, ANN, BOB, EVE])
+
+    def test_a_private_project_under_a_new_name_stays_private(self):
+        big = self.task(private=True, viewers=[BOB])
+        web, post = self.browse(ANN)
+        self.assertIn('「新名字」里的人看得到', post(f'/tasks/{big}/edit', project='新名字', title='做一件事', requirements='能用', tags='代码', private=''))
+        self.assertEqual((self.sees(big), self.sees(self.task(project='新名字', title='后来的'))), ([LEAD, ANN, BOB],) * 2)
+        opened = self.task(project='再来一个', private=True, viewers=[])
+        self.answer(ANN, 'patch', f'/tasks/{opened}', project='公开的', private=False)                # 写明了要公开
+        self.assertEqual(self.sees(opened), [LEAD, ANN, BOB, EVE])
+        lone = self.task(project='只有它')
+        self.assertIn('「只有它」里只有这个大任务，项目也跟着它走', web.get(f'/tasks/{lone}/edit').text)
+
+    def test_the_tick_for_the_whole_project_is_heard(self):
+        web, post = self.browse(ANN)
+        form = dict(title='做一件事', requirements='能用', tags='代码', project='巡检小车', private='1')
+        big, note, his = self.task(), self.doc(), self.doc(BOB, '接线')
+        self.assertIn('整个「巡检小车」项目一起', web.get(f'/tasks/{big}/edit').text)
+        self.assertRegex(web.get('/project?name=巡检小车').text, f'name="viewers" value="{BOB}" checked')      # 写过资料的人先替你选上
+        post(f'/tasks/{big}/edit', whole_project='0', **form)                                      # 取消了勾：只有这一个
+        self.assertEqual((self.sees(big), self.reads(note)), ([ANN], [LEAD, ANN, BOB, EVE]))
+        post(f'/tasks/{big}/edit', **dict(form, private=''))
+        self.assertIn('整个「巡检小车」项目都只给选中的人看了。老周写过里面的资料，没选上', post(f'/tasks/{big}/edit', whole_project=['0', '1'], **form))
+        self.assertEqual((self.sees(big), self.reads(note), self.reads(his)), ([LEAD, ANN],) * 3)
+        other = self.task(project='新车'); self.doc(project='新车')
+        self.assertIn('分两次改', post(f'/tasks/{other}/edit', whole_project=['0', '1'], **dict(form, project='又一个')))
+        self.assertEqual(self.one('SELECT project,private FROM tasks WHERE id=?', other)[:], ('新车', 0))
+
+    def test_two_people_changing_it_at_once(self):
+        self.task(); note = self.doc()
+        web, post = self.browse(ANN)
+        was = re.search(r'name="was" value="([^"]*)"', web.get('/project?name=巡检小车').text)[1]
+        self.level(LEAD, viewers=[BOB])
+        self.assertIn('刚刚有人改过', post('/project', name='巡检小车', private='1', viewers=[EVE], was=was))
+        self.assertEqual(self.reads(note), [LEAD, ANN, BOB])
+
+    def test_chosen_for_one_task_only(self):
+        """只被单独选进一个任务的人：看得到那个任务，不知道项目里还有谁，也不请 TA 往里发。"""
+        self.task(private=True, viewers=[BOB])
+        extra = self.task(title='另外给人看的')
+        with connect(self.path, write=True) as db:                                                  # 先前单独选的人，项目后来才定成私密
+            private.choose(db, extra, True, [EVE])
+        web, _ = self.browse(EVE)
+        page = web.get('/project?name=巡检小车').text
+        self.assertIn('另外给人看的', page)
+        self.assertNotIn('发大任务', page)
+        self.assertNotIn('老周', page)
+        told = self.answer(EVE, 'get', '/project?name=巡检小车')
+        self.assertEqual((told['project']['member'], told['project']['people'], [row['id'] for row in told['tasks']], told['docs']), (False, [], [extra], []))
+
+    def test_the_api_says_when_more_than_asked_changes(self):
+        data = dict(title='做一件事', requirements='能用', tags=['代码'], kind='team', project='巡检小车', deadline=soon(), private=True)
+        made = self.answer(ANN, 'post', '/tasks', 201, **data)
+        self.assertEqual(made['whole_project'], '巡检小车')
+        self.assertNotIn('whole_project', self.answer(ANN, 'post', '/tasks', 201, **data))
+        self.assertIn('mission project 巡检小车 --public', self.answer(ANN, 'patch', f"/tasks/{made['id']}", 400, private=False))
+        one = self.answer(ANN, 'post', '/tasks', 201, **dict(data, project='新车', private=False))
+        self.doc(project='新车')
+        self.assertNotIn('whole_project', self.answer(ANN, 'patch', f"/tasks/{one['id']}", private=True, whole_project=False))
+        self.answer(ANN, 'patch', f"/tasks/{one['id']}", private=False)
+        self.assertEqual(self.answer(ANN, 'patch', f"/tasks/{one['id']}", private=True, whole_project=True)['whole_project'], '新车')
+        self.assertEqual([doc['closed'] for doc in self.answer(ANN, 'get', '/docs?project=新车')['docs']], [False])      # 跟着项目走的就是「全员」那一档
 
     def test_changing_a_big_task_offers_the_whole_project(self):
         big, other = self.task(title='第一个'), self.task(BOB, title='第二个')

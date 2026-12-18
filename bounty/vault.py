@@ -114,7 +114,7 @@ def _ver(*fields):
 
 
 def _docs(db, only):
-    for row in db.execute(f'''SELECT d.id,d.folder,d.title,d.rev,d.closed,d.user_id,d.updated_at at,d.task_id,w.name who,COALESCE(r.project,d.project,'') project,
+    for row in db.execute(f'''SELECT d.id,d.folder,d.title,d.rev,d.closed,d.by_project,d.user_id,d.updated_at at,d.task_id,w.name who,COALESCE(r.project,d.project,'') project,
             t.title task_title,t.brief task_brief,t.kind task_kind,
             COALESCE(r.id,(SELECT COALESCE(k.parent_id,k.id) FROM attachments f JOIN tasks k ON k.id=f.task_id WHERE f.doc_id=d.id)) root
             FROM docs d JOIN users w ON w.id=d.updated_by LEFT JOIN tasks t ON t.id=d.task_id LEFT JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
@@ -202,7 +202,7 @@ def entries(db):
     for kind, row in _live(db):
         people = crowds.get(row['root'])          # None 是全员
         if kind == 'doc' and row['closed']:
-            chosen = leads | {row['user_id']} | named.get(row['id'], set())
+            chosen = leads | named.get(row['id'], set()) | (set() if row['by_project'] else {row['user_id']})
             people = chosen if people is None else people & chosen
         if kind == 'talk' and row['only_for'] is not None:
             chosen = {int(part) for part in row['only_for'].split(',') if part}

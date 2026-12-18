@@ -29,12 +29,12 @@
         </div>
         <input class="new-tags" name="new_tags" maxlength="60" value="{{ request.form.get('new_tags', '') }}" placeholder="表里没有合适的？写一个新的" aria-label="新标签，用空格分开" autocomplete="off">
       </div>
-      <label class="field"><span>项目<small>可选</small></span>
+      {% if not task.parent_id %}<label class="field"><span>项目<small>可选</small></span>
         <input name="project" maxlength="30" value="{{ values.project }}" list="known-projects" autocomplete="off" data-shut="{{ shut_projects|tojson|forceescape }}">
-        <datalist id="known-projects">{% for name in projects %}<option value="{{ name }}">{% endfor %}</datalist></label>
+        <datalist id="known-projects">{% for name in projects %}<option value="{{ name }}">{% endfor %}</datalist></label>{% endif %}
     </div>
     {% if not task.parent_id %}{{ who_sees(members, viewers, closed, fixed, task.private, values.project if values.project in shut_projects else '') }}
-    {% if along %}<label class="self-join who-project"><input type="checkbox" name="whole_project" value="1"{% if request.method == 'GET' or request.form.get('whole_project') %} checked{% endif %}><span><b>整个「{{ task.project }}」项目一起</b><small>{% if along.tasks %}另外 {{ along.tasks }} 个任务{% endif %}{% if along.tasks and along.docs %}、{% endif %}{% if along.docs %}{{ along.docs }} 篇资料{% endif %}也只给这些人看；主负责人一直看得到</small></span></label>{% endif %}{% endif %}
+    {% if along %}<label class="self-join who-project"><input type="hidden" name="whole_project" value="0"><input type="checkbox" name="whole_project" value="1"{% if request.method == 'GET' or '1' in request.form.getlist('whole_project') %} checked{% endif %}><span><b>整个「{{ task.project }}」项目一起</b><small>{% if along.tasks %}另外 {{ along.tasks }} 个任务{% endif %}{% if along.tasks and along.docs %}、{% endif %}{% if along.docs %}{{ along.docs }} 篇资料{% endif %}也只给这些人看；主负责人一直看得到</small></span></label>{% elif alone %}<small class="field-note who-project">「{{ task.project }}」里只有这个大任务，项目也跟着它走；主负责人一直看得到。</small>{% endif %}{% endif %}
     <div class="submit-row"><a class="btn btn-line" href="{{ url_for('detail', task_id=task.id) }}">不改了</a><button class="btn btn-big primary" type="submit">保存</button></div>
   </form>
 </div>

@@ -1,5 +1,6 @@
 """Mission CLI: standard-library HTTP client, also usable by agents through --json."""
 import argparse
+import copy
 import getpass
 import http.client
 import io
@@ -357,6 +358,7 @@ def build_parser():
         edit.add_argument('--' + name)
     plain_flags(edit)
     viewer_flags(edit, edit=True)
+    edit.add_argument('--whole-project', action=argparse.BooleanOptionalAction, default=None, help='改大任务谁能看时，整个项目一起变；不说的话，项目里只有这一个大任务就一起变')
     edit.add_argument('--tag', dest='tags', action='append', help='可重复传入；会换掉原来的标签')
     task.add_parser('delete', help='发布者把任务移入回收站，7 天内可在网页上恢复').add_argument('id', type=int)
     split = task.add_parser('split', help='从大任务拆出分工')
@@ -408,7 +410,8 @@ def build_parser():
     level = project.add_mutually_exclusive_group()
     level.add_argument('--private', dest='level', action='store_const', const=True, help='整个项目只给项目里的人看，任务和资料一起变；主负责人和在做的人一直在里面')
     level.add_argument('--public', dest='level', action='store_const', const=False, help='整个项目大家都能看')
-    project.add_argument('--with', dest='people', nargs='+', metavar='谁', help='和 --private 一起用：另外选的人，写名字或编号；会换掉原来选的')
+    project.add_argument('--with', dest='people', nargs='+', metavar='谁', help='加上这些人，写名字或编号；原来的人还在')
+    project.add_argument('--without', dest='drop', nargs='+', metavar='谁', help='去掉这些人；主负责人和在做的人去不掉')
     vault = root.add_parser('vault', help='团队的库：协作要用的资料，按项目和文件夹放。不写后面的就列出看得到哪些文件夹').add_subparsers(dest='operation', required=False)
     to_help = '给谁看：全员，或者 主负责人；写名字就是主负责人加上这几个人'
     sync = vault.add_parser('sync', help='把本机的一个文件夹和库里的一段对上：先列出会动哪些，加 --yes 才动；不写文件夹就把以前对过的都对一遍')
@@ -638,15 +641,16 @@ def perform(args, global_args, parser):
         return client.call('GET', '/work?' + urllib.parse.urlencode(query))
     if args.command == 'project':
         if not args.name:
-            if args.level is not None or args.people:
+            if args.level is not None or args.people or args.drop:
                 raise CLIError('先写是哪个项目。', 'input_error')
             return client.call('GET', '/projects')
-        if args.people and not args.level:
-            raise CLIError('--with 要和 --private 一起用。', 'input_error')
-        if args.level is not None:
-            return client.call('POST', '/project', dict(name=args.name, private=args.level, **({'viewers': [one['id'] for one in members(client, args.people)]} if args.people else {})))
+        if args.level is False and (args.people or args.drop):
+            raise CLIError('公开的项目大家都看得到，不用选人。', 'input_error')
+        if args.level is not None or args.people or args.drop:
+            return client.call('POST', '/project', turning(client, args))
         result = client.call('GET', '/project?' + urllib.parse.urlencode(dict(name=args.name)))
-        return along(result, client, path, result['data']['project']['name'])
+        here = result['data']['project']
+        return along(result, client, path, here['name']) if here.get('member', True) else result
     if args.command == 'activity':
         query = urllib.parse.urlencode(dict(project=args.project, limit=args.limit, offset=args.offset))
         return client.call('GET', '/activity?' + query)
@@ -786,8 +790,13 @@ CARRIES = ('create', 'split', 'comment', 'deliver', 'submit', 'accept', 'return'
 def along(result, client, path, project):
     """任务的事办好了，这个项目改过的笔记一起传，队友写的拿回来。"""
     if project:
-        import mission_vault
-        result['data']['notes'] = mission_vault.carry(client.call, client.server, path.with_name('library.json'), project)
+        try:   # 任务已经写好了：笔记这边不管出什么事，都不能让人以为没写成，再写一遍
+            import mission_vault
+            quick = copy.copy(client)
+            quick.timeout = min(client.timeout, 8)
+            result['data']['notes'] = mission_vault.carry(quick.call, client.server, path.with_name('library.json'), project)
+        except (Exception, KeyboardInterrupt):
+            result['data']['notes'] = dict(sent=0, fetched=0, left=[dict(file='笔记', note='没有对完，再运行一次 mission vault sync --yes')])
     return result
 
 
@@ -834,7 +843,7 @@ def on_task(args, client):
         return client.call('POST', path + '/phase', dict(data, credit=args.credit) if args.credit else data)
     if operation == 'edit':
         data = json_input(args.input)
-        fields = ('title', 'brief', 'place', 'description', 'requirements', 'project', 'tags', 'private', 'viewers')
+        fields = ('title', 'brief', 'place', 'description', 'requirements', 'project', 'tags', 'private', 'viewers', 'whole_project')
         data.update({k: getattr(args, k) for k in fields if getattr(args, k) is not None})
         return client.call('PATCH', path, data)
     if operation == 'delete':
@@ -856,6 +865,20 @@ def plainly(work):
         raise CLIError(str(error), 'input_error') from error
     except OSError as error:
         raise CLIError(f'本机的文件读写出错：{error}', 'input_error') from error
+
+
+def turning(client, args):
+    """改整个项目谁能看，要发出去的。--with 是加人，--without 是去掉人，原来的照旧；中间有人改过，网站会停下来说。"""
+    if not args.people and not args.drop:
+        return dict(name=args.name, private=args.level)
+    here = client.call('GET', '/project?' + urllib.parse.urlencode(dict(name=args.name, brief=1)))['data']['project']
+    if not here['private'] and not args.level:
+        raise CLIError('这个项目现在大家都看得到。要只给一部分人看，加上 --private。', 'input_error')
+    away, fixed = {one['id'] for one in members(client, args.drop or [])}, {one['id']: one['name'] for one in here['people'] if one['fixed']}
+    if stays := [fixed[uid] for uid in away if uid in fixed]:
+        raise CLIError(f"{'、'.join(stays)} 是主负责人，或者在做里面的任务，一直看得到，去不掉。", 'input_error')
+    chosen = {one['id'] for one in here['people'] if not one['fixed']} | {one['id'] for one in members(client, args.people or [])}
+    return dict(name=here['name'], private=True, viewers=sorted(chosen - away), was=here.get('was'))
 
 
 def members(client, names):
@@ -1085,19 +1108,25 @@ def print_notes(notes):
         print('\n' + notes['next'])
         return
     moved = [f"{word} {notes[key]} 篇" for key, word in (('sent', '传上去'), ('fetched', '拿回来')) if notes[key]]
+    if notes.get('to'):
+        moved[0] += f"（新的给{'、'.join(notes['to'])}看）"
     if moved or notes['left']:
         print('\n笔记也对过了' + ('：' + '，'.join(moved) if moved else '，没有要传的') + '。')
-    for one in notes['left'][:5]:
+    for one in notes['left']:
         print(f"  没动：{one['file']}  —— {one['note']}")
-    if len(notes['left']) > 5:
-        print(f"  还有 {len(notes['left']) - 5} 篇没动，mission vault sync 看全部")
+    if notes.get('more'):
+        print(f"  还有 {notes['more']} 篇没动，mission vault sync 看全部")
 
 
 def print_project(data):
     here = data['project']
-    print(f"{here['name']}  " + (f"私密，只给：{'、'.join(one['name'] for one in here['people'])}" if here['private'] else '大家都能看'))
+    print(f"{here['name']}  " + ('大家都能看' if not here['private'] else f"私密，只给：{'、'.join(one['name'] for one in here['people'])}" if here['member'] else '私密，你不在里面，只看得到单独选了你的'))
     if 'changed' in data:
-        print(f"{data['changed']['tasks']} 个任务、{data['changed']['docs']} 篇资料跟着改了。" if any(data['changed'].values()) else '本来就是这样，没动。')
+        turned = data['changed']
+        print('本来就是这样，没动。' if turned['same'] else f"{turned['tasks']} 个任务、{turned['docs']} 篇资料跟着改了。")
+        for key, says in (('added', '新加了：'), ('removed', '去掉了，看不到了：'), ('lost', '写过里面的资料、没在名单里，看不到了：')):
+            if turned[key]:
+                print(says + '、'.join(turned[key]))
     for row in data.get('tasks') or []:
         print(f"  #{row['id']}  {row['brief'] or row['title']}  {'、'.join(row['members']) or row['owner_name'] + ' 发布'}  {row['deadline'][:10]}")
     if data.get('docs'):
@@ -1106,6 +1135,8 @@ def print_project(data):
 
 def display(result, machine):
     show(result, machine)
+    if not machine and result['ok'] and isinstance(result['data'], dict) and isinstance(result['data'].get('whole_project'), str):
+        print(f"\n项目跟着大任务走：整个「{result['data']['whole_project']}」都只给这些人看了。只想限定这一个任务，用 mission project {result['data']['whole_project']} --public，再改这个任务加 --no-whole-project")
     if not machine and result['ok'] and isinstance(result['data'], dict) and isinstance(result['data'].get('notes'), dict):
         print_notes(result['data']['notes'])
 
@@ -1118,6 +1149,8 @@ def show(result, machine):
     if isinstance(data, dict) and 'sync' in data:
         print_sync(data)
     elif isinstance(data, dict) and 'projects' in data:
+        if not data['projects']:
+            print('还没有项目。')
         for one in data['projects']:
             print(f"{one['name']}  {one['tasks']} 个任务开着  {one['docs']} 篇资料" + ('  私密' if one['private'] else ''))
     elif isinstance(data, dict) and isinstance(data.get('project'), dict):

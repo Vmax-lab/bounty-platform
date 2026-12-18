@@ -120,7 +120,7 @@ def opened(db, viewer):
         return 'd.closed=0'
     if is_lead(db, viewer):
         return '1'
-    return f'(d.closed=0 OR d.user_id={int(viewer)} OR EXISTS(SELECT 1 FROM doc_people p WHERE p.doc_id=d.id AND p.user_id={int(viewer)}))'
+    return f'(d.closed=0 OR (d.user_id={int(viewer)} AND d.by_project=0) OR EXISTS(SELECT 1 FROM doc_people p WHERE p.doc_id=d.id AND p.user_id={int(viewer)}))'
 
 
 def _who(db, docs):
@@ -167,8 +167,7 @@ def _share(db, user_id, doc, closed, people):
         raise InvalidAction('全员都看得到，不用再点人。')
     old, inside = who(db, doc), private.folk(db, doc['shelf'])
     follows = inside is not None and not closed   # 私密项目里的「全员」就是项目里的人
-    if db.execute('SELECT by_project FROM docs WHERE id=?', (doc['id'],)).fetchone()[0] if follows else \
-            (closed, people) == (old['closed'], sorted(person['id'] for person in old['people'])):
+    if old['follows'] if follows else not old['follows'] and (closed, people) == (old['closed'], sorted(person['id'] for person in old['people'])):
         return False
     if _on_task(db, doc):
         raise InvalidAction('这篇跟着任务走，谁能看在任务上改。')
@@ -180,6 +179,8 @@ def _share(db, user_id, doc, closed, people):
         return True
     if inside is not None:
         private.outsiders(db, inside, people, doc['shelf'])
+    if old['follows']:
+        _author_back(db, doc)
     db.execute('UPDATE docs SET closed=?,by_project=0 WHERE id=?', (int(closed), doc['id']))
     db.execute('DELETE FROM doc_people WHERE doc_id=?', (doc['id'],))
     db.executemany('INSERT INTO doc_people (doc_id,user_id) VALUES (?,?)', [(doc['id'], uid) for uid in people])
@@ -212,7 +213,7 @@ def outline(db, viewer, shelved=False):
 
 def projects(db, viewer):
     """TA 看得到的项目名：有一篇资料或者一个任务看得到就算。"""
-    return {row[0] for row in db.execute(f"SELECT COALESCE(r.project,d.project,'') {_source(db, viewer)} UNION SELECT project FROM tasks t WHERE project IS NOT NULL AND {private.see(db, viewer)}")}
+    return {row[0] for row in db.execute(f"SELECT COALESCE(r.project,d.project,'') {_source(db, viewer)} UNION SELECT project FROM tasks t WHERE parent_id IS NULL AND project IS NOT NULL AND {private.see(db, viewer)}")}
 
 
 def headline(body, limit=70):
@@ -565,8 +566,8 @@ def move(path, user_id, doc_id, project=None, folder=None, title=None):
         folder = row['folder'] if folder is None else _folder(folder)
         title = row['title'] if title is None else _text(title, '标题', TITLE_LIMIT)
         check_secrets('\n'.join((title, project, folder)), '要改的名字')
-        if project.casefold() != row['shelf'].casefold():
-            project = _cross(db, user_id, row, project)
+        if project != row['shelf']:   # 只差大小写的是同一个项目；库里怎么算就怎么算
+            project = private.enter(db, user_id, project)[0] if db.execute('SELECT ?=? COLLATE NOCASE', (project, row['shelf'])).fetchone()[0] else _cross(db, user_id, row, project)
         _twin(db, user_id, project, folder, title, doc_id)
         linked = backlinks(db, row, user_id) if title != row['title'] else []
         db.execute('UPDATE docs SET project=?,folder=? WHERE id=?', (project or None, folder, doc_id))
@@ -588,8 +589,18 @@ def _cross(db, user_id, row, project):
         else:
             private.outsiders(db, inside, [person['id'] for person in who(db, row)['people']], project)
     elif follows:
+        _author_back(db, row)
         db.execute('UPDATE docs SET by_project=0 WHERE id=?', (row['id'],))
+        db.execute('DELETE FROM doc_people WHERE doc_id=? AND user_id=?', (row['id'], row['user_id']))
     return project
+
+
+def _author_back(db, doc):
+    """不再跟着私密项目走的，写它的人一直看得到。TA 已经不在项目里的，先停下来问。"""
+    inside = private.folk(db, doc['shelf'])
+    if inside is not None and doc['user_id'] not in inside:
+        name = db.execute('SELECT name FROM users WHERE id=?', (doc['user_id'],)).fetchone()[0]
+        raise InvalidAction(f"这篇是{name}写的，TA 已经不在「{doc['shelf']}」里了，这样改 TA 又看得到。先在项目页把 TA 加回来，或者另存成新的一篇。")
 
 
 def shelve(path, user_id, doc_id, away=True):

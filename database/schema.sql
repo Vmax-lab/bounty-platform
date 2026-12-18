@@ -221,13 +221,15 @@ CREATE TABLE IF NOT EXISTS task_viewers (
  PRIMARY KEY(task_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS task_viewers_by_user ON task_viewers(user_id);
-CREATE TABLE IF NOT EXISTS projects (   -- 定过谁能看的项目；没有这一行就是所有人
+CREATE TABLE IF NOT EXISTS projects (   -- 有过大任务的项目：谁能看、谁能改；没有这一行就是所有人
  name TEXT PRIMARY KEY COLLATE NOCASE,
- private INTEGER NOT NULL DEFAULT 0
+ private INTEGER NOT NULL DEFAULT 0,
+ owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL   -- 最早给它发大任务的人：和主负责人一样，能改谁能看
 );
 CREATE TABLE IF NOT EXISTS project_people (   -- 私密项目里有谁
  project TEXT NOT NULL COLLATE NOCASE REFERENCES projects(name) ON DELETE CASCADE,
  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ by_lead INTEGER NOT NULL DEFAULT 0,   -- 1：只因为是主负责人才在里面，不是主负责人了就不在了
  PRIMARY KEY(project,user_id)
 );
 CREATE TABLE IF NOT EXISTS lines_tally (

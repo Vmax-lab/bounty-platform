@@ -236,8 +236,10 @@ def create_task(path, user_id, data, tz=None):
             if inside is not None:
                 privacy.outsiders(db, inside, [*viewers, *(person['id'] for person in people)], project)
             privacy.choose(db, task_id, True, viewers)
-            if kind == 'team' and project and inside is None:   # 给新项目发的第一个大任务：它定了谁能看，项目就跟着
-                from . import projects
+        if kind == 'team' and project:
+            from . import projects
+            projects.claim(db, user_id, project)
+            if private and inside is None:   # 给新项目发的第一个大任务：它定了谁能看，项目就跟着
                 projects.lead_with(db, user_id, task_id, viewers)
         return task_id
 
@@ -439,14 +441,18 @@ def edit_task(path, task_id, user_id, data):
                 changed['tags'] = tags
                 before.append('原来的标签：' + '、'.join(old))
                 db.execute('DELETE FROM task_tags WHERE task_id=?', (task_id,))
-                tag_task(db, task_id, user_id, tags, listed=not task['private'] and privacy.folk(db, changed.get('project', task['project'])) is None)
+                tag_task(db, task_id, user_id, tags, listed=not task['private'] and not data.get('private') and privacy.folk(db, changed.get('project', task['project'])) is None)
                 db.execute('UPDATE tasks SET category=? WHERE id=?', (tags[0], task_id))
         fields = [field for field in changed if field != 'tags']
-        if 'project' in changed and not task['parent_id']:
-            changed['project'] = change_project(db, task, user_id, changed['project']) or None
+        if 'project' in changed:
+            if task['parent_id']:
+                raise InvalidAction('分工跟着大任务的项目走，去大任务里改。')
+            if data.get('private') and data.get('whole_project'):
+                raise InvalidAction('换项目和「整个项目一起」分两次改：先保存其中一样。')
+            changed['project'] = change_project(db, task, user_id, changed['project'], data.get('private') is False) or None
+            task = db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()   # 谁能看可能跟着变了
         if data.get('private') is not None:
-            task = db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()   # 换了项目，谁能看可能跟着变了
-            was = choose_viewers(db, task, user_id, bool(data['private']), data.get('viewers') or [], bool(data.get('whole_project')))
+            was = choose_viewers(db, task, user_id, bool(data['private']), data.get('viewers') or [], data.get('whole_project'))
             if was:
                 changed['private'] = data['private']
                 before.append(was)
@@ -459,26 +465,42 @@ def edit_task(path, task_id, user_id, data):
         return list(changed)
 
 
-def change_project(db, task, user_id, name):
-    """换项目：换进私密项目就跟着它；从私密项目里换出来的，还是只给原来那些人看。返回项目名。"""
+def change_project(db, task, user_id, name, opening=False):
+    """换项目：换进私密项目就跟着它；从私密项目里换出来的，还是只给原来那些人看（opening 是写明了要公开）。返回项目名。"""
     name, inside = privacy.enter(db, user_id, name)
     if inside is not None:
-        privacy.outsiders(db, inside, [row[0] for row in db.execute('SELECT owner_id FROM tasks WHERE id=:id OR parent_id=:id UNION SELECT m.user_id FROM task_members m JOIN tasks t ON t.id=m.task_id WHERE t.id=:id OR t.parent_id=:id', dict(id=task['id']))], name)
-        if task['by_project'] or not task['private']:   # 自己另外选过人的照旧
+        alone = task['private'] and not task['by_project']   # 自己另外选过人的照旧，选的也要是里面的人
+        privacy.outsiders(db, inside, crew(db, task['id']) | {person['id'] for person in (privacy.people(db, task['id']) if alone else [])}, name)
+        if not alone:
             privacy.follow(db, task['id'], inside)
+        if not task['private']:
+            from . import attach
+            attach.check_secret(db)
     elif task['by_project']:
         db.execute('UPDATE tasks SET by_project=0 WHERE id=? OR parent_id=?', (task['id'], task['id']))
-    db.execute('UPDATE tasks SET project=? WHERE id=?', (name or None, task['id']))
+    db.execute('UPDATE tasks SET project=? WHERE id=? OR parent_id=?', (name or None, task['id'], task['id']))
+    if task['kind'] == 'team' and name:
+        from . import projects
+        projects.claim(db, user_id, name)
+        if inside is None and task['by_project'] and not opening:   # 换到一个新项目：新项目还是跟着它，只给原来那些人看
+            projects.lead_with(db, user_id, task['id'], [person['id'] for person in privacy.people(db, task['id'])])
     return name
 
 
-def choose_viewers(db, task, user_id, private, viewers, whole=False):
-    """改谁能看到这个任务；返回原来谁能看到，没有变化时返回空。项目里只有这一个大任务，或者写明 whole，整个项目跟着变。"""
+def crew(db, task_id):
+    """发布和在做这件事的人，连同分工的。"""
+    return {row[0] for row in db.execute('''SELECT owner_id FROM tasks WHERE id=:id OR parent_id=:id
+        UNION SELECT m.user_id FROM task_members m JOIN tasks t ON t.id=m.task_id WHERE t.id=:id OR t.parent_id=:id''', dict(id=task_id))}
+
+
+def choose_viewers(db, task, user_id, private, viewers, whole=None):
+    """改谁能看到这个任务；返回原来谁能看到，没有变化时返回空。whole 是整个项目要不要一起变；没说的，项目里只有这一个大任务就一起。"""
     if task['parent_id']:
         raise InvalidAction('谁能看到分工，跟着所属的大任务走，去大任务里改。')
     old, inside = privacy.people(db, task['id']), privacy.folk(db, task['project'])
     chosen = [person['id'] for person in pick_people(db, viewers)]
     if inside is not None and (not private or task['by_project'] and {*chosen, *(person['id'] for person in old if person['fixed'])} >= inside):
+        privacy.outsiders(db, inside, crew(db, task['id']) | {user_id}, task['project'])   # 外面的人不能这样带进来
         privacy.follow(db, task['id'], inside)   # 私密项目里的「所有人」就是项目里的人
     else:
         privacy.outsiders(db, inside, chosen, task['project']) if inside is not None else None

@@ -1439,7 +1439,7 @@ class CommandTest(Fixture):
         self.assertNotIn('notes', self.run_cli('task', 'create', '--title', '没有项目', '--requirements', '能用', '--deadline', self.data['deadline'], '--tag', '讲解'))
         before = len(self.run_cli('task', 'show', big['id'])['deliveries'])
         with patch.object(mission_vault, 'sync', side_effect=mission_cli.CLIError('网断了。', 'network_error', 5)):   # 笔记没对成，任务那边不能说没办成
-            self.assertEqual(self.run_cli('task', 'deliver', big['id'], '--body', '又一批')['notes']['left'], [dict(file=str(folder.resolve()), note='网断了。')])
+            self.assertEqual(self.run_cli('task', 'deliver', big['id'], '--body', '又一批')['notes']['left'], [dict(file=str(folder.resolve()), note='网断了，没有对完。做好的都记下了，下次会接着来，不会重复传')])
         self.assertEqual(len(self.run_cli('task', 'show', big['id'])['deliveries']), before + 1)
 
     def test_a_project_is_seen_and_changed_as_a_whole(self):
@@ -1450,7 +1450,7 @@ class CommandTest(Fixture):
         self.run_cli('vault', 'sync', folder, '--at', '仓库', '--yes')
         self.assertIn('仓库  大家都能看', self.say('project', '仓库', uid=OTHER))
         self.assertIn('1 个任务开着  1 篇资料', self.say('project', uid=OTHER))
-        self.assertIn('只有主负责人', self.run_cli('project', '仓库', '--private', uid=OTHER, code=4)['message'])
+        self.assertIn('只有owner能改', self.run_cli('project', '仓库', '--private', uid=OTHER, code=4)['message'])
         text = self.say('project', '仓库', '--private', '--with', 'worker')
         self.assertIn('私密，只给：owner、worker', text)
         self.assertIn('1 个任务、1 篇资料跟着改了', text)
@@ -1468,8 +1468,142 @@ class CommandTest(Fixture):
         self.assertEqual((self.titles(WORKER), self.run_cli('vault', 'sync')['sync'][0]['steps']), (['仓库/尺寸'], []))
         self.assertIn('1 个任务、1 篇资料跟着改了', self.say('project', '仓库', '--public'))
         self.assertEqual(self.titles(OTHER), ['仓库/尺寸'])
-        for wrong in (('project', '--private'), ('project', '仓库', '--with', 'worker'), ('project', '仓库', '--public', '--with', 'worker')):
+        for wrong in (('project', '--private'), ('project', '--with', 'worker'), ('project', '仓库', '--with', 'worker'), ('project', '仓库', '--public', '--with', 'worker')):
             self.run_cli(*wrong, code=2)
+        self.run_cli('project', '仓库', '--private', '--with', 'worker')
+        text = self.say('project', '仓库', '--with', 'other')                             # 加一个人，原来的还在
+        self.assertIn('私密，只给：other、owner、worker', text)
+        self.assertIn('新加了：other', text)
+        self.assertIn('本来就是这样，没动', self.say('project', '仓库', '--private'))
+        self.assertIn('去掉了，看不到了：worker', self.say('project', '仓库', '--without', 'worker'))
+        self.assertIn('去不掉', self.run_cli('project', '仓库', '--without', 'owner', code=2)['message'])
+        self.assertIn('没有「仓厍」这个项目', self.run_cli('project', '仓厍', '--private', code=4)['message'])
+        self.assertIn('整个「车库」都只给这些人看了', self.say('task', 'create', '--title', '修车库', '--requirements', '能用', '--deadline', self.data['deadline'], '--kind', 'team',
+                                                       '--project', '车库', '--tag', '讲解', '--viewer', WORKER))
+
+    def carrying(self, *files, project='仓库', at=None, **more):
+        """一个大任务，和一个对好了的文件夹。"""
+        big = self.call('/tasks', data=dict(self.data, title='做小车', kind='team', project=project, **more), status=201)
+        folder = self.base / '笔记'
+        for name in files:
+            save(folder / name, f'{name} 写的东西')
+        self.run_cli('vault', 'sync', folder, '--at', at or project, '--yes')
+        return big['id'], folder
+
+    def test_the_task_is_done_whatever_happens_to_the_notes(self):
+        big, folder = self.carrying('尺寸.md')
+        store = self.base / f'{OWNER}.d' / 'library.json'
+        good, comment = store.read_text(encoding='utf-8'), lambda: self.run_cli('task', 'comment', big, '--body', '在量')['notes']
+        for wrong in (b'{"a', b'[]', b'\xff\xfe{', json.dumps({self.url: {str(folder): {'files': {}}}}).encode(), json.dumps({self.url: 3}).encode()):
+            store.write_bytes(wrong)
+            self.assertEqual(len(comment()['left']), 1, wrong)
+        store.write_text(good, encoding='utf-8')
+        for trouble in (KeyboardInterrupt, RuntimeError('没想到的'), OSError('盘坏了')):
+            with patch.object(mission_vault, 'plan', side_effect=trouble):
+                self.assertEqual(len(comment()['left']), 1)
+        before = self.titles()
+        (folder / '尺寸.md').rename(self.base / '先挪开.md')                          # 硬盘没挂上：一句话，不一篇篇劝人收起来
+        self.assertEqual([one['note'] for one in comment()['left']], ['文件夹现在是空的，没有动线上的'])
+        (self.base / '先挪开.md').rename(folder / '尺寸.md')
+        folder.chmod(0)
+        try:
+            self.assertEqual([one['note'] for one in comment()['left']], ['文件夹打不开，没有动线上的'])
+        finally:
+            folder.chmod(0o700)
+        folder.rename(self.base / '拔了')
+        self.assertEqual([one['note'] for one in comment()['left']], ['文件夹不在了，没有动线上的'])
+        self.assertEqual(self.titles(), before)
+
+    def test_a_cut_in_the_middle_says_how_far_it_got(self):
+        big, folder = self.carrying('尺寸.md')
+        for n in range(4):
+            save(folder / f'新{n}.md', f'第 {n} 篇写的东西')
+        more = self.base / '另一个'
+        save(more / '别的.md', '另一个文件夹')
+        self.run_cli('vault', 'sync', more, '--at', '仓库/别处', '--yes')
+        real, sent, tried = mission_cli.Client.call, [], []
+
+        def call(client, method, path, data=None, **rest):
+            tried.append(path)
+            if method == 'POST' and path == '/docs':
+                if len(sent) == 2:
+                    raise mission_cli.CLIError('写入结果未知', 'outcome_unknown', 5)
+                sent.append(path)
+            return real(client, method, path, data, **rest)
+        with patch.object(mission_cli.Client, 'call', call):
+            notes = self.run_cli('task', 'comment', big, '--body', '在量')['notes']
+        self.assertEqual((notes['sent'], notes['to'], len(notes['left'])), (2, ['全员'], 1))       # 断了就不再试别的文件夹
+        self.assertIn('网断了，没有对完', notes['left'][0]['note'])
+        self.assertEqual(sum('/project?' in path for path in tried), 1)
+        text = self.say('task', 'comment', big, '--body', '又在量')
+        self.assertIn('传上去 2 篇（新的给全员看）', text)
+        self.assertEqual(len([name for name in self.titles() if '新' in name]), 4)
+
+    def test_a_folder_paired_in_another_spelling(self):
+        big, folder = self.carrying('一.md', project='Robot', at='robot')
+        self.assertEqual((self.titles(), self.run_cli('vault', 'sync')['sync'][0]['at']), (['Robot/一'], 'Robot'))
+        self.run_cli('project', 'robot', '--private', '--with', 'worker')
+        save(folder / '二.md', '第二篇写的东西')
+        self.put('队友写的', '三', project='Robot', folder='', uid=WORKER)
+        notes = self.run_cli('task', 'comment', big, '--body', '在量')['notes']
+        self.assertEqual((notes['sent'], notes['fetched'], notes['to'], files(folder)), (1, 1, ['「Robot」里的人'], ['一.md', '三.md', '二.md']))
+        self.assertEqual(self.run_cli('vault', 'sync', folder, '--at', 'ROBOT', '--yes')['sync'][0]['steps'], [])
+
+    def test_all_projects_in_one_folder_with_a_private_one(self):
+        words = '机械臂的底座离桌边四十二厘米整'
+        self.run_cli('leads', '--set', 'owner')
+        self.call('/tasks', data=dict(self.data, title='做小车', kind='team', project='仓库', private=True, viewers=[WORKER]), status=201)
+        root = self.base / '全部'
+        save(root / '仓库/尺寸.md', words)
+        save(root / '厨房/菜.md', '西红柿炒鸡蛋')
+        self.run_cli('vault', 'sync', root, '--at', '/', '--yes')
+        save(root / '仓库/说明.md', words + '。另外补一句')                           # 同一个项目里引用，不用问
+        save(root / '厨房/抄.md', words)                                             # 抄到大家都看得到的项目，停下来问
+        listed = self.run_cli('vault', 'sync')['sync'][0]
+        self.assertIn('私密项目里的只给项目里的人', listed['to'])
+        notes = self.run_cli('project', '仓库')['notes']
+        self.assertEqual((notes['sent'], notes['to'], [one['file'] for one in notes['left']]), (1, ['「仓库」里的人'], ['厨房/抄.md']))
+        self.assertEqual(self.titles(OTHER), ['厨房/菜'])
+
+    def test_a_question_follows_who_can_see_it_now(self):
+        words = '机械臂的底座离桌边四十二厘米整'
+        self.run_cli('leads', '--set', 'owner')
+        self.carrying('先有的.md', private=True, viewers=[WORKER])
+        self.call('/tasks', data=dict(self.data, title='做饭', kind='team', project='厨房'), status=201)
+        yard = self.base / '厨房'
+        save(yard / '菜.md', '西红柿炒鸡蛋')
+        self.run_cli('vault', 'sync', yard, '--at', '厨房', '--yes')
+        save(self.base / '笔记' / '尺寸.md', words)
+        save(self.base / '笔记' / '账.md', '---\nshare: leads\n---\n这个月一共花了四万二千元')
+        self.run_cli('project', '仓库')
+        save(yard / '搬来.md', words + '。这边也这样装')
+        save(self.base / '笔记' / '小结.md', '这个月一共花了四万二千元。其他照旧')
+        ask = lambda project: {one['file']: one['note'] for one in self.run_cli('project', project)['notes']['left']}
+        self.assertIn('那篇只给「仓库」里的人看，这篇要给全员看', ask('厨房')['搬来.md'])
+        self.assertIn('那篇只给主负责人看，这篇要给「仓库」里的人看', ask('仓库')['小结.md'])
+        self.run_cli('project', '仓库', '--public')
+        self.assertIn('那篇只给主负责人看，这篇要给全员看', ask('仓库')['小结.md'])          # 说的是现在会给谁
+        self.assertEqual((ask('厨房'), '厨房/搬来' in self.titles(OTHER), '仓库/小结' in self.titles(OTHER)), ({}, True, False))      # 原来那篇公开了，不用再问
+        self.run_cli('project', '仓库', '--private')
+        self.run_cli('project', '仓库')
+        self.run_cli('project', '仓库', '--public')                                         # 又公开了，这台电脑还没对过那个文件夹
+        save(yard / '又一篇.md', words + '。再装一台')
+        self.assertEqual((ask('厨房'), '厨房/又一篇' in self.titles(OTHER)), ({}, True))
+
+    def test_put_away_notes_are_looked_up_together(self):
+        big, folder = self.carrying(*(f'{n}.md' for n in range(8)))
+        for doc in self.call('/docs')['docs']:
+            self.call(f"/docs/{doc['id']}/shelve", data=dict(away=True))
+        real, asked = mission_cli.Client.call, []
+
+        def call(client, method, path, data=None, **rest):
+            asked.append(path)
+            return real(client, method, path, data, **rest)
+        with patch.object(mission_cli.Client, 'call', call):
+            notes = self.run_cli('task', 'comment', big, '--body', '在量')['notes']
+        self.assertEqual((len(notes['left']), notes['more']), (5, 3))
+        self.assertIn('收起来了', notes['left'][0]['note'])
+        self.assertLess(len(asked), 8, asked)
 
     def test_leads(self):
         self.assertIn('owner', self.say('leads', uid=OTHER))

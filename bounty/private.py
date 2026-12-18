@@ -76,7 +76,12 @@ def outsiders(db, inside, people, name):
     from .service import InvalidAction
     names = [row['name'] for row in db.execute(f"SELECT id,name FROM users WHERE id IN ({','.join(map(str, map(int, people))) or 0}) ORDER BY name") if row['id'] not in inside]
     if names:
-        raise InvalidAction(f"{'、'.join(names)} 还不在「{name}」里。这个项目是私密的，先把 TA 加进项目。")
+        raise InvalidAction(f"{'、'.join(names)} 还不在「{name}」里。这个项目是私密的，先在项目页把 TA 加进来；能加人的是{'、'.join(keepers(db, name))}。")
+
+
+def keepers(db, name):
+    """能改这个项目谁能看的人：主负责人和最早给它发大任务的人。"""
+    return [row[0] for row in db.execute('SELECT name FROM users WHERE id IN (SELECT user_id FROM leads UNION SELECT owner_id FROM projects WHERE name=?) ORDER BY name', (name,))]
 
 
 def follow(db, task_id, inside):
@@ -90,8 +95,7 @@ def follow_doc(db, doc_id, inside):
     """这篇资料跟着私密项目走。"""
     db.execute('UPDATE docs SET closed=1,by_project=1 WHERE id=?', (doc_id,))
     db.execute('DELETE FROM doc_people WHERE doc_id=?', (doc_id,))
-    db.executemany('INSERT INTO doc_people (doc_id,user_id) SELECT ?,u.id FROM users u WHERE u.id=? AND u.id<>(SELECT user_id FROM docs WHERE id=?)',
-                   [(doc_id, uid, doc_id) for uid in sorted(inside)])
+    db.executemany('INSERT INTO doc_people (doc_id,user_id) VALUES (?,?)', [(doc_id, uid) for uid in sorted(inside)])
 
 
 def install(app):

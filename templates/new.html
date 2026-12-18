@@ -61,7 +61,7 @@
       </div>
     </div>
     {{ who_sees(people, viewers, closed, inside=form.get('project', '') if form.get('project', '') in shut_projects else '') }}
-    <small class="field-note team-only who-project">项目跟着大任务走：给新项目发的第一个大任务选了谁，整个项目就只给谁看；主负责人一直看得到。</small>
+    <small class="field-note team-only who-project">新项目跟着第一个大任务走：这里选了谁，整个项目就只给谁看（主负责人也看得到）。已经有的项目，在项目页改。</small>
     <div class="two">
       <label class="field team-only"><span>想要几个人<small>人够了就不再招人</small></span>
         <select name="team_size">{% set size = form.get('team_size', '') %}<option value="">不限</option>{% for n in [2, 3, 4, 5, 6, 8, 10] %}<option value="{{ n }}" {% if size == n|string %}selected{% endif %}>{{ n }} 人</option>{% endfor %}</select></label>

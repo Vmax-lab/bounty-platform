@@ -245,8 +245,9 @@ def project_level():
     """整个项目谁能看：private 和 viewers，和任务的写法一样；任务和资料一起变。"""
     data = payload(); who = who_sees(data); name = text(data, 'name')
     if not who:
-        raise InvalidAction('写上谁能看：private 是 true 或 false，viewers 是另外选的人。')
-    changed = projects.set_level(database(), g.user['id'], name, who['private'], who['viewers'])
+        raise InvalidAction('写上谁能看：private 是 true 或 false，viewers 是另外选的人（整份名单）。')
+    changed = projects.set_level(database(), g.user['id'], name, who['private'], who['viewers'] if 'viewers' in data else None,
+                                 text(data, 'was') if data.get('was') is not None else None)
     with connect(database()) as db:
         return ok(dict(project=project_json(db, name), changed=changed))
 
@@ -371,8 +372,17 @@ def publish():
     say_it_plainly(values['title'], values.get('brief'))
     files = attach.numbers(data.get('attachments', []))
     attach.ready(database(), g.user['id'], files, bool(values.get('private')))
+    with connect(database()) as db:
+        open_before = private.folk(db, values.get('project')) is None
     task_id = create_task(database(), g.user['id'], values, timezone.utc)
-    return ok(carrying(files, task_id), 201)
+    return ok(dict(carrying(files, task_id), **whole(task_id, open_before)), 201)
+
+
+def whole(task_id, open_before):
+    """这一下把整个项目也定成私密了，就说出来：TA 写的可能只是一个任务。"""
+    with connect(database()) as db:
+        task = db.execute('SELECT project,by_project FROM tasks WHERE id=?', (task_id,)).fetchone()
+    return dict(whole_project=task['project']) if open_before and task['by_project'] else {}
 
 
 def carrying(files, task_id):
@@ -456,10 +466,19 @@ def edit(task_id):
         with connect(database()) as db:
             data['viewers'] = [person['id'] for person in private.people(db, task_id) or ()]
     values.update(who_sees(data))
+    if data.get('whole_project') is not None:
+        if not isinstance(data['whole_project'], bool):
+            raise InvalidAction('whole_project 需要是 true 或 false。')
+        values['whole_project'] = data['whole_project']
+    with connect(database()) as db:
+        task = db.execute('SELECT project,by_project,parent_id FROM tasks WHERE id=?', (task_id,)).fetchone()
+        open_before = private.folk(db, values.get('project', task['project'])) is None
+    if values.get('private') is False and task['by_project'] and not task['parent_id'] and 'project' not in values:
+        raise InvalidAction(f"这个任务跟着「{task['project']}」走，项目是私密的。要公开就改整个项目（mission project {task['project']} --public），或者先把它挪出这个项目。")
     if not values:
         raise InvalidAction('写上要改的内容：title、brief、place、description、requirements、project、tags、private 或 viewers。')
     edit_task(database(), task_id, g.user['id'], values)
-    return ok(detail(task_id))
+    return ok(dict(detail(task_id), **whole(task_id, open_before)))
 
 
 @api.post('/tasks/<int:task_id>/extensions/<move>')
@@ -581,7 +600,7 @@ def answer(topic_id):
 # ---------------- 资料库 ----------------
 def docs_json(db, docs, body=False):
     keep, said = ('id', 'title', 'folder', 'task_id', 'rev', 'size', 'writer', 'updated_at', 'body' if body else 'head'), library._who(db, docs)
-    return [dict({key: doc[key] for key in keep}, project=doc['shelf'], ai=doc['via'] == 'cli', closed=said[doc['id']]['closed'], seen_by=said[doc['id']]['text']) for doc in docs]
+    return [dict({key: doc[key] for key in keep}, project=doc['shelf'], ai=doc['via'] == 'cli', closed=said[doc['id']]['closed'] and not said[doc['id']]['follows'], seen_by=said[doc['id']]['text']) for doc in docs]
 
 
 def audience(data):
@@ -638,14 +657,14 @@ def doc_table():
 @api.post('/docs/read')
 def doc_read():
     """一次读好几篇；看不到的不说，装不下的放在 more。"""
-    ids = people(payload(), 'ids')
+    data = payload(); ids = people(data, 'ids'); full = data.get('brief') is not True   # brief 只要在不在、在哪儿
     if len(ids) > 100:
         raise InvalidAction('一次最多读 100 篇。')
     with connect(database()) as db:
         def load(doc_id):
             doc = library.get(db, doc_id, g.user['id'])
-            return doc and docs_json(db, [doc], True)[0]
-        docs, more = vault.fill(list(dict.fromkeys(ids)), load, 'body')
+            return doc and dict(docs_json(db, [doc], full)[0], shelved=bool(doc['shelved_at']))
+        docs, more = vault.fill(list(dict.fromkeys(ids)), load, 'body' if full else 'head')
         return ok(dict(docs=docs, more=more))
 
 
