@@ -13,7 +13,7 @@
     {{ lamp() }}
     <form class="lib-ask" method="post" action="{{ url_for('library.put_question') }}">{{ csrf() }}
       <h1>问图书管理员</h1>
-      <p>{% if loc or query or shelved %}{{ '问答大家都看得到，私有的除外' if online else '不在，先排着。问答大家都看得到' }}{% else %}{{ '它自己翻资料、任务、手帳和寄合。' if online else '现在不在，问题会先排着。' }}问答大家都看得到，用到私有资料的除外{% endif %}</p>
+      <p>{% if level %}{{ '' if online else '不在，先排着。' }}问答只给项目里的人看{% elif loc or query or shelved %}{{ '问答大家都看得到，私有的除外' if online else '不在，先排着。问答大家都看得到' }}{% else %}{{ '它自己翻资料、任务、手帳和寄合。' if online else '现在不在，问题会先排着。' }}问答大家都看得到，用到私有资料的除外{% endif %}</p>
       <div class="lib-line"><input name="question" required maxlength="1000" placeholder="{{ '问「' ~ loc[0] ~ '」的事' if loc else '比如：托盘的尺寸定下来了吗' }}" aria-label="问题">
         {% if loc and loc[0] != '未归项目' %}<input type="hidden" name="project" value="{{ loc[0] }}">{% endif %}<button class="btn">问</button></div>
     </form>

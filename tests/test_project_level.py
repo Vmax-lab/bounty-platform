@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app import create_app
-from bounty import archive, library, private, projects, stages, talk, teams, vault
+from bounty import archive, librarian, library, private, projects, stages, talk, teams, vault
 from bounty.db import connect, initialize
 from bounty.service import InvalidAction, act, create_task, edit_task
 
@@ -437,6 +437,16 @@ class ProjectLevelTest(unittest.TestCase):
         self.assertNotIn('老周', page)
         told = self.answer(EVE, 'get', '/project?name=巡检小车')
         self.assertEqual((told['project']['member'], told['project']['people'], [row['id'] for row in told['tasks']], told['docs']), (False, [], [extra], []))
+        asked = librarian.ask(self.path, ANN, '报价谈到哪一步了', '巡检小车')                        # 项目里问的，没用到资料也只给项目里的人看
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE asks SET answer='还没写下来',answered_at=created_at WHERE id=?", (asked,))
+        with connect(self.path) as db:
+            self.assertEqual([uid for uid in (LEAD, ANN, BOB, EVE) if librarian.one(db, asked, uid)], [LEAD, ANN, BOB])
+            self.assertTrue(librarian.one(db, asked, ANN)['closed'])
+        self.assertIn('问答只给项目里的人看', self.browse(BOB)[0].get('/library?at=巡检小车').text)
+        self.level(LEAD, False)
+        with connect(self.path) as db:
+            self.assertTrue(librarian.one(db, asked, EVE))
 
     def test_the_api_says_when_more_than_asked_changes(self):
         data = dict(title='做一件事', requirements='能用', tags=['代码'], kind='team', project='巡检小车', deadline=soon(), private=True)

@@ -16,7 +16,7 @@
 .awake .glow{fill:var(--yellow);fill-opacity:.16}
 .lib-ask{display:grid;gap:6px;max-width:620px}
 .lib-ask h1{font-size:34px;line-height:1.25}
-.lib-ask p{font-size:14px;font-weight:700}
+.lib-ask p{font-size:14px;font-weight:700;text-wrap:balance}
 .lib-line{display:flex;gap:8px;margin-top:14px}
 .lib-line input,.lib-again input[name=question]{flex:1;min-width:0;height:48px;padding:0 18px;border:0;border-radius:999px;background:#fff;color:var(--ink);font-size:15px}
 .lib-line .btn{height:48px;padding:0 26px}

@@ -4,7 +4,7 @@
   机器主动来，本站不连它；钥匙只认这台机器，不是哪个成员。
 - 用到哪几份以机器报的为准，但只用来记录和核对，不会因此多给谁看。交回答时有一份提问的人已经看不到了，就作废重排。
 - 出处只认用到过的；对不上的当场标出来。一个问题最多记 ROUNDS 轮，几分钟没动静就重新排上，最多试 TRIES 次。
-- 谁能看问答：提问的人总能看；别人要等答完，还要看得到这一串里用到过的每一份和问的那个项目，不然就当没有这一问。
+- 谁能看问答：提问的人总能看；别人要等答完，还要看得到这一串里用到过的每一份和问的那个项目（私密项目要是里面的人），不然就当没有这一问。
 - 接着问时，前几问用到的也算这一问用到的：回答里可能把它们又说了一遍。"""
 import json
 import re
@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from itsdangerous import BadData, URLSafeSerializer
 
-from . import library, vault
+from . import library, private, vault
 from .db import connect
 from .service import InvalidAction, now
 
@@ -71,7 +71,9 @@ def _open(db, viewer, rows):
     """这些问答里，用到的内容和问的项目 TA 都看得到的：{编号}。用到的有一份已经没有了，不知道原来给谁看，就当看不到。"""
     used = {row['id']: _used(row) for row in rows}
     seen = vault.seen(db, viewer, set().union(*used.values()))
-    known = library.projects(db, viewer) | {''} if any(row['project'] for row in rows) else {''}
+    names = {row['project'] for row in rows} - {''}
+    known = {''} | (names & library.projects(db, viewer) if names else names)
+    known -= {name for name in known if (inside := private.folk(db, name)) is not None and viewer not in inside}     # 只被单独选进一个任务的人，不算项目里的
     return {row['id'] for row in rows if row['project'] in known and used[row['id']] <= seen}
 
 
