@@ -1,16 +1,20 @@
 """Small bearer-only JSON adapter over existing task services; no separate workflow or permissions."""
+import base64
+import binascii
 from datetime import datetime, timezone
+import json
 import sqlite3
+import zlib
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import archive, attach, cli_auth, discover, extend, librarian, library, nearby, news, notes, private, progress, stages, tags, talk, teams, work, wrapup
+from . import archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, stages, tags, talk, teams, vault, work, wrapup
 from .db import connect
 from .service import InvalidAction, act, clap, create_task, edit_task, now, STATUSES
 
 api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
 SHORT_TITLE = 30   # 标题不超过这么多字，就当它本身是一句人话
-MACHINE = {f'mission_api.{name}' for name in ('doc_index', 'ask_next', 'ask_step', 'ask_release', 'ask_answer',
+MACHINE = {f'mission_api.{name}' for name in ('vault_list', 'vault_read', 'vault_alike', 'ask_next', 'ask_step', 'ask_release', 'ask_answer',
            'keeper_next', 'keeper_read', 'keeper_write', 'keeper_stored', 'keeper_gone', 'filing_next', 'filing_text', 'filing_done', 'filing_release')}   # 只给图书管理员用，成员的凭据不行
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
 
@@ -35,7 +39,7 @@ def authenticate():
     if token.startswith(librarian.KEY) or request.endpoint in MACHINE:
         if len(token) > 2048 or not librarian.holds_key(database(), current_app.config['SECRET_KEY'], token):
             return failure('unauthorized', '图书管理员的钥匙不对，或者已经换过了。用 mission librarian-key 重新生成一把。', 401)
-        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取问题、交回答、存取和整理附件。', 403)
+        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取库里的内容、取问题、交回答、存取和整理附件。', 403)
     # Cookie sessions alone never authorize API writes, so cross-site forms cannot act as the CLI.
     g.user = provider['authenticate'](token) if provider and 0 < len(token) <= 2048 else None
     if not g.user:
@@ -77,6 +81,10 @@ def payload():
     data = request.get_json()
     if not isinstance(data, dict):
         raise InvalidAction('请求正文需要是 JSON 对象。')
+    try:
+        json.dumps(data, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        raise InvalidAction('里面有不完整的字符（比如半个表情），存不了。去掉再传。')
     return data
 
 
@@ -138,8 +146,8 @@ def detail(task_id):
         crews = teams.members_by_task(db, [piece['id'] for piece in pieces])
         result['pieces'] = [dict(piece, members=crews[piece['id']]) for piece in pieces]
         context = library.for_task(db, result, g.user['id'])
-        result['context'] = dict(task=context['own'] and doc_json(context['own'], True), big_task=context['big'] and doc_json(context['big'], True),
-                                 project_docs=[doc_json(doc) for doc in context['docs']])
+        own, big = ((docs_json(db, [context[key]], True)[0] if context[key] else None) for key in ('own', 'big'))
+        result['context'] = dict(task=own, big_task=big, project_docs=docs_json(db, context['docs']))
         result['attachments'] = attach.for_task(db, result, g.user['id'])
     return result
 
@@ -532,10 +540,37 @@ def answer(topic_id):
 
 
 # ---------------- 资料库 ----------------
-def doc_json(doc, body=False):
-    keep = ('id', 'title', 'folder', 'task_id', 'rev', 'size', 'writer', 'updated_at')
-    found = dict({key: doc[key] for key in keep}, project=doc['shelf'], ai=doc['via'] == 'cli')
-    return dict(found, body=doc['body']) if body else dict(found, head=doc['head'])
+def docs_json(db, docs, body=False):
+    keep, said = ('id', 'title', 'folder', 'task_id', 'rev', 'size', 'writer', 'updated_at', 'body' if body else 'head'), library._who(db, docs)
+    return [dict({key: doc[key] for key in keep}, project=doc['shelf'], ai=doc['via'] == 'cli', closed=said[doc['id']]['closed'], seen_by=said[doc['id']]['text']) for doc in docs]
+
+
+def audience(data):
+    """给谁看：(closed, people)。没说就都是 None：新写的当全员，改旧的不动。只写了 people 就当只给主负责人和他们。"""
+    to = data.get('to')
+    if to not in (None, 'all', 'leads'):
+        raise InvalidAction('to 只能是 all（全员）或 leads（主负责人）。')
+    if to is None and data.get('people') is None:
+        return None, None
+    return to != 'all', people(data, 'people') if data.get('people') is not None else []
+
+
+def body_text(data):
+    """正文；长的可以压缩了再传（gzip 后 base64，写在 body_gz）。"""
+    if data.get('body_gz') is None:
+        return text(data, 'body')
+    try:
+        unpack, most = zlib.decompressobj(31), library.BODY_LIMIT * 4
+        found = unpack.decompress(base64.b64decode(text(data, 'body_gz'), validate=True), most + 1)
+        if len(found) > most:
+            raise InvalidAction(f'正文不能超过 {library.BODY_LIMIT} 字，分成几篇再传。')
+        if not unpack.eof or unpack.unused_data:   # 断了的，和后面还接着一段的
+            raise ValueError
+        return found.decode()
+    except (ValueError, binascii.Error, zlib.error) as error:
+        if isinstance(error, InvalidAction):
+            raise
+        raise InvalidAction('body_gz 解不开，要先 gzip 再 base64。')
 
 
 @api.get('/docs')
@@ -543,13 +578,36 @@ def doc_list():
     task_id = integer(request.args['task_id'], 'task_id') if request.args.get('task_id') else None
     with connect(database()) as db:
         rows = library.listing(db, g.user['id'], request.args.get('project'), request.args.get('q', '')[:100], task_id,
-                               request.args.get('shelved') == '1')
-    return ok(dict(docs=[doc_json(row) for row in rows]))
+                               request.args.get('shelved') == '1', at=request.args.get('at', ''))
+        return ok(dict(docs=docs_json(db, rows)))
 
 
 @api.get('/docs/rules')
 def doc_rules():
     return ok(library.rules())
+
+
+@api.get('/docs/table')
+def doc_table():
+    where = [item.replace('：', ':', 1) for item in request.args.getlist('where')]
+    if any(':' not in item for item in where):
+        raise InvalidAction('条件写成「属性:值」，例如 状态:在做。')
+    with connect(database()) as db:
+        return ok(library.table(db, g.user['id'], request.args.get('at', ''), where, request.args.get('sort', '')))
+
+
+@api.post('/docs/read')
+def doc_read():
+    """一次读好几篇；看不到的不说，装不下的放在 more。"""
+    ids = people(payload(), 'ids')
+    if len(ids) > 100:
+        raise InvalidAction('一次最多读 100 篇。')
+    with connect(database()) as db:
+        def load(doc_id):
+            doc = library.get(db, doc_id, g.user['id'])
+            return doc and docs_json(db, [doc], True)[0]
+        docs, more = vault.fill(list(dict.fromkeys(ids)), load, 'body')
+        return ok(dict(docs=docs, more=more))
 
 
 @api.get('/docs/<int:doc_id>')
@@ -559,17 +617,45 @@ def doc_show(doc_id):
         doc = library.get(db, doc_id, g.user['id'], rev)
         if not doc:
             abort(404, description='这篇资料不存在，或者没有开放给你。')
-        return ok(dict(doc=dict(doc_json(doc, True), latest=doc['latest'], shelved=bool(doc['shelved_at'])), revs=library.history(db, doc_id)))
+        return ok(dict(doc=dict(docs_json(db, [doc], True)[0], latest=doc['latest'], shelved=bool(doc['shelved_at'])), revs=library.history(db, doc_id)))
+
+
+def doc_receipt(doc_id, status=200, **more):
+    with connect(database()) as db:
+        doc = library.get(db, doc_id, g.user['id'])   # 刚把自己也去掉了就看不到了
+        return ok(dict(doc=docs_json(db, [doc])[0] if doc else dict(id=doc_id), saved=True, **more), status)
 
 
 @api.post('/docs')
 def doc_save():
     data = payload()
     number = lambda key: integer(data[key], key) if data.get(key) is not None else None
-    doc_id = library.save(database(), g.user['id'], text(data, 'body'), data.get('title'), data.get('project'), number('task_id'),
-                          number('id'), number('rev'), 'cli', text(data, 'folder'))
+    closed, chosen = audience(data)
+    return doc_receipt(library.save(database(), g.user['id'], body_text(data), data.get('title'), data.get('project'), number('task_id'),
+                                    number('id'), number('rev'), 'cli', text(data, 'folder'), closed, chosen), 201)
+
+
+@api.post('/docs/share')
+def doc_share():
+    data = payload()
+    closed, chosen = audience(data)
+    if closed is None:
+        raise InvalidAction('写上给谁看：to 是 all 或 leads，也可以用 people 点名。')
+    ids = people(data, 'ids')
+    changed = library.share(database(), g.user['id'], ids, closed, chosen)
     with connect(database()) as db:
-        return ok(dict(doc=dict(doc_json(library.get(db, doc_id, g.user['id']))), saved=True), 201)
+        docs = [doc for doc in (library.get(db, doc_id, g.user['id']) for doc_id in dict.fromkeys(ids)) if doc]
+        return ok(dict(changed=len(changed), docs=[dict(doc, changed=doc['id'] in changed) for doc in docs_json(db, docs)]))
+
+
+@api.post('/docs/<int:doc_id>/move')
+def doc_move(doc_id):
+    data = payload()
+    values = {key: text(data, key) for key in ('project', 'folder', 'title') if data.get(key) is not None}
+    if not values:
+        raise InvalidAction('写上要改的：project、folder 或 title。')
+    linked = library.move(database(), g.user['id'], doc_id, **values)
+    return doc_receipt(doc_id, linked=[dict(id=doc['id'], title=doc['name']) for doc in linked])
 
 
 @api.post('/docs/<int:doc_id>/shelve')
@@ -581,6 +667,18 @@ def doc_shelve(doc_id):
     return ok(dict(id=doc_id, shelved=away))
 
 
+@api.get('/leads')
+def lead_list():
+    with connect(database()) as db:
+        return ok(dict(leads=library.leads(db), lead=library.is_lead(db, g.user['id'])))
+
+
+@api.post('/leads')
+def lead_set():
+    library.set_leads(database(), g.user['id'], people(payload(), 'ids'))
+    return lead_list()
+
+
 def ask_json(row):
     return {key: row[key] for key in ('id', 'thread_id', 'question', 'project', 'state', 'trail', 'answer', 'closed', 'sources', 'model', 'user_name', 'created_at', 'answered_at')}
 
@@ -588,13 +686,13 @@ def ask_json(row):
 @api.get('/asks')
 def ask_list():
     with connect(database()) as db:
-        rows = librarian.recent(db, integer(request.args.get('limit', '20'), 'limit', maximum=100))
+        rows = librarian.recent(db, g.user['id'], integer(request.args.get('limit', '20'), 'limit', maximum=100))
         return ok(dict(asks=[dict(ask_json(row), more=row['more']) for row in rows], online=librarian.online(db)))
 
 
 def ask_reply(ask_id, status=200):
     with connect(database()) as db:
-        row = librarian.one(db, ask_id)
+        row = librarian.one(db, ask_id, g.user['id'])
         if not row:
             abort(404, description='没有这个问题。')
         return ok(dict(ask=ask_json(row), online=librarian.online(db)), status)
@@ -614,37 +712,58 @@ def ask_new():
 
 @api.post('/librarian/key')
 def librarian_key():
+    with connect(database()) as db:
+        if not library.is_lead(db, g.user['id']):
+            raise InvalidAction('只有主负责人能换图书管理员的钥匙。' if library.leads(db) else '还没有主负责人，先在服务器上用 python manage.py leads 名字 定下来。')
     return ok(dict(key=librarian.new_key(database(), current_app.config['SECRET_KEY'])), 201)
 
 
-# 下面几个给跑模型的机器用，凭图书管理员的钥匙：算意思编码、取一个问题、替它查、放回去、交回答
-@api.post('/docs/index')
-def doc_index():
+# 下面几个给有模型的机器用，凭图书管理员的钥匙：取清单、取内容、交回相近的；取一个问题、记进度、放回去、交回答
+@api.post('/vault/list')
+def vault_list():
+    with connect(database()) as db:
+        db.execute('BEGIN')   # 名单、任务和资料出自同一刻
+        return ok(vault.listing(db, payload().get('known')))
+
+
+@api.post('/vault/read')
+def vault_read():
+    wanted = vault.tidy(payload().get('want'), 100)
+    with connect(database()) as db:
+        return ok(vault.read(db, wanted))
+
+
+@api.post('/vault/alike')
+def vault_alike():
     data = payload()
-    return ok(nearby.index(database(), librarian.holdings, text(data, 'model'), data.get('done') or []))
+    return ok(dict(pairs=vault.connect_alike(database(), data.get('pairs'), data.get('add') is True)))
 
 
 @api.post('/asks/next')
 def ask_next():
+    if not payload().get('vault'):   # 旧机器端不认识房间：不给它，也不算试过一次
+        raise InvalidAction(librarian.OLD)
     return ok(dict(next=librarian.next_ask(database())))
 
 
 @api.post('/asks/<int:ask_id>/step')
 def ask_step(ask_id):
-    return ok(librarian.step(database(), ask_id, payload().get('calls')))
+    data = payload()
+    if 'did' not in data:
+        raise InvalidAction(librarian.OLD)
+    return ok(librarian.step(database(), ask_id, data['did'], integer(data.get('turn'), 'turn')))
 
 
 @api.post('/asks/<int:ask_id>/release')
 def ask_release(ask_id):
-    librarian.release(database(), ask_id)
+    librarian.release(database(), ask_id, integer(payload().get('turn'), 'turn'))
     return ok(dict(id=ask_id, released=True))
 
 
 @api.post('/asks/<int:ask_id>/answer')
 def ask_answer(ask_id):
     data = payload()
-    librarian.answer(database(), ask_id, text(data, 'answer'), text(data, 'model'))
-    return ok(dict(id=ask_id, answered=True))
+    return ok(librarian.answer(database(), ask_id, text(data, 'answer'), text(data, 'model'), integer(data.get('turn'), 'turn')))
 
 
 # ---------------- 附件 ----------------
@@ -700,7 +819,8 @@ def file_bind(task_id):
 # 下面的也凭图书管理员的钥匙。keeper 存取文件，filing 整理
 @api.post('/keeper/next')
 def keeper_next():
-    return ok(attach.keeper_next(database(), integer(payload().get('room'), 'room', minimum=0)))
+    data = payload()
+    return ok(attach.keeper_next(database(), integer(data.get('room'), 'room', minimum=0), set(people(data, 'without'))))
 
 
 @api.get('/keeper/<int:file_id>/bytes')

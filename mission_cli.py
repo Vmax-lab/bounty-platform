@@ -15,7 +15,8 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.6.0'
+VERSION = '0.7.0'
+READS = ('/docs/read', '/vault/list', '/vault/read')   # 用 POST 问、其实只是读的：断了可以再问一次
 
 
 class CLIError(Exception):
@@ -102,7 +103,8 @@ class Client:
             headers['Content-Type'] = 'application/json'
         elif blob is not None:
             body, headers['Content-Type'] = blob, 'application/octet-stream'
-        for attempt in range(2 if method == 'GET' else 1):
+        reading = method == 'GET' or path in READS
+        for attempt in range(2 if reading else 1):
             try:
                 req = urllib.request.Request(self.server + '/api/v1' + path, data=body, headers=headers, method=method)
                 try:
@@ -113,7 +115,7 @@ class Client:
                     status = response.code
                     content = response.read()
                     size = response.headers.get('X-Size', '')
-                if method == 'GET' and status in (502, 503, 504) and attempt == 0:
+                if reading and status in (502, 503, 504) and attempt == 0:
                     time.sleep(.25)
                     continue
                 if raw and status == 200:
@@ -129,7 +131,7 @@ class Client:
                     message = error.get('message') or f'服务器返回 HTTP {status}；请检查服务器地址和 API 版本。'
                     code = error.get('code') or 'protocol_error'
                     exit_code = 3 if status in (401, 403) else 5 if status >= 500 or status < 400 else 4
-                    if method != 'GET' and (status >= 500 or not isinstance(result, dict) and status < 300):
+                    if not reading and (status >= 500 or not isinstance(result, dict) and status < 300):
                         message += ' 写入结果未知，请先查询任务；本命令没有自动重发。'
                         code, exit_code = 'outcome_unknown', 5
                     failure = CLIError(message, code, exit_code, status)
@@ -137,10 +139,10 @@ class Client:
                     raise failure
                 return result
             except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
-                if method == 'GET' and attempt == 0:
+                if reading and attempt == 0:
                     time.sleep(.25)
                     continue
-                if method == 'GET':
+                if reading:
                     raise CLIError('无法读取服务器，请检查网络后重试。', 'network_error', 5) from error
                 raise CLIError('写入结果未知，请先查询任务再决定是否重试；本命令没有自动重发。',
                                'outcome_unknown', 5) from error
@@ -401,7 +403,47 @@ def build_parser():
     watch.add_argument('--after', help='从上次的 cursor 接着等')
     watch.add_argument('--talk-only', action='store_true', help='只等寄合的新帖')
     watch.add_argument('--interval', type=float, default=60, help='每隔多少秒问一次（默认 60，最少 10）')
-    doc = root.add_parser('doc', help='资料库：协作要用的资料，一篇一个主题').add_subparsers(dest='operation', required=True)
+    vault = root.add_parser('vault', help='团队的库：协作要用的资料，按项目和文件夹放。不写后面的就列出看得到哪些文件夹').add_subparsers(dest='operation', required=False)
+    to_help = '给谁看：全员，或者 主负责人；写名字就是主负责人加上这几个人'
+    sync = vault.add_parser('sync', help='把本机的一个文件夹和库里的一段对上：先列出会动哪些，加 --yes 才动；不写文件夹就把以前对过的都对一遍')
+    sync.add_argument('folder', nargs='?', help='本机的文件夹，例如 Obsidian 里的一个')
+    sync.add_argument('--at', metavar='项目[/文件夹]', help='对着库里的哪里，第一次要写；/ 表示最外层每个文件夹是一个项目')
+    sync.add_argument('--to', nargs='+', metavar='谁', help=f'新传的{to_help}。不写就是主负责人；笔记开头写 share: all 或 share: leads 的听笔记的')
+    sync.add_argument('--skip', action='append', help='不传也不拿的笔记或子文件夹的名字，可以写多次；笔记开头写 share: false 也不传')
+    sync.add_argument('--yes', action='store_true', help='真的传和拿')
+    sync.add_argument('--mine', action='store_true', help='两边都改过的，用本机的；线上的旧版还能找回')
+    sync.add_argument('--forget', action='store_true', help='不再对这个文件夹，两边的东西都不动')
+    ls = vault.add_parser('ls', help='一个文件夹里有什么')
+    ls.add_argument('at', nargs='?', default='', metavar='项目[/文件夹]')
+    ls.add_argument('--shelved', action='store_true', help='看收起来的')
+    show = vault.add_parser('read', help='读几篇，写编号或者「项目/文件夹/标题」')
+    show.add_argument('docs', nargs='+', metavar='哪篇')
+    show.add_argument('--rev', type=int, help='看旧版，一次一篇')
+    search = vault.add_parser('search', help='搜标题和正文')
+    search.add_argument('query', metavar='词')
+    search.add_argument('--at', default='', metavar='项目[/文件夹]')
+    table = vault.add_parser('table', help='按笔记开头的属性排成表')
+    table.add_argument('at', nargs='?', default='', metavar='项目[/文件夹]')
+    table.add_argument('--where', action='append', default=[], metavar='键:值', help='只看这些，可以写多次')
+    table.add_argument('--sort', default='', metavar='键', help='按哪一列排；前面加 - 倒过来，写成 --sort=-updated_at')
+    put = vault.add_parser('write', help='新写一篇，写「项目/文件夹/标题」；改已有的写编号，再带 --rev')
+    put.add_argument('doc', metavar='哪篇')
+    put.add_argument('--rev', type=int, help='你是在第几版上改的；不是最新的会被拒绝，先读最新的再改')
+    put.add_argument('--to', nargs='+', metavar='谁', help=f'{to_help}。新写的不写就是主负责人，改旧的不写就不动')
+    body_flags(put)
+    move = vault.add_parser('move', help='换项目、换文件夹或改名')
+    move.add_argument('doc', metavar='哪篇')
+    move.add_argument('--at', metavar='项目[/文件夹]')
+    move.add_argument('--title')
+    share = vault.add_parser('share', help='改给谁看；写编号，或者写文件夹把里面的都改了')
+    share.add_argument('docs', nargs='+', metavar='哪篇或哪个文件夹')
+    share.add_argument('--to', nargs='+', required=True, metavar='谁', help=to_help)
+    away = vault.add_parser('put-away', help='收起来（不删，能放回来）')
+    away.add_argument('docs', nargs='+', metavar='哪篇')
+    away.add_argument('--back', action='store_true', help='放回来，这时只能写编号')
+    leads = root.add_parser('leads', help='主负责人有哪些：他们看得到全部资料（私密任务的除外）')
+    leads.add_argument('--set', nargs='+', dest='people', metavar='名字', help='换成这几个人，主负责人才能改')
+    doc = root.add_parser('doc', help='旧写法，照样能用；新的是 mission vault').add_subparsers(dest='operation', required=True)
     listing = doc.add_parser('list', help='列出资料')
     listing.add_argument('--project')
     listing.add_argument('--q', help='搜标题和正文')
@@ -429,7 +471,7 @@ def build_parser():
     context.add_argument('task', type=int)
     context.add_argument('--rev', type=int, help='你是在第几版上改的；第一次写不用填')
     body_flags(context)
-    ask = root.add_parser('ask', help='问图书管理员：它自己翻资料、任务、手帳和寄合，答的时候写出处；问题和回答大家都能看')
+    ask = root.add_parser('ask', help='问图书管理员：它只翻你看得到的，答的时候写出处；别人要看得到它用过的每一份，才看得到这段问答')
     ask.add_argument('question')
     ask.add_argument('--project', help='先看这个项目；别的项目里很相关的也会带上')
     ask.add_argument('--after', type=int, metavar='问题编号', help='接着上一问问')
@@ -444,10 +486,11 @@ def build_parser():
     librarian.add_argument('--embed-model', help='向量模型的名字，换了会全部重算')
     librarian.add_argument('--budget', type=int, default=90000, help='一次对话最多多少字，超过就先收起最早查到的（默认 90000）')
     librarian.add_argument('--interval', type=float, default=10, help='没有问题时每隔多少秒去看一次（默认 10，最少 5）')
-    librarian.add_argument('--files', metavar='文件夹', help='保管员放附件的文件夹（mission keeper 的 --dir），写了就顺手整理附件')
+    librarian.add_argument('--vault', '--files', required=True, metavar='库', help='这台机器上的库，和 mission keeper 的 --dir 写同一个；答题前会先和网站对一遍')
     librarian.add_argument('--once', action='store_true', help='只处理一个就退出')
-    keeper = root.add_parser('keeper', help='附件保管员：在存文件的机器上一直跑，把附件取来存好，有人要时送回；不用显卡')
-    keeper.add_argument('--dir', required=True, help='附件放在哪个文件夹')
+    keeper = root.add_parser('keeper', help='保管员：在存文件的机器上一直跑，把整个库和网站对上，附件取来存好、有人要时送回；不用显卡')
+    keeper.add_argument('--dir', required=True, metavar='库', help='库放在哪个文件夹')
+    keeper.add_argument('--write', action='store_true', help='在库里改的传回网站，用这台机器上 mission login 的身份；不加就恢复成网站的，改的留在 .对不上/')
     keeper.add_argument('--key-file', required=True, help='图书管理员的钥匙，和 mission librarian 用同一把')
     keeper.add_argument('--interval', type=float, default=10, help='每隔多少秒去看一次（默认 10，最少 5）')
     keeper.add_argument('--once', action='store_true', help='只看一次就退出')
@@ -511,11 +554,11 @@ def schema(parser):
         if children:
             for name, child in children.choices.items():
                 visit(child, path + [name])
-        else:
+        if not children or not children.required:
             commands.append(dict(command='mission ' + ' '.join(path), arguments=[dict(
                 name=a.dest, flags=a.option_strings, required=a.required,
                 choices=a.choices, repeat=isinstance(a, argparse._AppendAction), help=a.help)
-                for a in node._actions if a.dest != 'help']))
+                for a in node._actions if a.dest != 'help' and a is not children]))
 
     visit(parser, [])
     return dict(version=1, commands=commands, global_flags=['--server', '--config', '--json', '--timeout'],
@@ -612,7 +655,12 @@ def perform(args, global_args, parser):
             code = subprocess.run(args.run, shell=True, input=json.dumps(batch, ensure_ascii=False), text=True).returncode
             if code:
                 print(f'--run 的命令退出码 {code}，接着等。', file=sys.stderr, flush=True)
+    if args.command == 'leads':
+        return client.call('POST', '/leads', dict(ids=[one['id'] for one in members(client, args.people)])) if args.people else client.call('GET', '/leads')
+    if args.command == 'vault':
+        return plainly(lambda: in_vault(args, client, path.with_name('library.json')))
     if args.command == 'doc':
+        print('mission doc 以后会去掉，新的写法是 mission vault。', file=sys.stderr)
         if args.operation == 'list':
             query = {k: v for k, v in dict(project=args.project, q=args.q, shelved=1 if args.shelved else None).items() if v is not None}
             return client.call('GET', '/docs?' + urllib.parse.urlencode(query))
@@ -621,14 +669,8 @@ def perform(args, global_args, parser):
         if args.operation == 'put':
             return client.call('POST', '/docs', dict(body=body_value(args), title=args.title, project=args.project, folder=args.folder or '', id=args.id, rev=args.rev))
         if args.operation == 'sync':
-            import mission_vault
-            if not args.folder and (args.project or args.skip or args.forget):
-                raise CLIError('先写是哪个文件夹。')
-            try:
-                return dict(ok=True, data=mission_vault.sync(client.call, client.server, path.with_name('library.json'),
-                                                             args.folder, args.project, args.skip, args.yes, args.mine, args.forget))
-            except (OSError, ValueError) as error:
-                raise CLIError(str(error), 'input_error') from error
+            given = dict(project=args.project or Path(args.folder).expanduser().resolve().name, to='all') if args.folder else {}
+            return plainly(lambda: synced(client, path.with_name('library.json'), args, given, bool(args.project), args.project or args.skip))
         return client.call('POST', f'/docs/{args.id}/shelve', dict(away=args.operation == 'shelve'))
     if args.command == 'context':
         if args.body is None and args.body_file is None:
@@ -663,23 +705,18 @@ def perform(args, global_args, parser):
             meaning = mission_librarian.Meaning(mission_librarian.model_url(args.embed, args.remote_llm, '/embeddings'), args.embed_model) if args.embed else None
         except mission_librarian.ModelError as error:
             raise CLIError(str(error)) from error
-        store = None
-        if args.files:
-            import mission_keeper
-            store = mission_keeper.Store(args.files)
-            if not store.waiting.is_dir():
-                raise CLIError(f'{store.root} 里还没有附件的文件夹。先在这台机器上运行 mission keeper --dir，两边写同一个。', 'input_error')
+        import mission_keeper
+        store = mission_keeper.Store(args.vault).open()
         machine = Client(server, read_file(args.key_file).strip(), global_args.timeout)
-        return mission_librarian.serve(machine.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning, store)
+        return plainly(lambda: mission_librarian.serve(machine.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning, store))
     if args.command == 'keeper':
         import mission_keeper
         if args.interval < 5:
             raise CLIError('--interval 最少 5 秒。')
         machine = Client(server, read_file(args.key_file).strip(), global_args.timeout)
-        try:
-            return mission_keeper.serve(machine.call, args.dir, args.interval, args.once)
-        except mission_keeper.Trouble as error:
-            raise CLIError(str(error)) from error
+        if args.write:
+            client.call('GET', '/me')   # 没登录就现在说，别等有人改了才发现传不上去
+        return plainly(lambda: mission_keeper.serve(machine.call, args.dir, args.interval, args.once, client.call if args.write else None))
     if args.command == 'attach':
         return client.call('POST', f'/tasks/{args.task}/attachments', dict(ids=upload(client, check_files(client, args.files))))
     if args.command == 'attachment':
@@ -773,6 +810,135 @@ def perform(args, global_args, parser):
     return client.call('POST', path + '/actions', data)
 
 
+def plainly(work):
+    """库那边没办成的原因本来就是写给人看的，原样说出来。"""
+    import mission_vault
+    try:
+        return work()
+    except mission_vault.Trouble as error:
+        raise CLIError(str(error), 'input_error') from error
+    except OSError as error:
+        raise CLIError(f'本机的文件读写出错：{error}', 'input_error') from error
+
+
+def members(client, names):
+    """名字或编号认成成员；认不出、分不清的都不猜。"""
+    everyone, found = client.call('GET', '/members')['data'], []
+    for name in names:
+        same = [one for one in everyone if one['name'] == name.lstrip('@') or str(one['id']) == name]
+        if len(same) != 1:
+            raise CLIError(f'没有叫「{name}」的成员，用 mission members 看名字和编号。' if not same else
+                           f"叫「{name}」的有 {len(same)} 个人，写编号：" + '、'.join(str(one['id']) for one in same), 'input_error')
+        found.append(same[0])
+    return found
+
+
+def audience(client, words):
+    """--to 后面写的：全员，主负责人，或者名字。"""
+    names = [word for word in words if word not in ('全员', 'all', '主负责人', 'leads')]
+    if '全员' in words or 'all' in words:
+        if len(words) > 1:
+            raise CLIError('写了全员，就不用再写别人了。', 'input_error')
+        return dict(to='all', people=[])
+    return dict(to='leads', people=members(client, names) if names else [])
+
+
+def asked(audience):
+    """交给网站的写法：人只写编号。"""
+    return dict(to=audience['to'], people=[one['id'] for one in audience['people']])
+
+
+def synced(client, store, args, given, fixed, more):
+    """对文件夹。given 是这次写明的；fixed 是写明了对着哪里，没写明的、以前对过的照记住的。"""
+    import mission_vault
+    if not args.folder and (more or args.forget):
+        raise CLIError('先写是哪个文件夹。', 'input_error')
+    if args.skip is not None:
+        given['skip'] = args.skip
+    if args.folder and not fixed and str(Path(args.folder).expanduser().resolve()) in mission_vault.load(store).get(client.server, {}):
+        given = {key: given[key] for key in given if key == 'skip'}
+    try:
+        return dict(ok=True, data=mission_vault.sync(client.call, client.server, store, args.folder, args.yes, args.mine, args.forget, **given))
+    except CLIError as error:
+        if not args.yes or error.exit_code != 5:
+            raise
+        raise CLIError('网断了，没有对完。做好的都记下了，再运行一次会接着来，不会重复传。', error.code, 5, error.status) from error
+
+
+def within(at, doc):
+    """这一篇在「项目/文件夹」里往下的部分。"""
+    return '/'.join(part for part in (doc['project'] or '未归项目', doc['folder']) if part)[len(at):].strip('/')
+
+
+def in_vault(args, client, store):
+    import mission_vault
+    listed = lambda **query: client.call('GET', '/docs?' + urllib.parse.urlencode({key: value for key, value in query.items() if value}))['data']['docs']
+    operation = args.operation
+    if operation is None:
+        found = {}
+        for doc in listed():
+            place = found.setdefault(within('', doc) + ('/任务的上下文' if doc['task_id'] else ''), {})
+            place[doc['seen_by']] = place.get(doc['seen_by'], 0) + 1
+        return dict(ok=True, data=dict(folders=[dict(at=at, docs=sum(seen.values()), seen_by=seen) for at, seen in sorted(found.items())]))
+    if operation == 'sync':
+        given = dict(mission_vault.where(client.call, args.at) if args.at else {}, **(audience(client, args.to) if args.to else {}))
+        return synced(client, store, args, given, True, args.at or args.to or args.skip)
+
+    def pick(words, folders=False):
+        """编号或「项目/文件夹/标题」认成编号；folders 时也可以是整个文件夹。"""
+        ids = []
+        for word in words:
+            if word.isdecimal():
+                ids.append(int(word))
+                continue
+            at = word.strip('/').removesuffix('.md')
+            folder = listed(at=at) if folders else []
+            same = folder or [doc for doc in listed(at=at.rpartition('/')[0]) if not doc['task_id'] and within('', doc) + '/' + doc['title'] == at]
+            if not same:
+                raise CLIError(f'没有找到「{word}」。写编号，或者「项目/文件夹/标题」' + ('，也可以写文件夹。' if folders else '。'), 'input_error')
+            ids += [doc['id'] for doc in same if not doc['task_id']]
+        return list(dict.fromkeys(ids))
+
+    if operation == 'ls':
+        at = args.at.strip('/')
+        return dict(ok=True, data=dict(at=at, shelved=args.shelved, items=[dict(doc, under=within(at, doc)) for doc in listed(at=at, shelved=1 if args.shelved else None)]))
+    if operation == 'search':
+        return dict(ok=True, data=dict(docs=listed(at=args.at.strip('/'), q=args.query)))
+    if operation == 'table':
+        return client.call('GET', '/docs/table?' + urllib.parse.urlencode([('at', args.at), *(('where', item) for item in args.where), ('sort', args.sort)]))
+    if operation == 'write':
+        data = dict(mission_vault.parcel(body_value(args)), **(asked(audience(client, args.to)) if args.to else {}))
+        if args.doc.isdecimal():
+            return client.call('POST', '/docs', dict(data, id=int(args.doc), rev=args.rev))
+        at, _, title = args.doc.strip('/').removesuffix('.md').rpartition('/')
+        if not at:
+            raise CLIError('写成「项目/标题」或「项目/文件夹/标题」。', 'input_error')
+        place = mission_vault.where(client.call, at)
+        return client.call('POST', '/docs', dict(dict(to='leads', people=[]), **data, project=place['project'], folder=place['at_folder'], title=title))
+    if operation == 'move':
+        if not args.at and not args.title:
+            raise CLIError('写上要改的：--at 项目/文件夹，或者 --title 新标题。', 'input_error')
+        place = mission_vault.where(client.call, args.at) if args.at else {}
+        data = {**(dict(project=place['project'] or '', folder=place['at_folder']) if place else {}), **(dict(title=args.title) if args.title else {})}
+        return client.call('POST', f'/docs/{pick([args.doc])[0]}/move', data)
+    if operation == 'share':
+        return client.call('POST', '/docs/share', dict(asked(audience(client, args.to)), ids=pick(args.docs, True)))
+    if operation == 'put-away':
+        ids = pick(args.docs)
+        for doc_id in ids:
+            client.call('POST', f'/docs/{doc_id}/shelve', dict(away=not args.back))
+        return dict(ok=True, data=dict(ids=ids, shelved=not args.back))
+    ids = pick(args.docs)   # read
+    if args.rev:
+        if len(ids) > 1:
+            raise CLIError('--rev 一次只看一篇。', 'input_error')
+        return client.call('GET', f'/docs/{ids[0]}?rev={args.rev}')
+    if len(ids) == 1:
+        return client.call('GET', f'/docs/{ids[0]}')
+    found = mission_vault.bodies(client.call, ids)
+    return dict(ok=True, data=dict(docs=[found[doc_id] for doc_id in ids if doc_id in found], missing=[doc_id for doc_id in ids if doc_id not in found]))
+
+
 def news(client, after, query, talk_only=False):
     result = client.call('GET', '/news?' + urllib.parse.urlencode({**query, 'after': after}))
     if talk_only:
@@ -823,9 +989,51 @@ def print_reward(reward):
 
 
 def print_doc(doc, body=True):
-    print(f"资料 {doc['id']}  {'/'.join(part for part in (doc['project'] or '未归项目', doc['folder']) if part)} / {doc['title']}" + (f"  · 任务 #{doc['task_id']}" if doc['task_id'] else '')
-          + f"  第 {doc['rev']} 版  {doc['writer']}{'（经 AI）' if doc['ai'] else ''}  {doc['updated_at'][:10]}")
+    print(f"资料 {doc['id']}  {'/'.join(part for part in (doc['project'] or '未归项目', doc['folder'], doc['title']) if part)}" + (f"  · 任务 #{doc['task_id']}" if doc['task_id'] else '')
+          + f"  第 {doc['rev']} 版  {doc['writer']}{'（经 AI）' if doc['ai'] else ''}  {doc['updated_at'][:10]}" + (f"  给 {doc['seen_by']}" if doc.get('seen_by') else ''))
     print(('\n' + doc['body']) if body and 'body' in doc else '  ' + doc.get('head', ''))
+
+
+MANY = 12   # 一类里超过这么多篇，就按文件夹报数
+
+
+def print_sync(data):
+    import mission_vault
+    for item in data['sync']:
+        print(f"{item['folder']}  ↔  {item['at']}    新传的给：{item['to']}")
+        if item.get('missing'):
+            print('  文件夹不在了，没有动。不再对它就加 --forget。')
+            continue
+        for kind, says in mission_vault.SAYS.items():
+            steps = [step for step in item['steps'] if step['kind'] == kind]
+            if not steps:
+                continue
+            print(f'  {says}（{len(steps)} 篇）')
+            stays = kind not in mission_vault.MOVES   # 要人看的一篇篇说，别的多了只报数
+            if len(steps) > MANY and not stays:
+                counts = {}
+                for step in steps:
+                    place = step['file'].rpartition('/')[0]
+                    counts[place] = counts.get(place, 0) + 1
+                for place, n in sorted(counts.items()):
+                    print(f"    {place + '/' if place else '最外层'}  {n} 篇")
+                continue
+            for step in steps[:MANY * 4]:
+                who = f"（给{step['who']}）" if step.get('who') and step['who'] != item['to'] else ''
+                print(f"    {step['file']}{who}" + (f"  —— {step['note']}" if step['note'] else ''))
+            if len(steps) > MANY * 4:
+                print(f'    还有 {len(steps) - MANY * 4} 篇，加 --json 看全部')
+        if not item['steps']:
+            print('  两边一样，没有要动的。')
+    moves = sum(step['kind'] in mission_vault.MOVES for item in data['sync'] for step in item['steps'])
+    if 'forgot' in data:
+        print('以后不对这个文件夹了，两边的东西都还在。' if data['forgot'] else '本来就没有对过这个文件夹。')
+    elif not data['sync']:
+        print('还没有对过文件夹。先运行 mission vault sync <本机文件夹> --at <项目/文件夹> --to 全员（或 主负责人）。')
+    elif moves and not data['done']:
+        print(f'以上 {moves} 篇还没动。看过没问题，就在这条命令后面加 --yes 再运行一次。')
+    elif moves:
+        print(f'{moves} 篇都办好了。以后只写 mission vault sync --yes。')
 
 
 def print_attachments(data):
@@ -841,23 +1049,43 @@ def display(result, machine):
         return
     data = result['data']
     if isinstance(data, dict) and 'sync' in data:
-        import mission_vault
-        for item in data['sync']:
-            print(f"{item['folder']}  ↔  {item['project']}")
-            if item.get('missing'):
-                print('  文件夹不在了，没有动。不再对它就加 --forget。')
-                continue
-            for step in item['steps']:
-                print(f"  {mission_vault.SAYS[step['kind']]}  {step['file']}" + (f"  —— {step['note']}" if step['note'] else ''))
-            if not item['steps']:
-                print('  两边一样，没有要动的。')
-        moves = sum(step['kind'] in mission_vault.MOVES for item in data['sync'] for step in item['steps'])
-        if 'forgot' in data:
-            print('以后不对这个文件夹了，两边的东西都还在。' if data['forgot'] else '本来就没有对过这个文件夹。')
-        elif not data['sync']:
-            print('还没有对过文件夹。先运行 mission doc sync <文件夹> --project <项目>。')
-        elif moves and not data['done']:
-            print(f'以上 {moves} 篇还没动。看过没问题就加 --yes。')
+        print_sync(data)
+    elif isinstance(data, dict) and 'folders' in data:
+        for place in data['folders']:
+            print(f"{place['at']}  {place['docs']} 篇  " + '，'.join(f'给{who} {n} 篇' if len(place['seen_by']) > 1 else f'给{who}' for who, n in place['seen_by'].items()))
+        print('看一个文件夹：mission vault ls <项目/文件夹>。同步到本机：mission vault sync <本机文件夹> --at <项目/文件夹>' if data['folders'] else '库里还没有你能看的资料。')
+    elif isinstance(data, dict) and 'items' in data and 'shelved' in data:
+        below = {}
+        for doc in data['items']:
+            if doc['under'] and not doc['task_id'] and not data['shelved']:
+                below[doc['under'].split('/')[0]] = below.get(doc['under'].split('/')[0], 0) + 1
+        for name, n in sorted(below.items()):
+            print(f'{name}/  {n} 篇')
+        for doc in data['items']:
+            if doc['task_id'] or not doc['under'] or data['shelved']:
+                print_doc(doc, body=False)
+        if not data['items']:
+            print('没有收起来的。' if data['shelved'] else '这里没有资料，或者没有这个文件夹。')
+    elif isinstance(data, dict) and 'columns' in data and 'rows' in data:
+        names = data.get('names') or {}
+        for row in data['rows']:
+            told = '  '.join(f"{names.get(key, key)}：{'、'.join(value) if isinstance(value, list) else value}" for key in data['columns'] if (value := row['props'].get(key)))
+            print(f"{row['id']}  {'/'.join(part for part in (row['folder'], row['name']) if part)}  {told}  {row['writer']} {row['updated_at'][:10]}")
+        if not data['rows']:
+            print('没有对得上的。')
+        if any(data['choices'].values()):
+            print('能筛的：' + '；'.join(f"{names.get(key, key)}（{'、'.join(values[:8])}）" for key, values in data['choices'].items() if values) + '。写成 --where 属性:值')
+        elif data['rows']:
+            print('这里的笔记开头没有写属性。')
+    elif isinstance(data, dict) and 'leads' in data:
+        print('主负责人：' + ('、'.join(one['name'] for one in data['leads']) or '还没有定') + '。他们看得到全部资料，私密任务的除外。')
+    elif isinstance(data, dict) and 'changed' in data and 'docs' in data:
+        rest = len(data['docs']) - data['changed']
+        print(f"改了 {data['changed']} 篇。" + (f'另外 {rest} 篇本来就是这样，没动。' if rest > 0 else ''))
+        for doc in [doc for doc in data['docs'] if doc.get('changed', True)]:
+            print(f"  资料 {doc['id']}  {doc['title']}  给 {doc['seen_by']}")
+    elif isinstance(data, dict) and 'shelved' in data:
+        print(('收起来了，放回来加 --back：' if data['shelved'] else '放回来了：') + '资料 ' + '、'.join(str(doc_id) for doc_id in data.get('ids') or [data['id']]))
     elif isinstance(data, dict) and 'downloaded' in data:
         print('下载到 ' + data['downloaded'])
     elif isinstance(data, dict) and 'attachments' in data and 'title' not in data:
@@ -868,11 +1096,17 @@ def display(result, machine):
         for doc in data['docs']:
             print_doc(doc)
         if not data['docs']:
-            print('没有资料。')
+            print('没有找到资料。')
+        for doc_id in data.get('missing') or []:
+            print(f'资料 {doc_id} 不存在，或者没有开放给你。')
+    elif isinstance(data, dict) and 'doc' in data and 'title' not in data['doc']:
+        print(f"资料 {data['doc']['id']} 改好了，你自己现在看不到它了。")
     elif isinstance(data, dict) and 'doc' in data:
         print_doc(data['doc'])
         if data.get('saved'):
             print(f"保存了。下次改带上 --rev {data['doc']['rev']}。")
+            if data.get('linked'):
+                print('这几篇里写的还是旧名字，那里的链接要跟着改：' + '、'.join(f"资料 {one['id']}「{one['title']}」" for one in data['linked']))
         elif data['doc'].get('latest', data['doc']['rev']) != data['doc']['rev']:
             print(f"\n这是旧版，最新是第 {data['doc']['latest']} 版。")
     elif isinstance(data, dict) and 'context' in data and 'task_title' in data:
@@ -889,8 +1123,9 @@ def display(result, machine):
         print(f"问题 {item['id']}：{item['question']}")
         if item['state'] == 'done':
             print('\n' + item['answer'])
-            if not item.get('closed'):
-                print('\n出处：' + ('、'.join(f"{one['label']}「{one['name']}」" for one in item['sources']) or '没有标出处，别直接当真'))
+            if item.get('closed'):
+                print('\n用到了只给部分人看的资料，看得到它们的人才看得到这段。')
+            print('\n出处：' + ('、'.join(f"{one['label']}「{one['name']}」" for one in item['sources']) or '没有标出处，别直接当真'))
         else:
             print({'failed': '图书管理员试了几次没答上来，换个问法，或者直接翻资料。'}.get(item['state'],
                   '还在排队，答好后 mission inbox 会告诉你。' if data['online'] else '图书管理员现在不在，问题先排着，答好后 mission inbox 会告诉你。'))
@@ -999,7 +1234,7 @@ def display(result, machine):
                 print('\n上下文：')
                 print_doc(doc)
         if context.get('project_docs'):
-            print('\n这个项目的资料（mission doc show <编号>）：' + '；'.join(f"{doc['id']} {doc['title']}" for doc in context['project_docs'][:20]))
+            print('\n这个项目的资料（mission vault read <编号>）：' + '；'.join(f"{doc['id']} {doc['title']}" for doc in context['project_docs'][:20]))
         for item in (data.get('deliveries') or [])[:5]:
             line = next((line for line in item['body'].splitlines() if line.strip()), '')[:80]
             mark = '全部做完' if item['final'] else '阶段成果'

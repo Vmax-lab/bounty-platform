@@ -7,8 +7,9 @@ from functools import wraps
 from pathlib import Path
 from urllib.parse import unquote
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for, jsonify
+from werkzeug.exceptions import NotFound
 from werkzeug.security import check_password_hash, generate_password_hash
-from bounty import alerts, archive, art, attach, blocks, cleanup, discover, extend, games, home, library, notes, private, progress, projects, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks, work, wrapup
+from bounty import alerts, archive, art, attach, blocks, cleanup, discover, extend, games, home, library, library_pages, notes, private, progress, projects, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks, work, wrapup
 from bounty.db import connect, initialize
 from bounty.honors import COLD_DAYS, EFFORT, IMPORTANCE, URGENCY, MEDALS, award_xp, cold_bonus, medal_key, piece_xp, task_xp
 from bounty.service import (CATEGORIES, STATUSES, KINDS, MAX_INTERESTS, MAX_TEAM, PLACES, TEAM_TZ, InvalidAction, act, can_step_in, clap,
@@ -1100,6 +1101,12 @@ def create_app(config=None):
             return jsonify(ok=False, error=dict(code='http_error', message=error.description)), error.code
         return render_template('error.html', error=error), error.code
 
+    @app.errorhandler(OverflowError)
+    def no_such_number(error):
+        if 'SQLite' not in str(error):
+            raise error
+        return error_page(NotFound())   # 网址里的编号大得存不下，当然没有
+
     if app.config.get('TEAM_ACCOUNTS_DATABASE') or os.environ.get('TEAM_ACCOUNTS_DATABASE'):
         from bounty.team_auth import install
         install(app, app.config.get('TEAM_ACCOUNTS_DATABASE') or os.environ['TEAM_ACCOUNTS_DATABASE'])
@@ -1114,7 +1121,7 @@ def create_app(config=None):
     richtext.install(app)
     stages.install(app)
     work.install(app)
-    library.install(app)
+    library_pages.install(app)
     attach.install(app)
     return app
 

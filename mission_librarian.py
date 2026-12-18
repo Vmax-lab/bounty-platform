@@ -1,12 +1,12 @@
 """给图书管理员接上模型：在有模型的那台机器上一直跑。
 
-图书管理员本身在 Mission 里：规矩、能用的工具、查什么都由网站给。这里只做转手：取一个问题，交给本机模型；模型说要查什么，
-就请网站去查，再把结果给模型，直到它写出回答。机器主动去取，不开端口；也不执行模型说的任何命令。
+取一个问题，先把本机的库和网站对一遍，再交给本机模型；模型说要查什么，就让 mission_find 的子进程在提问的人能看的那几个房间里查，
+把结果给模型，直到它写出回答。用到了哪几份随时报给网站，交回答时由网站再核对一遍谁能看。机器主动去取，不开端口；也不执行模型说的任何命令。
 模型接口用 OpenAI 兼容的 /chat/completions（llama.cpp、vLLM、SGLang 都有），要支持工具调用。
 
-再给一个向量模型（/embeddings），就能按意思找：没有问题时把还没算过的段落算好交回去，搜的时候连同关键词的意思一起给。
+再给一个向量模型（/embeddings），就能按意思找：没有问题时把还没算过的段落算好，存在库里各个房间自己的「.找」里，内容相近的交给网站。
 
-再指给它保管员放附件的文件夹（--files），就顺手整理附件：抽出文字交给网站，模型只写标题、文件夹、摘要和要点，正文用原文。
+顺手整理附件：抽出文字交给网站，模型只写标题、文件夹、摘要和要点，正文用原文。
 附件是别人传来的，只当数据读：压缩包限大小，XML 不收 DOCTYPE，PDF 只交给 pdftotext，读不了就当没有文字。"""
 import base64
 import html
@@ -16,6 +16,7 @@ import json
 import posixpath
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -27,6 +28,9 @@ import zipfile
 from collections import Counter
 from xml.parsers import expat
 
+import mission_find
+import mission_vault
+
 GONE = '（前面查到的这一份为了省地方收起来了，还要用就再读一次。）'
 LAST = '不能再查了。就用已经查到的内容回答；不够就说资料里没有写。'
 AGAIN = '没有存上：{}。请重新调用一次 file_document，title、folder、summary、points 都要写。'
@@ -35,6 +39,7 @@ EXCERPT, HEAD, BIT = 18000, 12000, 1800   # 交给网站的摘录：开头一大
 ALIKE = 20   # 样子一样的行超过这么多才收起来
 MOST = 4_000_000                          # 一份附件最多抽这么多字
 UNPACKED, ENTRIES = 60 * 1024 * 1024, 5000
+PAIRS = 1500                              # 内容相近的，一次交给网站这么多对
 PLAIN = set('txt md markdown csv tsv json jsonl ndjson yaml yml toml ini cfg conf log tex bib rst org srt vtt xml sql diff patch '
             'py pyi ipynb js mjs ts jsx tsx vue css scss c h cc cpp cxx hpp hh ino cu cs java kt go rs rb php sh bash zsh bat ps1 '
             'r m jl lua swift scala pl proto cmake gradle launch urdf xacro msg srv'.split())
@@ -112,24 +117,12 @@ class Meaning:
         pack = lambda vector, top: bytes(round(x / top * 127) & 255 for x in vector)
         return [base64.b64encode(pack(vector, max(map(abs, vector)) or 1)).decode('ascii') for vector in vectors]
 
-    def attach(self, asked):
-        """给每次搜索配上编码；向量模型出错就只按字搜，不耽误回答。"""
-        for one in asked:
-            try:
-                args = json.loads(one['arguments']) if one['name'] == 'search' else {}
-                queries = args.get('queries') or args.get('query') or []
-                queries = [str(query)[:200] for query in ([queries] if isinstance(queries, str) else queries)][:4]
-                if queries:
-                    one['meaning'] = dict(model=self.model, codes=self.codes(queries))
-            except (ModelError, ValueError, TypeError, AttributeError):
-                pass
-        return asked
-
-    def index(self, call, done=()):
-        """交回算好的，取下一批来算；都算完了就是空的。"""
-        found = call('POST', '/docs/index', dict(model=self.model, done=list(done)))['data']
-        codes = self.codes([piece['text'] for piece in found['pieces']]) if found['pieces'] else []
-        return [dict(kind=piece['kind'], id=piece['id'], part=piece['part'], stamp=piece['stamp'], code=code) for piece, code in zip(found['pieces'], codes)]
+    def of(self, queries):
+        """几种说法的编码，给 find 用；向量模型出错就只按字搜，不耽误回答。"""
+        try:
+            return dict(model=self.model, codes=self.codes(queries)) if queries else None
+        except ModelError:
+            return None
 
 
 def fit(messages, budget):
@@ -144,29 +137,61 @@ def fit(messages, budget):
     return messages
 
 
-def converse(item, call, url, model, think=False, budget=90000, meaning=None):
-    """一个问题从头到尾；返回 (回答, 查了几轮)。"""
-    messages, tools, rounds = item['messages'], item['tools'], 0
-    meaning = meaning if meaning and item.get('embed_model') == meaning.model else None
-    if meaning:   # 网站先按字搜过一遍，这里补一遍按意思的
-        first = meaning.attach([dict(name='search', arguments=json.dumps(dict(queries=[item['question']], project=item.get('project', '')), ensure_ascii=False))])
-        if 'meaning' in first[0]:
-            found = call('POST', f'/asks/{item["id"]}/step', dict(calls=first))['data']['results'][0]
-            messages[-1]['content'] += f'\n\n连同按意思找的又搜了一遍：\n\n{found}'
+def converse(item, call, child, url, model, think=False, budget=90000, meaning=None):
+    """一个问题从头到尾；返回 (回答, 查了几轮)。child 是只看得见提问的人那几个房间的子进程。"""
+    question, project, rounds, tools = item['question'], item.get('project') or '', 0, mission_find.TOOLS
+
+    def report(found):
+        """查了什么、用到了哪几份，马上报给网站；返回还能不能再查。"""
+        return call('POST', f'/asks/{item["id"]}/step', dict(turn=item['turn'], did=[dict(say=one['say'], refs=one['refs']) for one in found]))['data']['more']
+
+    first = [child.open(question, project)]
+    seed = first[0]['text']
+    if codes := meaning and meaning.of([question[:200]]):   # 先按字搜过一遍，这里补一遍按意思的
+        first.append(dict(child.use('find', dict(queries=[question[:200]], project=project), codes), say=''))
+        seed += f'\n\n连同按意思找的又搜了一遍：\n\n{first[1]["text"]}'
+    report([dict(say='', refs=[ref for one in first for ref in one['refs']])])
+    messages = [dict(role='system', content=mission_find.RULES.format(today=item.get('today') or time.strftime('%Y-%m-%d')))]
+    for old in item.get('before') or []:
+        messages += [dict(role='user', content=old['question']), dict(role='assistant', content=old['answer'])]
+    scope = f'（问的是项目「{project}」）' if project else ''
+    messages.append(dict(role='user', content=f'{question}{scope}\n\n---\n{seed}'))
     while True:
         text, calls = complete(url, model, fit(messages, budget), tools, think)
         if not calls:
             return text, rounds
         if not tools:
             raise ModelError('模型不停地要查东西，没有给出回答。')
-        asked = [dict(name=one['function']['name'], arguments=one['function']['arguments']) for one in calls]
-        found = call('POST', f'/asks/{item["id"]}/step', dict(calls=meaning.attach(asked) if meaning else asked))['data']
+        found = [look(child, one['function'], meaning) if index < mission_find.CALLS else
+                 dict(text=f'一次最多查 {mission_find.CALLS} 样，这一样没查。', refs=[], say='') for index, one in enumerate(calls)]
         rounds += 1
+        more = report(found) and rounds < mission_find.ROUNDS
         messages.append(dict(role='assistant', content=text, tool_calls=calls))
-        messages += [dict(role='tool', tool_call_id=one['id'], content=result) for one, result in zip(calls, found['results'])]
-        if not found['more']:
+        messages += [dict(role='tool', tool_call_id=one['id'], content=result['text']) for one, result in zip(calls, found)]
+        if not more:
             tools = None
             messages.append(dict(role='user', content=LAST))
+
+
+def look(child, wanted, meaning):
+    """让子进程查一样；搜的时候连同关键词的意思一起给。"""
+    codes = None
+    if meaning and wanted['name'] == 'find':
+        try:
+            codes = meaning.of(mission_find.asked(mission_find.parse(wanted['arguments'])))
+        except ValueError:
+            pass
+    return child.use(wanted['name'], wanted['arguments'], codes)
+
+
+def respond(item, call, root, url, model, think=False, budget=90000, meaning=None):
+    """先和网站对一遍，刚收回去的就查不到；再起子进程、问模型、交回答。返回 (收下没有, 查了几轮)。"""
+    mission_vault.mirror(call, root)
+    with mission_find.Child(root, item['rooms']) as child:
+        text, rounds = converse(item, call, child, url, model, think, budget, meaning)
+        note = f'\n\n{mission_find.ONLY}' if child.only else ''
+    answered = call('POST', f'/asks/{item["id"]}/answer', dict(turn=item['turn'], answer=text[:10000 - len(note)] + note, model=model))['data']['answered']
+    return answered, rounds
 
 
 def decode(data):
@@ -457,15 +482,15 @@ def decide(url, model, messages, tools, think=False):
 
 
 def tidy(call, url, model, store, think, say):
-    """整理一个附件。没有要整理的返回 None，不然是 (编号, 成没成)。一份出了什么意外都只放回这一份，不让整个停下。"""
-    store.settle()
+    """整理一个附件。没有要整理的返回 None，不然是 (编号, 成没成)。一份出了什么意外都只放回这一份，不让整个停下。
+    整理完文件还在「暂存」，下次对库时按网站的清单挪到那篇旁边。"""
     if not awake(url):
         say('模型没开着，或者还在加载，附件先不取。')
         return None
     item = call('POST', '/filing/next', {})['data']['next']
     if not item:
         return None
-    number, project = int(item['id']), item.get('project') or ''
+    number = int(item['id'])
 
     def refused(why):
         say(f'附件 {number}：{why}')
@@ -479,36 +504,31 @@ def tidy(call, url, model, store, think, say):
     try:
         path = store.find(number)
         if not path:
-            return refused('这台机器上没有原件，先放回去。看看 --files 和保管员的 --dir 是不是同一个。')
+            return refused('这台机器上没有原件，先放回去。看看 --vault 和保管员的 --dir 是不是同一个。')
         text = extract(path)
     except OSError as error:
         return refused(f'原件打不开（{type(error).__name__}），先放回去。')
-    folder = ''
     try:
         given = call('POST', f'/filing/{number}/text', dict(text=excerpt(text), total=len(text)))['data']
         if given.get('messages'):
             answer = decide(url, model, given['messages'], given['tools'], think)
-            folder = answer['folder']
-            store.plan(number, project, folder)
             saved = call('POST', f'/filing/{number}/done', answer)['data']
             done = f"整理成资料 {saved['doc_id']} 了。" if saved['doc_id'] else '网站没有存成资料，原件收好了。'
         else:   # 没有文字，或者里面像有密码：网站已经记下了，不用模型
-            store.plan(number, project, folder)
             done = '不用整理，原件收好了。'
     except ModelError as error:
         return refused(str(error))
     except Exception as error:
         if getattr(error, 'exit_code', 4) != 4:   # 断网、钥匙不对，由外面处理
             raise
-        store.mark(number).unlink(missing_ok=True)
         return refused(str(error) if hasattr(error, 'exit_code') else f'出了意外（{type(error).__name__}），先放回去。')
-    say(f'附件 {number}：{done}' + ('文件还没挪进归档，下次再挪。' if str(number) in store.settle() else ''))
+    say(f'附件 {number}：{done}')
     return number, True
 
 
 def serve(call, url, model, interval=10, budget=90000, think=False, once=False, meaning=None, store=None):
     """call(method, path, data) 是已登录的 Mission 连接。模型出错就把问题放回去重排，网站最多让试三次。
-    先答问题，再整理附件，最后才算编码。"""
+    store 是库所在的文件夹（mission_keeper.Store）。先答问题，再整理附件，最后才算编码。"""
     last = []
 
     def say(text):
@@ -517,42 +537,46 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
             print(text, file=sys.stderr, flush=True)
 
     say(f'图书管理员上岗：{model}，每 {interval:g} 秒看一次有没有新问题。')
-    done, checked = [], None
+    index, left, checked = mission_find.Index(store.root, meaning) if meaning else None, False, None
     while True:
-        item, filed, failed = None, None, False
+        item, filed, failed, answered = None, None, False, False
         try:
-            item = call('POST', '/asks/next', {})['data']['next']
+            item = call('POST', '/asks/next', dict(vault=1))['data']['next']
             if item:
                 started = time.monotonic()
                 try:
-                    text, rounds = converse(item, call, url, model, think, budget, meaning)
-                except ModelError as error:
+                    answered, rounds = respond(item, call, store.root, url, model, think, budget, meaning)
+                except (ModelError, OSError, mission_vault.Trouble) as error:
                     failed = True
                     say(f'问题 {item["id"]}：{error}')
-                    call('POST', f'/asks/{item["id"]}/release', {})
+                    call('POST', f'/asks/{item["id"]}/release', dict(turn=item['turn']))
                 else:
-                    call('POST', f'/asks/{item["id"]}/answer', dict(answer=text[:10000], model=model))
-                    say(f'问题 {item["id"]} 答好了，查了 {rounds} 轮，用了 {time.monotonic() - started:.0f} 秒。')
-            elif store and (filed := tidy(call, url, model, store, think, say)):
+                    say(f'问题 {item["id"]} 答好了，查了 {rounds} 轮，用了 {time.monotonic() - started:.0f} 秒。' if answered else
+                        f'问题 {item["id"]} 用到的内容刚刚改了谁能看，这次的回答不要了，重新答。')
+            elif filed := tidy(call, url, model, store, think, say):
                 failed = not filed[1]
-            elif meaning and (done or checked is None or time.monotonic() - checked > 60):   # 闲着就把新写的算好，一次一批，有问题随时让开
-                batch, done, checked = done, [], time.monotonic()
+            elif index and (left or checked is None or time.monotonic() - checked > 60):   # 闲着就把新写的算好，一次一批，有问题随时让开
+                checked, left = time.monotonic(), False
                 try:
-                    done = meaning.index(call, batch)
-                except ModelError as error:
+                    left = index.turn()
+                    if not left and index.changed and index.rooms():   # 库还没对过的不算，免得把网站上记着的清空
+                        pairs = index.pairs()
+                        for at in range(0, max(len(pairs), 1), PAIRS):
+                            call('POST', '/vault/alike', dict(pairs=pairs[at:at + PAIRS], add=at > 0))
+                        index.changed = False
+                        say('新写的都算好了，可以按意思找。')
+                except (ModelError, OSError, sqlite3.Error) as error:
                     failed = True
-                    say(str(error))
-                if batch and not done and not failed:
-                    say('新写的都算好了，可以按意思找。')
+                    say(str(error) if isinstance(error, ModelError) else f'意思编码没存上（{type(error).__name__}），下次再算。')
         except Exception as error:
             if getattr(error, 'exit_code', None) not in (4, 5):   # 断网、被拒就下次再来；登录失效要停下
                 raise
             failed = True
             say(str(error))
-        if done and not item and not filed and not failed:
+        if left and not item and not filed and not failed:
             continue
         if once:
-            return dict(ok=True, data=dict(handled=item['id'] if item else None, answered=bool(item) and not failed,
+            return dict(ok=True, data=dict(handled=item['id'] if item else None, answered=answered,
                                            filed=filed[0] if filed and filed[1] else None))
         if failed or not (item or filed):
             time.sleep(interval)

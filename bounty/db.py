@@ -1,9 +1,10 @@
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 TASK_TABLE = '''CREATE TABLE IF NOT EXISTS tasks (
- id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
+ id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL,
  category TEXT NOT NULL,
  importance TEXT NOT NULL CHECK(importance IN ('light','standard','major')),
  urgency TEXT NOT NULL CHECK(urgency IN ('normal','urgent')),
@@ -55,7 +56,7 @@ CREATE TABLE IF NOT EXISTS delivery_people (
 );
 CREATE INDEX IF NOT EXISTS delivery_people_by_user ON delivery_people(user_id);
 CREATE TABLE IF NOT EXISTS docs (
- id INTEGER PRIMARY KEY,
+ id INTEGER PRIMARY KEY AUTOINCREMENT,   -- 编号不重用：各处的文件和问答都按它认
  project TEXT,
  task_id INTEGER UNIQUE REFERENCES tasks(id),
  folder TEXT NOT NULL DEFAULT '',
@@ -78,6 +79,20 @@ CREATE TABLE IF NOT EXISTS doc_revs (
  via TEXT NOT NULL,
  created_at TEXT NOT NULL,
  PRIMARY KEY(doc_id,rev)
+);
+CREATE TABLE IF NOT EXISTS doc_people (   -- 只给主负责人的资料，另外点了谁
+ doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ PRIMARY KEY(doc_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS doc_links (   -- 正文里链到的名字，找「提到它的」用
+ doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+ name TEXT NOT NULL,
+ PRIMARY KEY(doc_id,name)
+);
+CREATE INDEX IF NOT EXISTS doc_links_by_name ON doc_links(name);
+CREATE TABLE IF NOT EXISTS leads (
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS pieces (
  kind TEXT NOT NULL,
@@ -407,6 +422,11 @@ def initialize(path):
         if 'deleted_by' not in task_columns:
             db.execute('ALTER TABLE tasks ADD COLUMN deleted_by INTEGER REFERENCES users(id)')
         db.execute('CREATE INDEX IF NOT EXISTS tasks_by_deleted ON tasks(deleted_at)')
+        db.execute('CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id)')
+        if 'closed' not in {row['name'] for row in db.execute('PRAGMA table_info(docs)')}:   # 1：只给主负责人、写它的人和点了名的人
+            db.execute('ALTER TABLE docs ADD COLUMN closed INTEGER NOT NULL DEFAULT 0')
+        from .library import relink
+        relink(db)
         if 'brief' not in task_columns:
             db.execute("ALTER TABLE tasks ADD COLUMN brief TEXT NOT NULL DEFAULT ''")
         if 'place' not in task_columns:
@@ -491,6 +511,29 @@ def initialize(path):
                 SELECT t.id,t.assignee_id,COALESCE((SELECT MIN(e.created_at) FROM events e WHERE e.task_id=t.id
                     AND e.kind IN ('claim','assign')),t.created_at) FROM tasks t WHERE t.assignee_id IS NOT NULL''')
             db.execute('UPDATE tasks SET assignee_id=NULL WHERE assignee_id IS NOT NULL')
+        for table in ('tasks', 'docs'):
+            _never_reuse(db, table)
+
+
+def _never_reuse(db, table):
+    """编号不重用。机器和成员电脑上的文件、问答都按编号认；彻底删掉的编号再给了新的一篇，旧内容就会跑到它名下。
+    SQLite 不能直接改，照原样另建一张再换过来；字段、编号和索引都不变。"""
+    sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()[0]
+    if 'AUTOINCREMENT' in sql:
+        return
+    indexes = [row[0] for row in db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL", (table,))]
+    made = re.sub(rf'\ACREATE TABLE "?{table}"?', f'CREATE TABLE {table}_kept', sql).replace('id INTEGER PRIMARY KEY', 'id INTEGER PRIMARY KEY AUTOINCREMENT', 1)
+    db.commit()
+    db.execute('PRAGMA foreign_keys = OFF')   # 别的表还指着它，换的时候先不查
+    db.execute('BEGIN IMMEDIATE')
+    db.execute(made)
+    db.execute(f'INSERT INTO {table}_kept SELECT * FROM {table}')
+    db.execute(f'DROP TABLE {table}')
+    db.execute(f'ALTER TABLE {table}_kept RENAME TO {table}')
+    for index in indexes:
+        db.execute(index)
+    db.commit()
+    db.execute('PRAGMA foreign_keys = ON')
 
 
 def _honors_per_person(db):

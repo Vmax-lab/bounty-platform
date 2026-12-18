@@ -1,4 +1,5 @@
-"""附件在机器这一侧：取来、送回、删除、抽文字、整理，以及命令行上传下载。网站用一个按接口约定写的假的。"""
+"""附件在机器这一侧：取来、送回、删除、抽文字、整理，以及命令行上传下载。网站用一个按接口约定写的假的。
+对库、挪到位在 test_sync.py。"""
 import contextlib
 import http.server
 import io
@@ -20,6 +21,7 @@ from werkzeug.serving import make_server
 import mission_cli
 import mission_keeper
 import mission_librarian
+import mission_vault
 from bounty import library
 from bounty.db import connect
 from tests import test_api_cli
@@ -50,7 +52,7 @@ class Site:
         self.next = dict(fetch=[], give=[], gone=[])
         self.asks, self.filing, self.released, self.done, self.texts = [], [], [], {}, {}
         self.held, self.fail, self.drop, self.reject_done = set(), [], [], False
-        self.up, self.here, self.keeper, self.mark = {}, True, True, 'site-a'
+        self.up, self.here, self.keeper, self.mark, self.vault = {}, True, True, 'site-a', []
 
     def answer(self, method, path, query, body):
         """返回 (状态, 数据或字节, 头)。"""
@@ -80,9 +82,13 @@ class Site:
         if path == '/asks/next':
             return 200, dict(next=self.asks.pop(0) if self.asks else None)
         if parts[0] == 'asks':
-            return 200, {}
-        if path == '/docs/index':
-            return 200, dict(pieces=[], left=0)
+            return 200, dict(more=True, answered=True)
+        if path == '/vault/list':
+            return 200, dict(site=self.mark, mark='m', entries=self.vault)
+        if path == '/vault/read':
+            return 200, dict(items=[dict(kind=kind, id=number, ver='1', text='托盘 42 厘米', name='量好了', project='仓库', who='阿青', at='2026-12-18') for kind, number in data['want']], more=[])
+        if path == '/vault/alike':
+            return 200, dict(pairs=0)
         if path == '/docs/rules':
             return 200, library.rules()
         if path == '/filing/next':
@@ -136,7 +142,9 @@ class Model(Quiet):
     def do_POST(self):
         sent = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.server.seen.append(sent)
-        if self.path.endswith('/embeddings') or not self.server.replies:
+        if self.path.endswith('/embeddings'):
+            return self.reply(200, json.dumps(dict(data=[dict(index=n, embedding=[n % 7 - 3 for n in range(1024)]) for n, _ in enumerate(sent['input'])])).encode())
+        if not self.server.replies:
             return self.reply(500, b'')
         message = self.server.replies.pop(0)
         self.reply(200, json.dumps(dict(choices=[dict(message=message, finish_reason='stop')])).encode())
@@ -210,7 +218,7 @@ class Fixture(unittest.TestCase):
         return path
 
     def everything(self):
-        return sorted(path.relative_to(self.dir).as_posix() for path in self.dir.rglob('*') if path.is_file() and path.name != '.网站')
+        return sorted(path.relative_to(self.dir).as_posix() for path in self.dir.rglob('*') if path.is_file() and path.name not in ('.网站', '.同步', '.状态.json'))
 
 
 class KeeperTest(Fixture):
@@ -250,12 +258,6 @@ class KeeperTest(Fixture):
         self.assertEqual([path.name for path in self.temp.iterdir() if path.name not in ('files', 'key')], [])
         self.assertEqual([kept[n] for n in (1, 2, 3, 4, 5, 6, 8, 9)], ['1-外面.txt', '2-passwd', '3-win.txt', '4-未命名', '5-abc.md', '6-env', '8-未命名', '9-x.part'])
         self.assertTrue(kept[7].endswith('长.docx') and len(kept[7].encode()) < 200)
-        self.store.plan(1, '../../项目', '../..//夹/./子\\..\\层')
-        self.assertEqual(self.store.settle(), [])
-        self.assertEqual(self.store.find(1).relative_to(self.store.archive).parts[1:], ('夹', '子', '层', '1-外面.txt'))
-        (self.store.archive / '链接').symlink_to(self.temp)   # 归档里有通到外面的链接：不跟过去
-        self.store.plan(2, '链接', '夹')
-        self.assertEqual((self.store.settle(), (self.temp / '夹').exists()), (['2'], False))
 
     def test_a_full_disk_takes_nothing(self):
         self.offer(1, b'data')
@@ -268,39 +270,35 @@ class KeeperTest(Fixture):
         content = os.urandom(CHUNK * 2 + 9)
         self.put(12, content, 'a.bin')
         self.put(112, b'other', 'b.bin')
-        self.store.plan(12, '仓库', '夹')
-        self.store.settle()
         self.site.back[12] = content[:CHUNK]
-        missing = self.site.next['give'] = [dict(id=5, size=3, got=0)]
-        with patch.object(mission_keeper.Store, 'find', return_value=None), patch.object(mission_keeper.Store, 'empty', return_value=True):   # 文件夹指错了：不能说丢了
-            self.assertEqual((self.keep()['failed'], self.site.sent), ([5], {}))
-        self.assertIn('--dir', self.err.getvalue())
-        self.site.next['give'] = [*missing, dict(id=12, size=len(content), got=0)]   # got 过时了，网站会说它有多少
+        self.site.next['give'] = [dict(id=5, size=3, got=0), dict(id=12, size=len(content), got=0)]   # got 过时了，网站会说它有多少
         self.site.drop = [1]
         result = self.keep()
         self.assertEqual((result['give'], result['failed'], self.site.back[12] == content), ([12], [5], True))
-        self.assertEqual(self.site.sent, {5: 'gone'})
+        self.assertEqual(self.site.sent, {})                                 # 5 号没找到：只在这里说，不告诉网站丢了
+        self.assertIn('--dir', self.err.getvalue())
         self.site.next = dict(give=[], fetch=[], gone=[12, 999])
         self.assertEqual(self.keep()['gone'], [12, 999])
-        self.assertEqual((self.everything(), self.site.sent), (['暂存/112-b.bin'], {5: 'gone', 12: 'gone', 999: 'gone'}))
+        self.assertEqual((self.everything(), self.site.sent), (['暂存/112-b.bin'], {12: 'gone', 999: 'gone'}))
 
     def test_a_reused_number_never_costs_the_older_file(self):
-        """网站的库换过或退回过，编号会重来：名字或大小对不上的挪到一边，不当成这一份，也不删。"""
-        for number, old, new in ((1, b'old', b'new'), (2, b'old', b'longer')):
-            self.put(number, old, '甲.bin')
-            self.store.plan(number, '仓库', '夹')
-            self.store.settle()
-            self.offer(number, new, '乙.bin')
+        """网站的库退回过，编号会重来：名字或大小对不上的挪到一边，不当成这一份，也不删。"""
+        old = self.dir / '归档' / '仓库'
+        old.mkdir(parents=True)
+        for number, before, after in ((1, b'old', b'new'), (2, b'old', b'longer')):
+            (old / f'{number}-甲.bin').write_bytes(before)
+            self.offer(number, after, '乙.bin')
         self.put(3, b'cut', '笔记.txt')                                      # 名字一样、大小不对
         self.offer(3, b'whole', '笔记.txt')
         self.assertEqual(self.keep()['fetch'], [1, 2, 3])
         self.assertEqual([self.store.find(number).read_bytes() for number in (1, 2, 3)], [b'new', b'longer', b'whole'])
-        self.assertEqual([line for line in self.everything() if '对不上' in line], ['对不上/1-甲.bin', '对不上/2-甲.bin', '对不上/3-笔记.txt'])
+        aside = lambda: sorted(path.read_bytes() for path in (self.dir / '.对不上').rglob('*') if path.is_file())
+        self.assertEqual(aside(), [b'cut', b'old', b'old'])
         self.site.sent = {}
         self.offer(3, b'again!', '笔记.txt')                                 # 又撞了名字，也不盖掉
         self.site.next['fetch'] = self.site.next['fetch'][-1:]
         self.keep()
-        self.assertEqual(sorted(path.read_bytes() for path in (self.dir / '对不上').iterdir()), [b'cut', b'old', b'old', b'whole'])
+        self.assertEqual(aside(), [b'cut', b'old', b'old', b'whole'])
 
     def test_a_folder_belongs_to_one_site(self):
         self.offer(1, b'data')
@@ -419,13 +417,13 @@ class TextTest(Fixture):
 
 
 class FilingTest(Fixture):
-    def test_a_file_is_filed_and_moved(self):
+    def test_a_file_is_filed(self):
         self.put(3, '托盘长 42 厘米', '量.txt')
         self.model.replies = [use(dict(GOOD, points=GOOD['points'] * 9, folder='/现场/测量/'))]
         self.assertEqual(self.librarian()['filed'], 3)
         self.assertEqual(self.site.texts[3], dict(text='托盘长 42 厘米', total=9))
         self.assertEqual(self.site.done[3], dict(GOOD, points=GOOD['points'] * 6))
-        self.assertEqual(self.everything(), ['归档/仓库/现场/测量/3-量.txt'])
+        self.assertEqual(self.everything(), ['暂存/3-量.txt'])               # 放哪由网站的清单说，对库时再挪
 
     def test_nothing_readable_or_held_skips_the_model(self):
         self.put(3, b'\x89PNG\x00', '图.png', project='')
@@ -433,7 +431,6 @@ class FilingTest(Fixture):
         self.site.held = {4}
         self.assertEqual([self.librarian()['filed'], self.librarian()['filed']], [3, 4])
         self.assertEqual((self.site.texts[3], self.model.seen, self.site.released), (dict(text='', total=0), [], []))
-        self.assertEqual(self.everything(), ['归档/仓库/4-密.txt', '归档/未归项目/3-图.png'])
 
     def test_a_broken_model_puts_it_back(self):
         self.put(3, '字')
@@ -473,13 +470,6 @@ class FilingTest(Fixture):
             self.assertIsNone(self.librarian()['filed'])
             self.assertEqual(self.site.released[-1], 9)
 
-    def test_an_unreadable_note_about_where_to_put_it(self):
-        self.put(1, '字')
-        self.store.mark(1).write_bytes(b'')                                  # 磁盘满时留下的空文件
-        self.site.filing = []
-        self.librarian()
-        self.assertEqual(self.everything(), ['归档/未归项目/1-笔记.txt'])
-
     def test_a_careless_model_gets_one_more_try(self):
         for number, bad in enumerate((dict(content='我整理好了'), use(GOOD, 'other'), use('{"title": "没写完'), use('[]'), use(dict(GOOD, title='')),
                                       use(dict(GOOD, title='长' * 121)), use(dict(GOOD, points='一条')), use(dict(GOOD, summary=None)), use(dict(GOOD, folder=3))), 1):
@@ -496,22 +486,14 @@ class FilingTest(Fixture):
 
     def test_questions_come_first_then_files_then_meaning(self):
         self.put(3, '字')
-        self.site.asks = [dict(id=1, question='多大', messages=[dict(role='user', content='多大')], tools=[])]
+        self.site.asks = [dict(id=1, turn=1, question='多大', project='', rooms=['全员'], before=[], today='2026-12-18')]
+        self.site.vault = [['note', 1, '全员', '手帳/2026-12/阿青 12-18 1.md', '1']]
         self.model.replies = [dict(content='42 厘米'), use(GOOD)]
         more = ('--embed', self.llm, '--embed-model', 'e')
         first, second, third = self.librarian(*more), self.librarian(*more), self.librarian(*more)
         self.assertEqual([(one['handled'], one['filed']) for one in (first, second, third)], [(1, None), (None, 3), (None, None)])
-        work = [line for line in self.site.log if line.endswith(('/answer', '/done', '/index'))]
-        self.assertEqual(work, ['POST /asks/1/answer', 'POST /filing/3/done', 'POST /docs/index'])
-
-    def test_a_move_that_fails_is_made_up_later(self):
-        self.put(3, '字')
-        self.model.replies = [use(GOOD)]
-        with patch('mission_keeper.os.replace', side_effect=OSError):
-            self.assertEqual(self.librarian()['filed'], 3)
-        self.assertEqual((list(self.site.done), self.site.released, self.store.find(3).parent), ([3], [], self.store.waiting))
-        self.librarian()
-        self.assertEqual(self.everything(), ['归档/仓库/现场/测量/3-笔记.txt'])
+        work = [line for line in self.site.log if line.endswith(('/answer', '/done', '/alike'))]
+        self.assertEqual(work, ['POST /asks/1/answer', 'POST /filing/3/done', 'POST /vault/alike'])
 
     def test_refused_or_missing_files_go_back(self):
         self.put(3, '字')
@@ -521,7 +503,7 @@ class FilingTest(Fixture):
         self.site.filing = [dict(id=8, name='没有.txt', project='仓库')]
         self.assertIsNone(self.librarian()['filed'])
         self.assertEqual(self.site.released, [3, 8])
-        self.assertEqual(self.cli('librarian', '--key-file', self.key, '--llm', self.llm, '--model', 'q', '--files', self.temp / '别处', '--once')[0], 2)
+        self.assertEqual(self.cli('librarian', '--key-file', self.key, '--llm', self.llm, '--model', 'q', '--once')[0], 2)   # 要写库在哪
 
 
 class MemberTest(Fixture):
@@ -575,7 +557,7 @@ class MemberTest(Fixture):
     def test_copied_files_run_without_installing(self):
         copy = self.temp / 'copied'
         copy.mkdir()
-        for name in ('mission_cli.py', 'mission_keeper.py', 'mission_librarian.py'):
+        for name in ('mission_cli.py', 'mission_find.py', 'mission_keeper.py', 'mission_librarian.py', 'mission_vault.py'):
             shutil.copy(ROOT / name, copy)
         self.offer(3, '托盘'.encode())
         self.site.filing = [dict(id=3, name='笔记.txt', project='仓库')]
@@ -589,7 +571,6 @@ class MemberTest(Fixture):
         self.assertEqual((first.returncode, json.loads(first.stdout)['data']['fetch']), (0, [3]), first.stderr)
         second = run('librarian', '--llm', self.llm, '--model', 'qwen', '--files', self.dir)
         self.assertEqual((second.returncode, json.loads(second.stdout)['data']['filed']), (0, 3), second.stderr)
-        self.assertEqual(self.everything(), ['归档/仓库/现场/测量/3-笔记.txt'])
 
 
 class RealSiteTest(test_api_cli.Fixture):
@@ -609,6 +590,8 @@ class RealSiteTest(test_api_cli.Fixture):
         mock = patch.object(mission_keeper, 'SPARE', 0)
         mock.start()
         self.addCleanup(mock.stop)
+        with connect(self.path, write=True) as db:
+            db.execute('INSERT INTO leads (user_id) VALUES (1)')
         self.member('librarian-key', '--out', self.key)
 
     def tearDown(self):
@@ -640,7 +623,8 @@ class RealSiteTest(test_api_cli.Fixture):
         machine = ('librarian', '--key-file', self.key, '--llm', self.llm, '--model', 'qwen', '--files', self.dir, '--once')
         self.assertEqual([self.member(*machine)['filed'] for _ in range(3)], [first, second, None])
         self.assertIn('量托盘.md', self.model.seen[0]['messages'][-1]['content'])
-        self.assertEqual(self.store.find(first).relative_to(self.store.archive).as_posix(), f'仓库/现场/测量/{first}-量托盘.md')
+        self.keep()
+        self.assertEqual(self.store.find(first).relative_to(self.store.root).as_posix(), f'全员/仓库/现场/测量/附件/{first}-量托盘.md')
         shown = self.member('task', 'show', task['id'])['attachments']
         self.assertEqual([item['state'] for item in shown], ['done', 'no_text'])
         doc = self.member('doc', 'show', shown[0]['doc_id'])['doc']
@@ -661,7 +645,8 @@ class RealSiteTest(test_api_cli.Fixture):
             db.execute("UPDATE attachments SET deleted_at='2020-01-01T00:00:00+00:00' WHERE id=?", (second,))
         self.assertEqual(self.keep()['gone'], [second])
         self.assertIsNone(self.store.find(second))
-        self.assertEqual(self.keep(), dict(give=[], gone=[], fetch=[], failed=[]))
+        done = self.keep()
+        self.assertEqual([done[kind] for kind in ('give', 'gone', 'fetch', 'failed')], [[]] * 4)
 
 
 if __name__ == '__main__':

@@ -453,8 +453,16 @@ def restore(path, viewer, file_id):
 
 
 # ---------------- 机器：取走、送回、删掉 ----------------
-def keeper_next(path, room):
-    """要取的、要送回来的、要删的，一次各最多 BATCH 个。平时只读，一分钟记一次「来过」。"""
+def keeper_next(path, room, without=()):
+    """要取的、要送回来的、要删的，一次各最多 BATCH 个。without 是机器说现在找不到原件的，先跳过，免得挡住后面的；
+    网站手里正好还有一份的，就当它没取过，再取一次，不能当副本清掉。平时只读，一分钟记一次「来过」。"""
+    if without:
+        with connect(path) as db:
+            again = [row[0] for row in db.execute(f"SELECT id FROM attachments WHERE here=1 AND sent_at IS NOT NULL AND gone_at IS NULL AND deleted_at IS NULL AND id IN ({','.join(map(str, without))})")
+                     if (folder(path) / str(row[0])).exists()]
+        if again:
+            with connect(path, write=True) as db:
+                db.executemany('UPDATE attachments SET sent_at=NULL,taken_at=NULL WHERE id=? AND here=1', [(file_id,) for file_id in again])
     with connect(path) as db:
         fetch, give, opened = [], [], _open(db)
         for row in db.execute(f'{SELECT} {opened} AND a.here=1 AND a.sent_at IS NULL ORDER BY a.id'):
@@ -463,17 +471,18 @@ def keeper_next(path, room):
                 fetch.append({key: row[key] for key in ('id', 'name', 'size', 'project', 'task_id')})
         space = STORE - _used(db) + sum(row['got'] for row in _idle(db))
         for row in db.execute(f'{SELECT} WHERE a.wanted_at IS NOT NULL AND a.here=0 AND a.gone_at IS NULL AND a.deleted_at IS NULL ORDER BY a.wanted_at,a.id'):
-            if len(give) < BATCH and row['size'] - row['got'] <= space:
+            if len(give) < BATCH and row['id'] not in without and row['size'] - row['got'] <= space:
                 space -= row['size'] - row['got']
                 give.append({key: row[key] for key in ('id', 'size', 'got')})
         # 过了恢复期的；还有取到一半、任务就改成私密或附件被删的，手上那份也不留
         gone = [row[0] for row in db.execute(f'''SELECT id FROM attachments WHERE (deleted_at<=? AND sent_at IS NOT NULL AND gone_at IS NULL)
             OR (sent_at IS NULL AND taken_at IS NOT NULL AND id NOT IN (SELECT id FROM ({SELECT} {opened}))) ORDER BY id LIMIT ?''', (ago(TRASH_DAYS * DAY), BATCH))]
         meta = dict(db.execute("SELECT key,value FROM meta WHERE key IN ('keeper_at','site_id')").fetchall())
+        stored = bool(db.execute('SELECT 1 FROM attachments WHERE sent_at IS NOT NULL AND gone_at IS NULL AND deleted_at IS NULL LIMIT 1').fetchone())
     if meta.get('keeper_at', '') <= ago(1):
         with connect(path, write=True) as db:
             db.execute("INSERT INTO meta (key,value) VALUES ('keeper_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (now(),))
-    return dict(fetch=fetch, give=give, gone=gone, site=meta['site_id'])   # site：机器核对文件夹是不是给这个库存的
+    return dict(fetch=fetch, give=give, gone=gone, site=meta['site_id'], stored=stored)   # site、stored：机器核对文件夹是不是给这个库存的、硬盘挂上了没有
 
 
 def _fetchable(db, file_id):
@@ -642,11 +651,11 @@ def sweep(db, moment):
     """给每天的清理用，只改库；文件由 tidy 在提交后删。返回清掉几份。"""
     stamp = lambda minutes: (moment - timedelta(minutes=minutes)).isoformat(timespec='seconds')
     day, kept = stamp(DAY), stamp(TRASH_DAYS * DAY)
-    count = db.execute('DELETE FROM attachments WHERE task_id IS NULL AND sent_at IS NULL AND deleted_at IS NULL AND created_at<?', (day,)).rowcount
+    count = db.execute('DELETE FROM attachments WHERE task_id IS NULL AND doc_id IS NULL AND sent_at IS NULL AND deleted_at IS NULL AND created_at<?', (day,)).rowcount
     count += db.execute('UPDATE attachments SET here=0,got=size WHERE here=1 AND sent_at IS NOT NULL AND gone_at IS NULL AND COALESCE(used_at,sent_at)<?', (day,)).rowcount
     db.execute("UPDATE attachments SET text='',taken_at=NULL WHERE text<>'' AND taken_at<?", (day,))
-    # 取走过、却不在任何任务上的：退回旧版代码时任务被彻底删除，没来得及说
-    db.execute('UPDATE attachments SET deleted_at=?,gone_at=NULL WHERE task_id IS NULL AND sent_at IS NOT NULL AND deleted_at IS NULL', (LONG_AGO,))
+    # 取走过、却不在任何任务上、也没有整理成资料的：退回旧版代码时任务被彻底删除，没来得及说
+    db.execute('UPDATE attachments SET deleted_at=?,gone_at=NULL WHERE task_id IS NULL AND doc_id IS NULL AND sent_at IS NOT NULL AND deleted_at IS NULL', (LONG_AGO,))
     # 过了恢复期：机器拿过的等它也删掉（keeper_next 会说）；整理成过资料的留着这一行，资料靠它认任务
     db.execute("UPDATE attachments SET here=0,wanted_at=NULL,text='',sent_at=COALESCE(sent_at,taken_at) WHERE deleted_at<=? AND gone_at IS NULL", (kept,))
     count += db.execute('DELETE FROM attachments WHERE deleted_at<=? AND (sent_at IS NULL OR gone_at IS NOT NULL) AND doc_id IS NULL', (kept,)).rowcount

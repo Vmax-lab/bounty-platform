@@ -1,21 +1,34 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
 {% from 'components/ui.html' import csrf %}
+{% from 'components/library.html' import who_reads with context %}
 {% set heading = '写上下文' if task else '改资料' if doc else '写一篇资料' %}
 {% block title %}{{ heading }} · 結 YUI{% endblock %}
 {% block body_class %}page-library{% endblock %}
 {% block content %}
 <div class="wrap library one">
   <a class="back" href="{{ url_for('detail', task_id=task.id) if task else url_for('library.show', doc_id=doc.id) if doc else url_for('library.board') }}">{{ icon('back') }}{{ plain_title(task) if task else '返回' }}</a>
-  <form class="editor panel" method="post" enctype="multipart/form-data">
-    {{ csrf() }}<input type="hidden" name="rev" value="{{ doc.rev if doc else '' }}">
+  {% if too_long and doc %}
+  <div class="editor panel"><h1>{{ heading }}</h1>
+    <p class="intro">「{{ title }}」太长，网页里装不下，用命令行同步改。</p>
+    <div class="lib-acts"><pre class="cmd"><code>mission vault sync</code></pre><a class="btn btn-line" href="{{ url_for('mission_cli.access') }}">{{ icon('term') }}怎么用</a></div></div>
+  {% else %}
+  <form class="editor panel" method="post" enctype="multipart/form-data"{% if action %} action="{{ action }}"{% endif %} data-most="{{ web_bytes }}">
+    {{ csrf() }}<input type="hidden" name="rev" value="{{ rev }}">{% if doc %}<input type="hidden" name="was_project" value="{{ was_project }}"><input type="hidden" name="was_folder" value="{{ was_folder }}">{% if choose %}<input type="hidden" name="was_who" value="{{ choose.was }}">{% endif %}{% endif %}
     <h1>{{ heading }}</h1>
-    <p class="intro">{{ '让接手的人和 AI 不用从头再问。' if task else '怎么写都行，写 [[别的资料]] 就能连过去。' }}密码、密钥和服务器地址不要写，写找谁要。</p>
+    <p class="intro">{{ '让接手的人和 AI 不用从头再问。' if task else '写 [[别的资料]] 就能连过去。' }}密码和服务器地址别写，写找谁要。</p>
     {% if task %}<input type="hidden" name="task" value="{{ task.id }}">{% else %}
     <label class="field"><span>标题</span><input name="title" required maxlength="120" value="{{ title }}" placeholder="例如：托盘和柜位的尺寸"></label>
-    {% if not doc %}<label class="field"><span>项目</span><input name="project" required maxlength="60" value="{{ project or '' }}" list="lib-projects"><datalist id="lib-projects">{% for name in known %}<option value="{{ name }}">{% endfor %}</datalist></label>{% endif %}{% endif %}
+    <div class="two">
+      <label class="field"><span>项目</span><input name="project" required maxlength="60" value="{{ project or '' }}" list="lib-projects" autocomplete="off"><datalist id="lib-projects">{% for name in known %}<option value="{{ name }}">{% endfor %}</datalist></label>
+      <label class="field"><span>文件夹<small>可不填</small></span><input name="folder" maxlength="200" value="{{ folder or '' }}" list="lib-folders" placeholder="例如：现场/照片" autocomplete="off"><datalist id="lib-folders">{% for name in folders %}<option value="{{ name }}">{% endfor %}</datalist></label>
+    </div>{% endif %}
     <label class="field"><span>正文<small>支持标题、列表、表格、代码和双链</small></span><textarea name="body" required maxlength="{{ limit }}" rows="18" placeholder="{{ '现在做到哪了：&#10;代码和数据在哪：&#10;试过什么、为什么不行：&#10;下一步，怎么算做完：'|safe if task else '' }}">{{ body }}</textarea></label>
+    {% if choose %}{{ who_reads(choose) }}{% endif %}
+    {% if doc and rev != doc.rev %}<p class="state-note">你写的还在上面，没有丢。先<a href="{{ url_for('library.show', doc_id=doc.id) }}" target="_blank" rel="noopener">看看最新的第 {{ doc.rev }} 版</a>，把那边改的并进来。
+      <label><input type="checkbox" name="merged" value="{{ doc.rev }}"> 并好了，用我这份</label></p>{% endif %}
+    <p class="state-note" data-too-long hidden role="alert">太长了，网页里存不下。先复制出来，用命令行同步传，或者分成几篇。</p>
     <div><button class="btn btn-big">{{ icon('check') }}保存</button></div>
-  </form>
+  </form>{% endif %}
 </div>
 {% endblock %}

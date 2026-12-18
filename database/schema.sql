@@ -7,6 +7,9 @@
 --   topics.only_for TEXT (member ids like ',1,2,' who could see its private task when that was purged; empty: everyone)
 --   events.via TEXT NOT NULL DEFAULT '' ('web' or 'cli' for comments; '' for rows from before the upgrade and other kinds)
 --   tasks.deleted_at TEXT, tasks.deleted_by INTEGER REFERENCES users(id) (plus the index tasks_by_deleted ON tasks(deleted_at))
+--   docs.closed INTEGER NOT NULL DEFAULT 0 (1: only the people in leads, its author and the people in doc_people can see it)
+--   tasks.id and docs.id become AUTOINCREMENT (the table is rebuilt once; ids, columns and indexes stay the same)
+--   the index events_by_task ON events(task_id)
 --   honors.bonus INTEGER NOT NULL DEFAULT 0
 --   honors.stage INTEGER NOT NULL DEFAULT 0 (0: the finished-task medal, 1+: medals for stage results; the primary key becomes task_id,user_id,stage)
 --   users.title_key TEXT, users.notes_seen_at TEXT, users.play_seen TEXT NOT NULL DEFAULT ''
@@ -17,7 +20,7 @@ CREATE TABLE IF NOT EXISTS users (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, password TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tasks (
- id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
+ id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL,
  category TEXT NOT NULL,
  importance TEXT NOT NULL CHECK(importance IN ('light','standard','major')),
  urgency TEXT NOT NULL CHECK(urgency IN ('normal','urgent')),
@@ -58,6 +61,81 @@ CREATE TABLE IF NOT EXISTS delivery_people (
  PRIMARY KEY(delivery_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS delivery_people_by_user ON delivery_people(user_id);
+CREATE TABLE IF NOT EXISTS docs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,   -- 编号不重用：各处的文件和问答都按它认
+ project TEXT,
+ task_id INTEGER UNIQUE REFERENCES tasks(id),
+ folder TEXT NOT NULL DEFAULT '',
+ title TEXT NOT NULL,
+ body TEXT NOT NULL,
+ rev INTEGER NOT NULL DEFAULT 1,
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ via TEXT NOT NULL DEFAULT 'web' CHECK(via IN ('web','cli')),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ updated_by INTEGER NOT NULL REFERENCES users(id),
+ shelved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS doc_revs (
+ doc_id INTEGER NOT NULL REFERENCES docs(id),
+ rev INTEGER NOT NULL,
+ title TEXT NOT NULL,
+ body TEXT NOT NULL,
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ via TEXT NOT NULL,
+ created_at TEXT NOT NULL,
+ PRIMARY KEY(doc_id,rev)
+);
+CREATE TABLE IF NOT EXISTS doc_people (   -- 只给主负责人的资料，另外点了谁
+ doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ PRIMARY KEY(doc_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS doc_links (   -- 正文里链到的名字，找「提到它的」用
+ doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+ name TEXT NOT NULL,
+ PRIMARY KEY(doc_id,name)
+);
+CREATE INDEX IF NOT EXISTS doc_links_by_name ON doc_links(name);
+CREATE TABLE IF NOT EXISTS leads (
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS pieces (
+ kind TEXT NOT NULL,
+ ref_id INTEGER NOT NULL,
+ part INTEGER NOT NULL,
+ stamp TEXT NOT NULL,
+ model TEXT NOT NULL,
+ signs BLOB NOT NULL,
+ vector BLOB NOT NULL,
+ PRIMARY KEY(kind,ref_id,part)
+);
+CREATE TABLE IF NOT EXISTS alike (
+ kind_a TEXT NOT NULL,
+ id_a INTEGER NOT NULL,
+ kind_b TEXT NOT NULL,
+ id_b INTEGER NOT NULL,
+ score REAL NOT NULL,
+ PRIMARY KEY(kind_a,id_a,kind_b,id_b)
+);
+CREATE TABLE IF NOT EXISTS asks (
+ id INTEGER PRIMARY KEY,
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ thread_id INTEGER REFERENCES asks(id),
+ project TEXT NOT NULL DEFAULT '',
+ question TEXT NOT NULL,
+ via TEXT NOT NULL DEFAULT 'web' CHECK(via IN ('web','cli')),
+ created_at TEXT NOT NULL,
+ taken_by INTEGER REFERENCES users(id),   -- 旧版用，现在不写
+ taken_at TEXT,
+ tries INTEGER NOT NULL DEFAULT 0,
+ rounds INTEGER NOT NULL DEFAULT 0,
+ trail TEXT NOT NULL DEFAULT '[]',
+ answer TEXT NOT NULL DEFAULT '',
+ sources TEXT NOT NULL DEFAULT '[]',
+ model TEXT NOT NULL DEFAULT '',
+ answered_at TEXT
+);
 CREATE TABLE IF NOT EXISTS featured_honors (
  user_id INTEGER NOT NULL REFERENCES users(id),
  slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 3),
