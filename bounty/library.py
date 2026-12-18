@@ -41,7 +41,8 @@ SECRETS = [
     ('密码或密钥', re.compile(r'(?:密码|口令|密钥|passw(?:or)?d|secret|token|api[ _-]?key)["\'`*]*[ \t]*(?:[:：=]|是)[ \t]*["\'`*]*'
                         r'(?![<$*{\[(])(?=[!-~]*\d)(?=[!-~]*[A-Za-z!@#$%^&*])[!-~]{6,}', re.I)),
 ]
-ADDRESS = re.compile(r'(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])')
+# 四段的版本号（opencv 4.11.0.86）不是地址
+ADDRESS = re.compile(r'(?i)(?<![\d.v])(?<![=<>~]=)(?<!版本)(?<!版本 )(?<!version )(?<!opencv )(?<!opencv-)\d{1,3}(?:\.\d{1,3}){3}(?![\d.])')
 
 
 def spot(text):
@@ -102,6 +103,8 @@ def set_leads(path, user_id, ids):
         _known(db, ids)
         db.execute('DELETE FROM leads')
         db.executemany('INSERT INTO leads (user_id) VALUES (?)', [(uid,) for uid in ids])
+        from . import projects
+        projects.refresh(db)
 
 
 def _known(db, ids):
@@ -121,22 +124,25 @@ def opened(db, viewer):
 
 
 def _who(db, docs):
-    """{编号: {closed, people, text}}，一次算好几篇。"""
+    """{编号: {closed, people, text, follows}}，一次算好几篇。follows 是跟着私密项目走的。"""
     docs = list(docs)
     shut = [doc['id'] for doc in docs if doc['closed']]
-    named, heads = {}, {row['id'] for row in leads(db)} if shut else set()
+    named, heads, home = {}, {row['id'] for row in leads(db)} if shut else set(), {}
     for at in range(0, len(shut), 500):
         part = shut[at:at + 500]
         for row in db.execute(f"SELECT p.doc_id,u.id,u.name FROM doc_people p JOIN users u ON u.id=p.user_id WHERE p.doc_id IN ({','.join('?' * len(part))}) ORDER BY u.name,u.id", part):
             named.setdefault(row['doc_id'], []).append(dict(id=row['id'], name=row['name']))
+        home.update((row[0], row[1]) for row in db.execute(f"SELECT id,project FROM docs WHERE by_project=1 AND id IN ({','.join('?' * len(part))})", part))
     secret = private.hidden(db, None)
+    tasks = {row[0]: row[1] for row in db.execute('SELECT t.id,r.project FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id) WHERE r.by_project=1')} if secret else {}
+    home.update((doc['id'], tasks[doc['task_id']]) for doc in docs if doc['task_id'] in tasks)
     filed = {row[0] for row in db.execute(f"SELECT f.doc_id FROM attachments f WHERE f.doc_id IS NOT NULL AND NOT {private.see(db, None, 'f.task_id')}")} if secret else set()
     found = {}
     for doc in docs:
         people = named.get(doc['id'], [])
         extra = '、'.join(person['name'] for person in people if person['id'] not in heads)
-        found[doc['id']] = dict(closed=bool(doc['closed']), people=people, text='看得到这个任务的人' if doc['task_id'] in secret or doc['id'] in filed
-                                else '全员' if not doc['closed'] else '主负责人' + (f'和 {extra}' if extra else ''))
+        found[doc['id']] = dict(closed=bool(doc['closed']), people=people, follows=doc['id'] in home, text=f"「{home[doc['id']]}」里的人" if doc['id'] in home
+                                else '看得到这个任务的人' if doc['task_id'] in secret or doc['id'] in filed else '全员' if not doc['closed'] else '主负责人' + (f'和 {extra}' if extra else ''))
     return found
 
 
@@ -159,15 +165,22 @@ def _share(db, user_id, doc, closed, people):
     closed, people = bool(closed), sorted(set(people or ()) - {doc['user_id']})
     if people and not closed:
         raise InvalidAction('全员都看得到，不用再点人。')
-    old = who(db, doc)
-    if (closed, people) == (old['closed'], sorted(person['id'] for person in old['people'])):
+    old, inside = who(db, doc), private.folk(db, doc['shelf'])
+    follows = inside is not None and not closed   # 私密项目里的「全员」就是项目里的人
+    if db.execute('SELECT by_project FROM docs WHERE id=?', (doc['id'],)).fetchone()[0] if follows else \
+            (closed, people) == (old['closed'], sorted(person['id'] for person in old['people'])):
         return False
     if _on_task(db, doc):
         raise InvalidAction('这篇跟着任务走，谁能看在任务上改。')
     if not can_share(db, user_id, doc):
         raise InvalidAction('只有写它的人和主负责人能改给谁看。')
     _known(db, people)
-    db.execute('UPDATE docs SET closed=? WHERE id=?', (int(closed), doc['id']))
+    if follows:
+        private.follow_doc(db, doc['id'], inside)
+        return True
+    if inside is not None:
+        private.outsiders(db, inside, people, doc['shelf'])
+    db.execute('UPDATE docs SET closed=?,by_project=0 WHERE id=?', (int(closed), doc['id']))
     db.execute('DELETE FROM doc_people WHERE doc_id=?', (doc['id'],))
     db.executemany('INSERT INTO doc_people (doc_id,user_id) VALUES (?,?)', [(doc['id'], uid) for uid in people])
     return True
@@ -480,7 +493,7 @@ def save(path, user_id, body, title=None, project=None, task_id=None, doc_id=Non
         check_secrets(title, '标题')
         check_secrets(body)
         if not old and not on_task:
-            project = _text(project, '项目', 60)
+            project, inside = private.enter(db, user_id, _text(project, '项目', 60))
         if not on_task:
             folder = old['folder'] if old else _folder(folder)
             _twin(db, user_id, old['shelf'] if old else project, folder, title, old['id'] if old else 0)
@@ -490,8 +503,10 @@ def save(path, user_id, body, title=None, project=None, task_id=None, doc_id=Non
                 VALUES (?,?,?,?,?,?,?,?,?,?)''', (None if on_task else project, on_task, '' if on_task else folder, title, body, user_id, via, stamp, stamp, user_id)).lastrowid
             _keep(db, made)
             _link(db, made, body)
+            if not on_task and inside is not None:
+                private.follow_doc(db, made, inside)
             if closed is not None:
-                _share(db, user_id, dict(id=made, task_id=on_task, user_id=user_id, closed=0), closed, people)
+                _share(db, user_id, dict(id=made, task_id=on_task, user_id=user_id, closed=db.execute('SELECT closed FROM docs WHERE id=?', (made,)).fetchone()[0], shelf=project), closed, people)
             return made
         if rev != old['rev']:
             raise InvalidAction(f'这篇现在是第 {old["rev"]} 版，' + (f'你是在第 {rev} 版上改的。' if rev else '没有说明是在哪一版上改的。')
@@ -516,11 +531,14 @@ def add(db, user_id, project, folder, title, body):
                       (project or None, folder, title, _text(body, '正文', BODY_LIMIT), user_id, stamp, stamp, user_id)).lastrowid
     _keep(db, made)
     _link(db, made, body)
+    inside = private.folk(db, project)
+    if inside is not None:
+        private.follow_doc(db, made, inside)
     return made
 
 
 def share(path, user_id, ids, closed, people=()):
-    """改几篇给谁看，有一篇不行就都不动，说清是哪一篇；返回改了的编号。"""
+    """改几篇给谁看，有一篇不行就都不动，说清是哪一篇；返回改了的编号。私密项目里的「全员」是项目里的人。"""
     with connect(path, write=True) as db:
         changed, ids = [], list(dict.fromkeys(ids))
         for doc_id in ids:
@@ -547,6 +565,8 @@ def move(path, user_id, doc_id, project=None, folder=None, title=None):
         folder = row['folder'] if folder is None else _folder(folder)
         title = row['title'] if title is None else _text(title, '标题', TITLE_LIMIT)
         check_secrets('\n'.join((title, project, folder)), '要改的名字')
+        if project.casefold() != row['shelf'].casefold():
+            project = _cross(db, user_id, row, project)
         _twin(db, user_id, project, folder, title, doc_id)
         linked = backlinks(db, row, user_id) if title != row['title'] else []
         db.execute('UPDATE docs SET project=?,folder=? WHERE id=?', (project or None, folder, doc_id))
@@ -554,6 +574,22 @@ def move(path, user_id, doc_id, project=None, folder=None, title=None):
             db.execute('UPDATE docs SET title=?,rev=rev+1,updated_at=?,updated_by=? WHERE id=?', (title, now(), user_id, doc_id))
             _keep(db, doc_id)
         return linked
+
+
+def _cross(db, user_id, row, project):
+    """换项目：挪进私密项目就跟着它；从私密项目里挪出来的，还是只给原来那些人看。返回项目名。"""
+    project, inside = private.enter(db, user_id, project)
+    follows = db.execute('SELECT by_project FROM docs WHERE id=?', (row['id'],)).fetchone()[0]
+    if inside is not None:
+        if not can_share(db, user_id, row):
+            raise InvalidAction('挪进私密项目会改变谁能看，只有写它的人和主负责人能挪。')
+        if follows or not row['closed']:
+            private.follow_doc(db, row['id'], inside)
+        else:
+            private.outsiders(db, inside, [person['id'] for person in who(db, row)['people']], project)
+    elif follows:
+        db.execute('UPDATE docs SET by_project=0 WHERE id=?', (row['id'],))
+    return project
 
 
 def shelve(path, user_id, doc_id, away=True):

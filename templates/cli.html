@@ -77,11 +77,11 @@ mission todo add '给 E 题配时限' --task 28</code></pre>
 mission context 12 --body-file 现状.md     # 写；以后改要带 --rev 读到的版本
 mission vault                             # 看得到哪些文件夹，各多少篇，谁能看
 # 同步到本机：先列出会动哪些，加 --yes 才动
-mission vault sync ~/笔记/仓库盘点 --at 仓库盘点 --to 全员
-mission vault sync --yes                  # 以后这样就行，像平常一样读写，收工再对一遍
+mission vault sync ~/笔记/仓库盘点 --at 仓库盘点
+mission vault sync --yes                  # 对过一次，以后发任务、记进展时笔记自动跟着走；想马上对就用这条
 mission vault search 托盘                 # 不同步也能查、能写，见 mission vault --help
 mission ask '托盘的尺寸定下来了吗'          # 问图书管理员，它自己翻资料，答时写出处</code></pre>
-    <p><code>--to</code> 是给谁看：<code>全员</code>，或者 <code>主负责人</code>；写名字就是主负责人加上这几个人，不写就是主负责人。一篇要单独定，在笔记开头写 <code>share: all</code>、<code>share: leads</code>，不传写 <code>share: false</code>。</p>
+    <p>新传的给谁看跟着项目：公开的项目是全员，私密的是项目里的人，用 <code>mission project 仓库盘点</code> 看。一篇要更窄，在笔记开头写 <code>share: leads</code>（主负责人），不传写 <code>share: false</code>。</p>
     <p>写法不限，Obsidian 的双链和属性照样能用。两边都改过的不动，会单独列出来。密码、密钥和服务器地址不要传，写找谁要。</p>
     <h3>把整个库放到自己的机器上</h3>
     <pre><code>mission librarian-key --out librarian.key   # 主负责人在自己电脑上生成钥匙；再生成一把，旧的就失效

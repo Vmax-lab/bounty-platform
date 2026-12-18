@@ -143,6 +143,8 @@ a.m-act:hover,button.m-act:hover,.manage .add-piece summary:hover{background:var
 .who-list{display:grid;gap:8px;margin-top:10px}
 .who-sees:not(:has(input[name=private][value="1"]:checked)) .who-list,.who-sees:has(input[name=private][value="1"]:checked) .who-open{display:none}
 .who-sees .chip:has(input:disabled){cursor:default;opacity:.75}
+.who-project{margin-top:-8px}
+.editor:not(:has(input[name=private][value="1"]:checked)) .who-project{display:none}
 
 /* ---------- 我的：一次收掉几个 ---------- */
 .mlist .pick-row-box{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center}

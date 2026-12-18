@@ -1,5 +1,6 @@
 {% from 'components/icon.html' import icon %}
 {% from 'components/ui.html' import ava, csrf %}
+{% from 'components/plain.html' import everyone %}
 {# 资料页的部件。同一篇在书架、列表、树和它自己那一页上，都是同一个颜色、同一种花纹；只给部分人看的一律是墨色的书。 #}
 
 {% macro skin(doc) -%}
@@ -27,7 +28,7 @@
 
 {# 文件夹树。beside 是和正在看的这一篇放在一起的几篇 #}
 {% macro branch(nodes, beside, doc_id, top=false) -%}
-<ul{% if top %} class="twigs-top"{% endif %}>{% for node in nodes %}<li{% if node.open %} class="open"{% endif %}><a class="twig" href="{{ url_for('library.board', at=node.path) }}"{% if node.here %} aria-current="{{ 'true' if doc_id else 'page' }}"{% endif %}>{% if top %}<i class="pile" aria-hidden="true"><i></i><i></i><i></i></i>{% else %}{{ icon('lock' if node.locked else 'archive') }}{% endif %}<span>{{ node.name }}</span><em class="num">{{ node.count }}</em></a>
+<ul{% if top %} class="twigs-top"{% endif %}>{% for node in nodes %}<li{% if node.open %} class="open"{% endif %}><a class="twig" href="{{ url_for('library.board', at=node.path) }}"{% if node.here %} aria-current="{{ 'true' if doc_id else 'page' }}"{% endif %}>{% if top %}<i class="pile" aria-hidden="true"><i></i><i></i><i></i></i>{% else %}{{ icon('lock' if node.locked else 'archive') }}{% endif %}<span>{{ node.name }}</span>{% if top and node.locked %}{{ icon('lock') }}{% endif %}<em class="num">{{ node.count }}</em></a>
   {%- if node.kids %}{{ branch(node.kids, beside, doc_id) }}{% endif %}
   {%- if node.here and beside %}<ul class="leaves">{% for doc in beside[:12] %}<li><a class="twig" href="{{ url_for('library.show', doc_id=doc.id) }}"{% if doc.id == doc_id %} aria-current="page"{% endif %}>{{ ridge(doc) }}<span>{{ doc.name }}</span></a></li>{% endfor %}{% if beside|length > 12 %}<li><a class="twig more" href="{{ url_for('library.board', at=node.path) }}">全部 {{ beside|length }} 篇</a></li>{% endif %}</ul>{% endif %}</li>{% endfor %}</ul>
 {%- endmacro %}
@@ -57,9 +58,9 @@
 {# 给谁看：和私密任务是同一个选人的样子。选了「主负责人」才露出名单，不靠脚本 #}
 {% macro who_reads(choose) -%}
 <div class="field who-sees who-reads" id="who"><span>给谁看</span>
-  <div class="place-pick"><label class="chip"><input type="radio" name="to" value="all"{% if not choose.closed %} checked{% endif %}>全员</label><label class="chip"><input type="radio" name="to" value="leads"{% if choose.closed %} checked{% endif %}>{{ icon('lock') }}主负责人</label></div>
+  <div class="place-pick"><label class="chip"><input type="radio" name="to" value="all"{% if not choose.closed %} checked{% endif %}>{{ everyone(choose.inside.name if choose.inside else '', '全员') }}</label><label class="chip"><input type="radio" name="to" value="leads"{% if choose.closed %} checked{% endif %}>{{ icon('lock') }}主负责人</label></div>
   {% if choose.beyond %}<small class="field-note beyond">这里用到了私密任务里的内容，存下来主负责人都看得到。</small>{% endif %}
-  {% if choose.older %}<small class="field-note older">改成全员，前面的 {{ choose.older }} 个旧版也会一起公开。</small>{% endif %}
+  {% if choose.older %}<small class="field-note older">{{ '放开以后' if choose.inside else '改成全员' }}，前面的 {{ choose.older }} 个旧版也会一起公开。</small>{% endif %}
   <div class="who-list"><small class="field-note">要再给谁看，就点上谁。没点到的人，哪里都看不到它。</small>
     <div class="tag-pick assign-pick">{% for person in choose.people if person.id in choose.always %}<label class="chip" title="{{ '主负责人' if person.id in choose.leads else '写它的人' }}，一直看得到"><input type="checkbox" checked disabled>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}{% for person in choose.people if person.id not in choose.always %}<label class="chip"><input type="checkbox" name="people" value="{{ person.id }}"{% if person.id in choose.picked %} checked{% endif %}>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div></div>
 </div>

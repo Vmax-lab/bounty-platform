@@ -20,7 +20,7 @@
     {% if task %}<input type="hidden" name="task" value="{{ task.id }}">{% else %}
     <label class="field"><span>标题</span><input name="title" required maxlength="120" value="{{ title }}" placeholder="例如：托盘和柜位的尺寸"></label>
     <div class="two">
-      <label class="field"><span>项目</span><input name="project" required maxlength="60" value="{{ project or '' }}" list="lib-projects" autocomplete="off"><datalist id="lib-projects">{% for name in known %}<option value="{{ name }}">{% endfor %}</datalist></label>
+      <label class="field"><span>项目</span><input name="project" required maxlength="60" value="{{ project or '' }}" list="lib-projects" autocomplete="off" data-shut="{{ shut_projects|tojson|forceescape }}"><datalist id="lib-projects">{% for name in known %}<option value="{{ name }}">{% endfor %}</datalist></label>
       <label class="field"><span>文件夹<small>可不填</small></span><input name="folder" maxlength="200" value="{{ folder or '' }}" list="lib-folders" placeholder="例如：现场/照片" autocomplete="off"><datalist id="lib-folders">{% for name in folders %}<option value="{{ name }}">{% endfor %}</datalist></label>
     </div>{% endif %}
     <label class="field"><span>正文<small>支持标题、列表、表格、代码和双链</small></span><textarea name="body" required maxlength="{{ limit }}" rows="18" placeholder="{{ '现在做到哪了：&#10;代码和数据在哪：&#10;试过什么、为什么不行：&#10;下一步，怎么算做完：'|safe if task else '' }}">{{ body }}</textarea></label>

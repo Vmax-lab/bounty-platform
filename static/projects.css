@@ -99,6 +99,21 @@
 .project-page{padding-top:24px}
 .project-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .project-top .trail{margin:0}
+.sea-name .private-tag{margin-top:8px}
+:is(summary>a,.line-name b)>.private-tag{margin-left:8px;vertical-align:2px}
+/* 谁能看到这个项目：一行说清，能改的人点开就改 */
+.level{scroll-margin-top:calc(var(--top) + 16px);margin:-8px 0 22px;border-radius:20px}
+.level>p,.level summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-height:56px;padding:8px 20px;font-size:14px}
+.level summary{cursor:pointer;list-style:none}
+.level summary::-webkit-details-marker{display:none}
+.level summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:20px}
+.level b+.faces,.level summary>svg{flex:none}
+.level summary>svg,.level>p>svg{width:18px;height:18px}
+.level summary .m-more{margin:0 0 0 auto;min-height:40px}
+.level summary .m-more svg{transition:transform 240ms var(--arrive)}
+.level [open] summary .m-more svg{transform:rotate(180deg)}
+.level form{padding:6px 20px 20px}
+.level-go{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 20px;margin-top:18px}
 .root-info .add-branch+a{margin-left:0}
 .match-group .root-info form{margin-left:auto}
 .project-page>.voyage{display:grid;grid-template-columns:minmax(0,1fr) 300px;border-radius:26px;margin:14px 0 24px}

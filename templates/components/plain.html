@@ -12,13 +12,16 @@
 {% if task.private %}<span class="private-tag" title="私密，只有选中的人看得到">{{ icon('lock') }}私密</span>{% endif %}
 {%- endmacro %}
 
-{# 发布、改任务：谁能看到。选了「只有选中的人」才露出名单，不靠脚本。fixed 是在做的人，不能从名单里拿掉 #}
-{% macro who_sees(people, picked, closed, fixed=(), was=false) -%}
+{# 第一个选项：平常是「所有人」，放进私密项目就是「项目里的人」。改了项目名，字跟着换（board.js） #}
+{% macro everyone(inside, label='所有人') -%}<span data-everyone="{{ label }}">{{ '「' ~ inside ~ '」里的人' if inside else label }}</span>{%- endmacro %}
+
+{# 发布、改任务、改项目：谁能看到。选了「只有选中的人」才露出名单，不靠脚本。fixed 是在做的人，不能从名单里拿掉；inside 是所在的私密项目 #}
+{% macro who_sees(people, picked, closed, fixed=(), was=false, inside='') -%}
 <div class="field who-sees" id="who"><span>谁能看到</span>
-  <div class="place-pick"><label class="chip"><input type="radio" name="private" value=""{% if not closed %} checked{% endif %} data-preview="private">所有人</label><label class="chip"><input type="radio" name="private" value="1"{% if closed %} checked{% endif %} data-preview="private">{{ icon('lock') }}只有选中的人</label></div>
+  <div class="place-pick"><label class="chip"><input type="radio" name="private" value=""{% if not closed %} checked{% endif %} data-preview="private">{{ everyone(inside) }}</label><label class="chip"><input type="radio" name="private" value="1"{% if closed %} checked{% endif %} data-preview="private">{{ icon('lock') }}只有选中的人</label></div>
   <div class="who-list"><div class="tag-pick assign-pick">{% for person in people %}{% if person.id in fixed %}<label class="chip" title="在做的人一直看得到"><input type="checkbox" checked disabled>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% else %}<label class="chip"><input type="checkbox" name="viewers" value="{{ person.id }}"{% if person.id|string in picked %} checked{% endif %}>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endif %}{% endfor %}</div>
     <small class="field-note">没选到的人在哪里都看不到它。你自己和来做的人不用选。</small></div>
-  {% if was %}<small class="field-note who-open">改成所有人以后，之前的讨论和成果也会一起公开。</small>{% endif %}
+  {% if was %}<small class="field-note who-open">改了以后，之前的讨论和成果也会一起给他们看。</small>{% endif %}
 </div>
 {%- endmacro %}
 

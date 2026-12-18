@@ -38,7 +38,7 @@
     </svg>
     {% endif %}
     <div class="sea-name">
-      {% if full %}<h1>{{ p.name or '未归入项目' }}</h1>{% else %}<h3>{{ p.name or '未归入项目' }}</h3>{% endif %}
+      {% if full %}<h1>{{ p.name or '未归入项目' }}</h1>{% else %}<h3>{{ p.name or '未归入项目' }}</h3>{% endif %}{% if p.private %}<span class="private-tag">{{ icon('lock') }}私密</span>{% endif %}
       <p>{% if p.teams %}{{ p.teams }} 个大任务{% endif %}{% if p.pieces %} · {{ p.pieces }} 份分工{% endif %}{% if p.singles %}{{ ' · ' if p.teams }}{{ p.singles }} 件独立任务{% endif %}</p>
     </div>
   </div>

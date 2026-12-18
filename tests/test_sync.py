@@ -1369,7 +1369,8 @@ class CommandTest(Fixture):
 
     def test_the_library_from_the_command_line(self):
         doc = self.run_cli('vault', 'write', '仓库/现场/尺寸', '--body', '---\nstatus: 在做\n---\n托盘 40')['doc']
-        self.assertEqual((doc['project'], doc['folder'], doc['seen_by'], self.titles(OTHER)), ('仓库', '现场', '主负责人', []))
+        self.assertEqual((doc['project'], doc['folder'], doc['seen_by'], self.titles(OTHER)), ('仓库', '现场', '全员', ['仓库/现场/尺寸']))   # 没写给谁，跟着项目
+        self.assertIn('给 主负责人', self.say('vault', 'share', '仓库/现场', '--to', '主负责人'))
         self.assertIn('给 全员', self.say('vault', 'share', '仓库/现场', '--to', '全员'))
         self.run_cli('vault', 'write', doc['id'], '--rev', 1, '--body', '---\nstatus: 做完了\n---\n托盘 42', uid=WORKER)
         self.assertIn('现在是第 2 版', self.run_cli('vault', 'write', doc['id'], '--rev', 1, '--body', 'x', code=4)['message'])
@@ -1413,6 +1414,63 @@ class CommandTest(Fixture):
         self.assertEqual((f"资料 {two['id']}" in text, f"资料 {one['id']}" in text), (True, False))
         self.assertIn(f"旧名字，那里的链接要跟着改：资料 {two['id']}「计划」", self.say('vault', 'move', one['id'], '--title', '托盘尺寸'))
 
+    def test_notes_go_along_with_the_tasks(self):
+        folder, big = self.base / '笔记', self.call('/tasks', data=dict(self.data, title='做小车', kind='team', project='仓库', join_self=True), status=201)
+        save(folder / '尺寸.md', '40')
+        told = self.run_cli('task', 'comment', big['id'], '--body', '在量')
+        self.assertIn('mission vault sync <本机文件夹> --at 仓库', told['notes']['next'])   # 没对过文件夹：任务照办，只说一声
+        self.assertIn('还没有对上', self.say('task', 'comment', big['id'], '--body', '还在量'))
+        self.run_cli('vault', 'sync', folder, '--at', '仓库', '--yes')
+        save(folder / '接线.md', '红线接一号口')
+        save(folder / '登录.md', '密码：abcd1234efgh')
+        self.put('队友写的', '相机', folder='', uid=WORKER)
+        done = self.run_cli('task', 'deliver', big['id'], '--body', '接好了')
+        self.assertEqual((done['notes']['sent'], done['notes']['fetched'], [one['file'] for one in done['notes']['left']]), (1, 1, ['登录.md']))
+        self.assertIn('仓库/接线', self.titles(OTHER))
+        self.assertTrue((folder / '相机.md').is_file())
+        self.assertNotIn('仓库/登录', self.titles())
+        save(folder / '接线.md', '红线接二号口')
+        text = self.say('context', big['id'], '--body', '做到接线了')
+        self.assertIn('传上去 1 篇', text)
+        self.assertIn('没动：登录.md', text)
+        self.assertNotIn('notes', self.run_cli('task', 'show', big['id']))              # 只是看看，不动笔记
+        elsewhere = self.run_cli('task', 'create', '--title', '别的项目', '--requirements', '能用', '--deadline', self.data['deadline'], '--project', '厨房', '--tag', '讲解')
+        self.assertIn('--at 厨房', elsewhere['notes']['next'])
+        self.assertNotIn('notes', self.run_cli('task', 'create', '--title', '没有项目', '--requirements', '能用', '--deadline', self.data['deadline'], '--tag', '讲解'))
+        before = len(self.run_cli('task', 'show', big['id'])['deliveries'])
+        with patch.object(mission_vault, 'sync', side_effect=mission_cli.CLIError('网断了。', 'network_error', 5)):   # 笔记没对成，任务那边不能说没办成
+            self.assertEqual(self.run_cli('task', 'deliver', big['id'], '--body', '又一批')['notes']['left'], [dict(file=str(folder.resolve()), note='网断了。')])
+        self.assertEqual(len(self.run_cli('task', 'show', big['id'])['deliveries']), before + 1)
+
+    def test_a_project_is_seen_and_changed_as_a_whole(self):
+        self.run_cli('leads', '--set', 'owner')
+        big = self.call('/tasks', data=dict(self.data, title='做小车', kind='team', project='仓库'), status=201)
+        folder = self.base / '笔记'
+        save(folder / '尺寸.md', '40')
+        self.run_cli('vault', 'sync', folder, '--at', '仓库', '--yes')
+        self.assertIn('仓库  大家都能看', self.say('project', '仓库', uid=OTHER))
+        self.assertIn('1 个任务开着  1 篇资料', self.say('project', uid=OTHER))
+        self.assertIn('只有主负责人', self.run_cli('project', '仓库', '--private', uid=OTHER, code=4)['message'])
+        text = self.say('project', '仓库', '--private', '--with', 'worker')
+        self.assertIn('私密，只给：owner、worker', text)
+        self.assertIn('1 个任务、1 篇资料跟着改了', text)
+        self.assertEqual((self.titles(OTHER), self.titles(WORKER)), ([], ['仓库/尺寸']))
+        self.assertEqual(self.run_cli('project', '仓库', uid=OTHER, code=4)['message'], self.run_cli('project', '没有的', uid=OTHER, code=4)['message'])
+        self.assertEqual(self.run_cli('project', uid=OTHER)['projects'], [])
+        save(folder / '接线.md', '红线')                                        # 新写的也只给项目里的人
+        shown = self.run_cli('project', '仓库')
+        self.assertEqual((shown['notes']['sent'], [task['id'] for task in shown['tasks']], self.titles(OTHER)), (1, [big['id']], []))
+        self.assertEqual({doc['title']: doc['seen_by'] for doc in self.call('/docs')['docs']}, {'尺寸': '「仓库」里的人', '接线': '「仓库」里的人'})
+        save(folder / '接线.md', '---\nshare: all\n---\n红线')                  # 私密项目里的全员就是项目里的人
+        self.assertEqual((self.run_cli('project', '仓库')['notes']['sent'], self.titles(OTHER)), (1, []))
+        save(folder / '接线.md', '---\nshare: leads\n---\n红线')
+        self.run_cli('vault', 'sync', '--yes')
+        self.assertEqual((self.titles(WORKER), self.run_cli('vault', 'sync')['sync'][0]['steps']), (['仓库/尺寸'], []))
+        self.assertIn('1 个任务、1 篇资料跟着改了', self.say('project', '仓库', '--public'))
+        self.assertEqual(self.titles(OTHER), ['仓库/尺寸'])
+        for wrong in (('project', '--private'), ('project', '仓库', '--with', 'worker'), ('project', '仓库', '--public', '--with', 'worker')):
+            self.run_cli(*wrong, code=2)
+
     def test_leads(self):
         self.assertIn('owner', self.say('leads', uid=OTHER))
         self.assertEqual(self.run_cli('leads', '--set', 'owner', 'worker')['leads'], [dict(id=1, name='owner'), dict(id=2, name='worker')])
@@ -1425,15 +1483,15 @@ class CommandTest(Fixture):
         save(folder / '尺寸.md', '40')
         self.assertIn('--at', self.run_cli('vault', 'sync', folder, code=2)['message'])
         text = self.say('vault', 'sync', folder, '--at', '仓库/现场', '--skip', '3')
-        for part in ('↔  仓库/现场    新传的给：主负责人', '新的，传上去（15 篇）', '日志/  14 篇', '最外层  1 篇', '--yes'):
+        for part in ('↔  仓库/现场    新传的给：全员', '新的，传上去（15 篇）', '日志/  14 篇', '最外层  1 篇', '--yes'):
             self.assertIn(part, text)
         self.assertEqual(self.titles(), [])
         self.run_cli('vault', 'sync', folder, '--at', '仓库/现场', '--skip', '3', '--yes')
-        self.assertEqual((len(self.titles()), self.titles(OTHER), self.run_cli('vault', 'sync')['sync'][0]['steps']), (15, [], []))
+        self.assertEqual((len(self.titles()), len(self.titles(OTHER)), self.run_cli('vault', 'sync')['sync'][0]['steps']), (15, 15, []))
         self.assertIn('两边一样', self.say('vault', 'sync'))
         save(folder / '尺寸.md', '42')
         self.assertEqual(self.say('vault', 'sync', '--yes').count('尺寸.md'), 1)
-        self.assertEqual(self.run_cli('doc', 'sync', folder)['sync'][0]['to'], '主负责人')   # 旧写法也听记住的
+        self.assertEqual(self.run_cli('doc', 'sync', folder)['sync'][0]['to'], '全员')   # 旧写法也听记住的
         self.assertIn('mission vault', self.err)
         self.assertIn('都还在', self.say('vault', 'sync', folder, '--forget'))
         self.assertIn('还没有对过', self.say('vault', 'sync'))

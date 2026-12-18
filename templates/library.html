@@ -36,7 +36,7 @@
       {% if loc and not query %}
       <section class="lib-place panel" aria-label="{{ place }}">
         {{ crumbs(loc) }}
-        <div class="place-h"><h2>{{ place }}</h2><span class="num">{{ grid.rows|length ~ ' / ' ~ inside|length if grid and where else inside|length }}</span>
+        <div class="place-h"><h2>{{ place }}</h2>{% if level %}<a class="private-tag" href="{{ url_for('project', name=level.name) }}#who" title="{{ level.people|map(attribute='name')|join('、') }}">{{ icon('lock') }}只给项目里的 {{ level.people|length }} 人</a>{% endif %}<span class="num">{{ grid.rows|length ~ ' / ' ~ inside|length if grid and where else inside|length }}</span>
           {% if papers and not shelved %}<nav class="timeseg" aria-label="看法"><a href="{{ url_for('library.board', at=at) }}"{% if not grid %} aria-current="page"{% endif %}>{{ icon('list') }}列表</a><a href="{{ url_for('library.board', at=at, view='table') }}"{% if grid %} aria-current="page"{% endif %}>{{ grid_icon() }}表格</a></nav>{% endif %}</div>
         {% if inside %}{{ shelf(stand, spines, loc[0]|length, grid.rows|map(attribute='id')|list if grid and where else none) }}{% endif %}
 

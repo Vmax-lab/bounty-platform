@@ -112,7 +112,8 @@
   </details>
   {% endif %}
 
-  {% if chosen %}<p class="who-line">{{ icon('lock') }}<span>{% if chosen|length == 1 %}现在只有你自己看得到{% else %}只有这 {{ chosen|length }} 个人看得到：{{ chosen|map(attribute='name')|join('、') }}{% endif %}</span>{% if (big or task).owner_id == g.user.id and (big or task).status != 'done' and not trashed %}<a href="{{ url_for('stages.edit', task_id=(big or task).id) }}#who">改</a>{% endif %}</p>{% endif %}
+  {% if chosen and (big or task).by_project %}<p class="who-line">{{ icon('lock') }}<span>跟着「{{ (big or task).project }}」项目，只有这 {{ chosen|length }} 个人看得到：{{ chosen|map(attribute='name')|join('、') }}</span><a href="{{ url_for('project', name=(big or task).project) }}#who">看项目</a></p>
+  {% elif chosen %}<p class="who-line">{{ icon('lock') }}<span>{% if chosen|length == 1 %}现在只有你自己看得到{% else %}只有这 {{ chosen|length }} 个人看得到：{{ chosen|map(attribute='name')|join('、') }}{% endif %}</span>{% if (big or task).owner_id == g.user.id and (big or task).status != 'done' and not trashed %}<a href="{{ url_for('stages.edit', task_id=(big or task).id) }}#who">改</a>{% endif %}</p>{% endif %}
 
   {% if not team %}{% set gist, cut = task.requirements|points %}
   {% if gist %}<section class="donewhen"><h2>做到这样就算完</h2><ul>{% for line in gist %}<li><i></i>{{ line }}</li>{% endfor %}</ul>{% if cut %}<a class="m-more" href="#full" data-open-fold>完整要求{{ icon('down') }}</a>{% endif %}</section>{% endif %}{% endif %}

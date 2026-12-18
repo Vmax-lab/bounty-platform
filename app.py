@@ -273,10 +273,24 @@ def create_app(config=None):
         if mode not in ('all', 'mine', 'open', 'review', 'done', 'archive'):
             abort(400, description='请选择项目里的任务范围。')
         with database() as db:
-            found = projects.board(db, g.user['id'], request.args.get('name', ''), mode=mode)
-        if not found:
-            abort(404, description='找不到这个项目，请回到发现。')
-        return render_template('project.html', project=found[0], mode=mode)
+            name = request.args.get('name', '')
+            found, level = projects.board(db, g.user['id'], name, mode=mode), projects.about(db, g.user['id'], name)
+            if not found and not level:
+                abort(404, description='找不到这个项目，请回到发现。')
+            more = dict(people=db.execute('SELECT id,name FROM users ORDER BY name').fetchall(), reach=projects.reach(db, level['name']),
+                        picked=[str(one['id']) for one in level['people']]) if level and level['can_change'] else {}
+        return render_template('project.html', project=found[0] if found else projects.bare(level), mode=mode, level=level, **more)
+
+    @app.post('/project')
+    @login_required
+    def project_level():
+        name, closed = request.form.get('name', ''), request.form.get('private') == '1'
+        try:
+            changed = projects.set_level(app.config['DATABASE'], g.user['id'], name, closed, request.form.getlist('viewers') if closed else [])
+            flash(f"改好了，{changed['tasks']} 个任务、{changed['docs']} 篇资料跟着变了。" if any(changed.values()) else '改好了。', 'success')
+        except InvalidAction as error:
+            flash(str(error), 'error')
+        return redirect(url_for('project', name=name) + '#who')
 
     def find_tasks():
         """找任务：搜索、按标签、项目、时间、在哪做筛。"""
@@ -419,7 +433,11 @@ def create_app(config=None):
                     message = '任务已发布，指定的人已经加进来了。'
                 else:
                     message = '任务已发布。'
-                if payload.get('private'):
+                with database() as db:
+                    row = db.execute('SELECT project,by_project FROM tasks WHERE id=?', (task_id,)).fetchone()
+                if row['by_project']:
+                    message = f"发好了，「{row['project']}」里的人看得到。"
+                elif payload.get('private'):
                     message = '私密任务已发布，只有你选的人看得到。' if payload['viewers'] or payload['members'] else '私密任务已发布，现在只有你自己看得到。'
                 flash(message, 'success')
                 trouble = attach.bind_new(app.config['DATABASE'], g.user['id'], files, task_id)
@@ -431,7 +449,7 @@ def create_app(config=None):
         with database() as db:
             attached = attach.unbound(db, g.user['id'], request.form.getlist('attachments'))
             team_tags = tags.listing(db, g.user['id'])
-            projects = stages.projects(db, g.user['id'])
+            known, shut_projects = stages.projects(db, g.user['id']), projects.shut(db, g.user['id'])
             people = db.execute('SELECT id,name FROM users WHERE id<>? ORDER BY name', (g.user['id'],)).fetchall()
             closed, viewers = request.form.get('private') == '1', request.form.getlist('viewers')
             if request.method == 'GET' and request.args.get('from_note', '').isdigit():
@@ -441,7 +459,7 @@ def create_app(config=None):
                 if chosen:
                     closed, viewers = True, [str(person['id']) for person in chosen]
         kind = request.form.get('kind') or ('team' if request.args.get('kind') == 'team' else 'solo')
-        return render_template('new.html', team_tags=team_tags, projects=projects, picked=request.form.getlist('tags'),
+        return render_template('new.html', team_tags=team_tags, projects=known, shut_projects=shut_projects, picked=request.form.getlist('tags'),
                                kind=kind, max_team=MAX_TEAM, people=people, picked_members=request.form.getlist('members'), closed=closed, viewers=viewers,
                                attached=attached)
 

@@ -8,7 +8,7 @@ import zlib
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, stages, tags, talk, teams, vault, work, wrapup
+from . import archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, projects, stages, tags, talk, teams, vault, work, wrapup
 from .db import connect
 from .service import InvalidAction, act, clap, create_task, edit_task, now, STATUSES
 
@@ -147,7 +147,7 @@ def detail(task_id):
         result['pieces'] = [dict(piece, members=crews[piece['id']]) for piece in pieces]
         context = library.for_task(db, result, g.user['id'])
         own, big = ((docs_json(db, [context[key]], True)[0] if context[key] else None) for key in ('own', 'big'))
-        result['context'] = dict(task=own, big_task=big, project_docs=docs_json(db, context['docs']))
+        result['context'] = dict(task=own, big_task=big, project=context['project'], project_docs=docs_json(db, context['docs']))
         result['attachments'] = attach.for_task(db, result, g.user['id'])
     return result
 
@@ -210,6 +210,45 @@ def workload():
     return ok(dict(period=period, people=[dict({key: p[key] for key in ('id', 'name', 'total', 'tally', 'xp', 'open', 'late')},
                                                medals={key: n for key, n in p['medals']}) for p in data['people']],
                    idle=[dict(id=p['id'], name=p['name'], open=p['open'], late=p['late']) for p in data['idle']]))
+
+
+
+def project_json(db, name):
+    here = projects.about(db, g.user['id'], name)
+    if not here:
+        abort(404, description='没有这个项目，或者没有开放给你。')
+    return here
+
+
+@api.get('/projects')
+def project_list():
+    with connect(database()) as db:
+        return ok(dict(projects=projects.names(db, g.user['id'])))
+
+
+@api.get('/project')
+def project_show():
+    """一个项目的全部：谁能看、还开着的任务、资料有哪些。brief=1 只要谁能看。"""
+    with connect(database()) as db:
+        here = project_json(db, request.args.get('name', ''))
+        if request.args.get('brief') == '1':
+            return ok(dict(project=here))
+        rows = [dict(row) for row in db.execute(f'''SELECT t.id,t.title,t.brief,t.kind,t.status,t.deadline,o.name owner_name FROM tasks t JOIN users o ON o.id=t.owner_id
+            WHERE t.parent_id IS NULL AND t.deleted_at IS NULL AND t.status<>'done' AND t.project=? AND {private.see(db, g.user['id'])} ORDER BY t.kind<>'team',t.deadline''', (here['name'],))]
+        crews = teams.members_by_task(db, [row['id'] for row in rows])
+        return ok(dict(project=here, tasks=[dict(row, members=[person['name'] for person in crews[row['id']]]) for row in rows],
+                       docs=docs_json(db, library.listing(db, g.user['id'], here['name']))))
+
+
+@api.post('/project')
+def project_level():
+    """整个项目谁能看：private 和 viewers，和任务的写法一样；任务和资料一起变。"""
+    data = payload(); who = who_sees(data); name = text(data, 'name')
+    if not who:
+        raise InvalidAction('写上谁能看：private 是 true 或 false，viewers 是另外选的人。')
+    changed = projects.set_level(database(), g.user['id'], name, who['private'], who['viewers'])
+    with connect(database()) as db:
+        return ok(dict(project=project_json(db, name), changed=changed))
 
 
 @api.get('/activity')
@@ -350,7 +389,7 @@ def who_sees(data):
         return {}
     viewers = people(data, 'viewers')
     if viewers and data.get('private') is False:
-        raise InvalidAction('公开的任务不用写 viewers；要限定谁能看，就把 private 设成 true。')
+        raise InvalidAction('公开的不用写 viewers；要限定谁能看，就把 private 设成 true。')
     return dict(private=data.get('private', True), viewers=viewers)
 
 

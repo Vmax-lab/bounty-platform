@@ -321,10 +321,22 @@ class Scope:
         return found
 
 
-def audience(to, people=()):
+def audience(to, people=(), everyone=''):
+    """给谁看的一句。everyone 是私密项目里的「全员」：项目里的人。"""
     if to == 'all':
-        return '全员'
+        return everyone or '全员'
     return '主负责人' + ('和 ' + '、'.join(one['name'] for one in people) if people else '')
+
+
+def insiders(call, project):
+    """私密项目里的「全员」是项目里的人；公开的项目、还没有的项目是空的。"""
+    try:
+        here = call('GET', '/project?' + urllib.parse.urlencode(dict(name=project, brief=1)))['data']['project'] if project else {}
+    except Exception as error:
+        if getattr(error, 'status', None) != 404:
+            raise
+        here = {}
+    return f"「{here['name']}」里的人" if here.get('private') else ''
 
 
 def real(name):
@@ -334,7 +346,7 @@ def real(name):
 
 def wider(to, seen):
     """要传给的人（to），是不是比原来能看的（seen）多。"""
-    return seen != '全员' and to != seen and not (to == '主负责人' and seen.startswith('主负责人'))
+    return seen != '全员' and to != seen and not (to == '主负责人' and (seen.startswith('主负责人') or seen.endswith('」里的人')))
 
 
 def remember(held, why, seen, words):
@@ -364,7 +376,7 @@ def question(call, folder, entry, scope, going, fresh, others):
             remember(entry['held'], own['note'], own['seen'], own['words'])
     seens = {int(number): one['seen'] for memory in (*(other.get('shut', {}) for _, other in others), shut) for number, one in memory.items()}
     seens.update((doc['id'], doc['seen_by']) for doc in scope.docs)
-    base = audience(entry['to'], entry.get('people') or [])
+    base = audience(entry['to'], entry.get('people') or [], entry.get('everyone'))
     guard = {number: seen for number, seen in seens.items() if any(wider(who, seen) for who in [*(who for _, who, _ in going), *([base] if fresh else [])])}
     here = {}                                         # 本机现在的：{编号: (正文, 是不是没动过)}
     for root, one in ((folder, entry), *others) if guard else ():
@@ -388,7 +400,7 @@ def question(call, folder, entry, scope, going, fresh, others):
                 found, note = words, f'「{name}」线上看不到了，它只给{seen}看，这篇说不定是它改的'
             else:
                 continue
-            step.update(kind='blocked', note=f"{note}。真要给，就在开头写明 share: {'all' if who == '全员' else 'leads'}；弄混了名字就改回去")
+            step.update(kind='blocked', note=f"{note}。真要给，就在开头写明 share: {'leads' if who.startswith('主负责人') else 'all'}；弄混了名字就改回去")
             hold(step['file'], step['mark'], seen, found, step['note'])
         if blind and (fresh or any(step['file'] in asked for step, _, _ in going)):     # 这一批都问到了，以后新写的不再为它停
             memory['told'] = True
@@ -400,7 +412,7 @@ def question(call, folder, entry, scope, going, fresh, others):
         seen = asked[source['file']]['seen']
         for step, who, words in going:
             if step['kind'] != 'blocked' and wider(who, seen) and (found := shared(words, theirs)):
-                step.update(kind='blocked', note=f"和停着的「{place(source['file'])[1]}」有一样的内容。真要给{who}看，就在开头写明 share: {'all' if who == '全员' else 'leads'}")
+                step.update(kind='blocked', note=f"和停着的「{place(source['file'])[1]}」有一样的内容。真要给{who}看，就在开头写明 share: {'leads' if who.startswith('主负责人') else 'all'}")
                 hold(step['file'], step['mark'], seen, found, step['note'])
                 held.append((step, words))
 
@@ -490,7 +502,7 @@ def plan(call, folder, entry, mine=False, others=()):
             doc = online.get(doc_id)
         if not doc:
             to = share or entry['to']
-            who = audience(to, [] if share else people)
+            who = audience(to, [] if share else people, entry.get('everyone'))
             if name in left and not share and wider(who, seen := entry['shut'].get(str(files[name]['id']), {}).get('seen', '全员')):
                 asked.setdefault(name, dict(stamp=marks[name], seen=seen, words=[], note=f"这个名字原来是只给{seen}看的那篇，它现在叫「{place(left[name])[1]}」了。这篇要给谁看，在开头写明：share: leads 或者 share: all"))
             if entry['project'] is None and '/' not in name:
@@ -501,7 +513,8 @@ def plan(call, folder, entry, mine=False, others=()):
             continue
         fresh.pop(name, None)
         matched.add(doc['id'])
-        want = dict(to=share, people=[]) if share and (share == 'leads') != bool(doc.get('closed')) else {}
+        apart = bool(doc.get('closed')) and not doc['seen_by'].endswith('」里的人')   # 跟着私密项目的，就是「全员」那一档
+        want = dict(to=share, people=[]) if share and (share == 'leads') != apart else {}
         if known:
             home, base = homes[doc['id']], known.get('home') or homes[doc['id']]
             other = exact.get(name) or folded.get(name.casefold())
@@ -530,7 +543,7 @@ def plan(call, folder, entry, mine=False, others=()):
                 continue
         unsure.append((name0, name, text, doc, want, known))
 
-    texts, base = bodies(call, [doc['id'] for _, _, _, doc, _, _ in unsure]), audience(entry['to'], people)
+    texts, base = bodies(call, [doc['id'] for _, _, _, doc, _, _ in unsure]), audience(entry['to'], people, entry.get('everyone'))
     for name0, name, text, doc, want, known in unsure:
         number, there = doc['id'], texts.get(doc['id'])
         if not there:
@@ -542,7 +555,7 @@ def plan(call, folder, entry, mine=False, others=()):
         elif mine or known and known['rev'] == there['rev'] or flat(there['body']) == flat(text):
             over = not (known and known['rev'] == there['rev'] or flat(there['body']) == flat(text))
             if send('push', name, text, want, f"用本机的换掉第 {there['rev']} 版，旧版还能找回" if over else '', id=number, rev=there['rev'],
-                    **(dict(who=audience(want['to'])) if want else {})) and not wish(text):
+                    **(dict(who=audience(want['to'], (), entry.get('everyone'))) if want else {})) and not wish(text):
                 going.append((steps[-1], doc['seen_by'], lines(text) - lines(there['body'])))
         else:
             how = f"看线上的：mission vault read {number}。并好后加 --mine 用本机的"
@@ -705,7 +718,7 @@ def _sync(call, server, store, folder, yes, mine, forget, given):
                 raise Trouble(f'这个文件夹和已经对过的 {near} 套在一起，同一篇会传两份。只留一个，另一个用 --forget。')
             if 'project' not in given:
                 raise Trouble('第一次要写 --at，说明对着库里的哪里，例如 --at 仓库盘点 或 --at 仓库盘点/现场；--at / 表示最外层每个文件夹是一个项目。')
-            old = dict(project=given['project'], folder=given.get('at_folder', ''), to=given.get('to', 'leads'), people=given.get('people', []), skip=given.get('skip') or [], files={})
+            old = dict(project=given['project'], folder=given.get('at_folder', ''), to=given.get('to') or ('leads' if given.get('people') else 'all'), people=given.get('people', []), skip=given.get('skip') or [], files={})
         elif 'project' in given and (given['project'], given.get('at_folder', '')) != (old['project'], old.get('folder', '')):
             raise Trouble(f'这个文件夹已经对着 {place_text(old)} 了。要换地方，先用 --forget 断开，再重新对。')
         else:
@@ -718,7 +731,8 @@ def _sync(call, server, store, folder, yes, mine, forget, given):
     for key in wanted:
         entry, root = mapped[key], Path(key)
         entry.setdefault('to', 'all')   # 0.6.0 记下的都是传给全员的
-        shown = dict(folder=key, project=entry['project'], at=place_text(entry), to=audience(entry['to'], entry.get('people') or []))
+        entry['everyone'] = insiders(call, entry['project'])
+        shown = dict(folder=key, project=entry['project'], at=place_text(entry), to=audience(entry['to'], entry.get('people') or [], entry.get('everyone')))
         if not root.is_dir():
             result.append(dict(shown, steps=[], missing=True))
             continue
@@ -734,6 +748,32 @@ def _sync(call, server, store, folder, yes, mine, forget, given):
         hide = ('text', 'mark', 'people', 'to')
         result.append(dict(shown, steps=[{k: v for k, v in step.items() if k not in hide} for step in steps]))
     return dict(sync=result, done=yes)
+
+
+def carry(call, server, store, project):
+    """做这个项目的事，它的笔记也跟着走：对过的文件夹顺手对一遍。没对成也不影响前面办好的事，只说一声。"""
+    pairs = load(store).get(server, {})
+    folders = [key for key, entry in pairs.items() if entry['project'] is None or entry['project'].casefold() == project.casefold()]
+    if not folders:
+        return dict(next=f'这台电脑还没有对上「{project}」的笔记文件夹。对一次，以后发任务、记进展时就自动跟着走：mission vault sync <本机文件夹> --at {project}')
+    done = dict(sent=0, fetched=0, left=[])
+    for folder in folders:
+        try:
+            items = sync(call, server, store, folder, True)['sync']
+        except Exception as error:   # 任务那边已经写好了，这里不能让人以为没写成
+            done['left'].append(dict(file=folder, note=str(error) if isinstance(error, (Trouble, OSError)) or hasattr(error, 'exit_code') else '没有对完，再运行一次 mission vault sync --yes'))
+            continue
+        for item in items:
+            if item.get('missing'):
+                done['left'].append(dict(file=folder, note='文件夹不在了'))
+            for step in item['steps']:
+                if step['kind'] in ('new', 'push', 'move'):
+                    done['sent'] += 1
+                elif step['kind'] in ('fetch', 'pull', 'moved'):
+                    done['fetched'] += 1
+                elif step['kind'] not in ('link', 'keep'):
+                    done['left'].append(dict(file=step['file'], note=step['note'] or SAYS[step['kind']]))
+    return done
 
 
 # ---------------- 存文件的机器：整个库 ----------------

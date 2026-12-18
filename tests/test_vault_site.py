@@ -232,7 +232,7 @@ class AudienceTest(Site):
         self.assertEqual([doc in self.mine(uid) for uid in (1, 2, 3, 4)], [True, True, True, False])
         with connect(self.path) as db:
             row = library.get(db, doc, 1)
-            self.assertEqual(library.who(db, row), dict(closed=True, people=[dict(id=3, name='老周')], text='主负责人和 老周'))
+            self.assertEqual(library.who(db, row), dict(closed=True, people=[dict(id=3, name='老周')], follows=False, text='主负责人和 老周'))
             self.assertEqual([library.can_share(db, uid, row) for uid in (1, 2, 3)], [True, True, False])
         library.save(self.path, 3, CANARY + '改了', doc_id=doc, rev=1)                    # 看得到就能改正文，给谁看不变
         for attempt in (lambda: library.share(self.path, 3, [doc], False), lambda: library.save(self.path, 3, '再改', doc_id=doc, rev=2, closed=False),

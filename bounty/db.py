@@ -214,6 +214,15 @@ CREATE TABLE IF NOT EXISTS task_viewers (
  PRIMARY KEY(task_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS task_viewers_by_user ON task_viewers(user_id);
+CREATE TABLE IF NOT EXISTS projects (   -- 定过谁能看的项目；没有这一行就是所有人
+ name TEXT PRIMARY KEY COLLATE NOCASE,
+ private INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS project_people (   -- 私密项目里有谁
+ project TEXT NOT NULL COLLATE NOCASE REFERENCES projects(name) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ PRIMARY KEY(project,user_id)
+);
 CREATE TABLE IF NOT EXISTS lines_tally (
  user_id INTEGER NOT NULL REFERENCES users(id),
  term TEXT NOT NULL,
@@ -425,6 +434,9 @@ def initialize(path):
         db.execute('CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id)')
         if 'closed' not in {row['name'] for row in db.execute('PRAGMA table_info(docs)')}:   # 1：只给主负责人、写它的人和点了名的人
             db.execute('ALTER TABLE docs ADD COLUMN closed INTEGER NOT NULL DEFAULT 0')
+        for table in ('tasks', 'docs'):   # 1：谁能看是跟着私密项目定的；0：自己定的，项目改了也不动它
+            if 'by_project' not in {row['name'] for row in db.execute(f'PRAGMA table_info({table})')}:
+                db.execute(f'ALTER TABLE {table} ADD COLUMN by_project INTEGER NOT NULL DEFAULT 0')
         from .library import relink
         relink(db)
         if 'brief' not in task_columns:

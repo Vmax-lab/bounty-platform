@@ -87,7 +87,7 @@ class PrivateTaskTest(unittest.TestCase):
         teams.split(self.path, big, OWNER, dict(title=f'{SECRET}没人接的分工', tag='杂活', kind='light-normal'))
         shame.lift(self.path, shame.pin(self.path, big, OWNER, BOB, f'{SECRET}理由', 'other'), OWNER)
         # 原来公开、eve 也说过话、被点过名，后来改成了私密
-        turned = create_task(self.path, OWNER, {**self.data, 'title': f'{SECRET}改成私密的', 'members': [str(BOB)]})
+        turned = create_task(self.path, OWNER, {**self.data, 'project': f'{SECRET}旧项目', 'title': f'{SECRET}改成私密的', 'members': [str(BOB)]})
         act(self.path, turned, EVE, 'comment', f'{SECRET}讨论')
         chat, _ = talk.start(self.path, BOB, f'{SECRET}旧话题', f'{SECRET} @eve 看一下', turned)
         called, _ = notes.write(self.path, BOB, f'{SECRET}旧记录 @eve', 'progress', turned)

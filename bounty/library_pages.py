@@ -4,7 +4,7 @@ import re
 
 from flask import Blueprint, abort, flash, g, jsonify, redirect, render_template, request, url_for
 
-from . import attach, librarian, library, private
+from . import attach, librarian, library, private, projects
 from .db import connect
 from .service import InvalidAction
 
@@ -49,7 +49,7 @@ def tree(rows, here=None):
             path = f'{path}/{name}' if path else name
             node = level.setdefault(name, dict(name=name, path=path, count=0, shut=0, kids={}))
             node['count'] += 1
-            node['shut'] += row['shut']
+            node['shut'] += row['shut'] or row['inside'] and level is top
             level = node['kids']
     now = '/'.join(part for part in here or () if part)
 
@@ -100,11 +100,12 @@ def install(app):
         return sorted(rows, key=lambda row: (row['updated_at'], row['id']), reverse=True)
 
     def known_to(db, rows):
-        """每篇给谁看，写在目录上：shut 是不是只给部分人。"""
+        """每篇给谁看，写在目录上：shut 是不是只给部分人；跟着私密项目走的是 inside，锁挂在项目上，不逐篇挂。"""
         told = library._who(db, rows)
         for row in rows:
             row['seen'] = told[row['id']]['text']
-            row['shut'] = row['seen'] != '全员'
+            row['inside'] = told[row['id']]['follows']
+            row['shut'] = row['seen'] != '全员' and not row['inside']
         return rows
 
     def here_url(**changes):
@@ -125,7 +126,7 @@ def install(app):
             project, folder = here or ('', '')
             at = '/'.join(part for part in (project, folder) if part)
             base = dict(tree=tree(rows, here), loc=here, at=at, query=query, shelved=shelved, online=librarian.online(db), here_url=here_url,
-                        lead=library.is_lead(db, me), spines=SPINES)
+                        lead=library.is_lead(db, me), spines=SPINES, level=project and project != LOOSE and level_of(db, me, project))
             if query:
                 hits = {row['id'] for row in library.listing(db, me, None, query, shelved=shelved)}
                 inside = [row for row in inside if row['id'] in hits]
@@ -185,18 +186,25 @@ def install(app):
         closed = request.form['to'] == 'leads'
         return closed, [int(uid) for uid in request.form.getlist('people') if uid.isdigit()] if closed else []
 
+    def level_of(db, viewer, project):
+        """这个项目私密的话，有哪些人看得到。"""
+        here = projects.about(db, viewer, project)
+        return here if here and here['private'] else None
+
     def spoken(closed, people):
         """「给谁看」写成一句，好比有没有改过。"""
         return ','.join(['leads', *map(str, sorted(people))]) if closed else 'all'
 
-    def picker(db, doc=None, shut=False, beyond=False):
+    def picker(db, doc=None, shut=False, beyond=False, project=''):
         """选人要用的：所有人、主负责人是谁、现在选的是什么。shut 是新写的先选成只给主负责人。"""
         now = library.who(db, doc) if doc else dict(closed=shut, people=[])
+        if now.get('follows'):   # 跟着私密项目走的，就是「项目里的人」那一档
+            now = dict(closed=False, people=[])
         older = len(library.history(db, doc['id'])) - 1 if doc and now['closed'] else 0   # 改成全员时，旧版也跟着公开
         closed, people = chosen() if request.method == 'POST' else (None, None)
         leads = [row['id'] for row in library.leads(db)]
         always = {*leads, doc['user_id'] if doc else g.user['id']}
-        return dict(people=everyone(db), always=always, was=request.form.get('was_who') or spoken(now['closed'], {row['id'] for row in now['people']} - always), writer=doc['user_id'] if doc else g.user['id'], leads=leads, older=older, beyond=beyond,
+        return dict(inside=level_of(db, g.user['id'], request.form.get('project') or (doc['shelf'] if doc else project)), people=everyone(db), always=always, was=request.form.get('was_who') or spoken(now['closed'], {row['id'] for row in now['people']} - always), writer=doc['user_id'] if doc else g.user['id'], leads=leads, older=older, beyond=beyond,
                     closed=now['closed'] if closed is None else closed, picked={row['id'] for row in now['people']} if people is None else set(people))
 
     def editor(status=200, closed=False, beyond=False, action=None, **values):
@@ -206,8 +214,8 @@ def install(app):
             rows = library.outline(db, g.user['id'])
             known = sorted({row['shelf'] for row in rows if row['shelf']} | {row[0] for row in db.execute(
                 f"SELECT DISTINCT project FROM tasks t WHERE project IS NOT NULL AND deleted_at IS NULL AND {private.see(db, g.user['id'])}")})
-            choose = picker(db, doc, closed, beyond) if not values['task'] and (not doc or library.can_share(db, g.user['id'], doc)) else None
-            return render_template('library_edit.html', action=action, known=known, folders=sorted({row['folder'] for row in rows if row['folder'] and not row['task_id']}), choose=choose,
+            choose = picker(db, doc, closed, beyond, values['project']) if not values['task'] and (not doc or library.can_share(db, g.user['id'], doc)) else None
+            return render_template('library_edit.html', action=action, known=known, shut_projects=projects.shut(db, g.user['id']), folders=sorted({row['folder'] for row in rows if row['folder'] and not row['task_id']}), choose=choose,
                                    limit=library.BODY_LIMIT, web_bytes=WEB_BYTES, too_long=request.method == 'GET' and len(values['body'].encode()) > WEB_BYTES, **values), status
 
     def done(doc_id, task_id):

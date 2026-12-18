@@ -312,7 +312,7 @@ class FlowTest(Fixture):
             self.assertEqual(self.reach(uid, TASK), set(), NAMES[uid])
         self.assertIn(SHUT, self.page(ZHOU, f'/library/asks/{first}'))
         self.assertIn('只给部分人看', self.page(QING, f'/library/asks/{first}'))
-        self.cli(MAN, 'vault', 'write', f'{SHUT}/{SHUT}/{SHUT}', '--body', f'夜航 整个项目都是私有的 {SHUT}')                  # 连项目名都是私有的
+        self.cli(MAN, 'vault', 'write', f'{SHUT}/{SHUT}/{SHUT}', '--to', '主负责人', '--body', f'夜航 整个项目都是私有的 {SHUT}')                  # 连项目名都是私有的
 
         self.cli(MAN, 'vault', 'share', shut, '--to', '主负责人')                       # 把老周去掉
         self.keeper()
@@ -333,11 +333,37 @@ class FlowTest(Fixture):
         self.assertEqual((self.reach(QING, TASK), {'网页', '接口', '命令行'} <= self.reach(MAN, SHUT)), (set(), True))
         self.assertEqual(self.cli(QING, 'vault', 'read', shut, code=4)['status'], 404)
 
+    def test_a_private_project_reaches_nobody_outside(self):
+        """大任务选成私密，项目的任务、分工、附件、资料、问答都只给项目里的人；外面的人哪里都碰不到，公开以后才到。"""
+        paper = save(self.base / '小满' / f'{TASK}.txt', f'深井 {TASK} 附件')
+        big = self.cli(MAN, 'task', 'create', '--input', '-', '--attach', paper, feed=json.dumps(dict(
+            self.data, title=f'深井 {TASK}', description=f'{TASK} 说明', requirements=TASK, project=TASK, tags=[TASK[:8]], kind='team', private=True, viewers=[], join_self=True)))['id']
+        vaulted = self.base / '小满' / '笔记'
+        save(vaulted / f'{TASK}/尺寸 {TASK}.md', f'---\nstatus: {TASK}\n---\n深井 {TASK} 尺寸')
+        self.cli(MAN, 'vault', 'sync', vaulted, '--at', TASK, '--yes')
+        save(vaulted / f'接线 {TASK}.md', f'深井 {TASK} 接线')
+        self.assertEqual(self.cli(MAN, 'context', big, '--body', f'深井 {TASK} 上下文')['notes']['sent'], 1)      # 记上下文的时候，笔记跟着走
+        self.cli(MAN, 'task', 'create', '--input', '-', feed=json.dumps(dict(self.data, title=f'深井 {TASK} 二', project=TASK)))
+        self.cli(MAN, 'note', f'深井 {TASK} 记录', '--task', big)
+        self.cli(MAN, 'talk', 'new', '--title', f'深井 {TASK}', '--task', big, '--body', f'{TASK} 说说')
+        self.settle()
+        self.aligned()
+        everywhere = {'网页', '接口', '命令行', '同步', '房间'}
+        self.assertEqual((self.reach(MAN, TASK), self.reach(QING, TASK), self.reach(ZHOU, TASK)), (everywhere, everywhere, set()))
+        self.cli(MAN, 'project', TASK, '--private', '--with', '老周')
+        self.settle()
+        self.aligned()
+        self.assertEqual(self.reach(ZHOU, TASK), everywhere)
+        self.cli(MAN, 'project', TASK, '--private')                                    # 又把老周去掉
+        self.settle()
+        self.aligned()
+        self.assertEqual(self.reach(ZHOU, TASK), set())
+
     def private_task(self):
         """小满自己的私密任务，各处都留下痕迹：说明、上下文、附件、手帳、寄合、成果。"""
         paper = save(self.base / '小满' / f'{TASK}.txt', f'深井 {TASK} 附件')
         task = self.cli(MAN, 'task', 'create', '--input', '-', '--attach', paper, feed=json.dumps(dict(
-            self.data, title=f'深井 {TASK}', description=f'{TASK} 说明', requirements=TASK, project=TASK, tags=[TASK[:8]], kind='team', private=True, viewers=[], join_self=True)))['id']
+            self.data, title=f'深井 {TASK}', description=f'{TASK} 说明', requirements=TASK, project=TASK, tags=[TASK[:8]], kind='solo', private=True, viewers=[], join_self=True)))['id']
         self.cli(MAN, 'context', task, '--body', f'深井 {TASK} 上下文')
         self.cli(MAN, 'note', f'深井 {TASK} 记录', '--task', task)
         self.cli(MAN, 'talk', 'new', '--title', f'深井 {TASK}', '--task', task, '--body', f'{TASK} 说说')

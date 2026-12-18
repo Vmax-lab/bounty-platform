@@ -277,8 +277,9 @@ def settle(path, task_id, user_id, body, raw_deadline, credit=None, tz=None):
         tags = [row['tag'] for row in db.execute('SELECT tag FROM task_tags WHERE task_id=? ORDER BY rowid', (task_id,))]
         follow = insert_task(db, user_id, next_title(task['title']), task['description'], task['requirements'],
                              tags or [task['category']], task['project'], task['importance'], task['urgency'], deadline,
-                             'team', task['team_size'], brief=task['brief'], place=task['place'], private=task['private'])
-        db.execute('INSERT INTO task_viewers (task_id,user_id) SELECT ?,user_id FROM task_viewers WHERE task_id=?', (follow, task_id))
+                             'team', task['team_size'], brief=task['brief'], place=task['place'], private=task['private'] and not task['by_project'])
+        if not task['by_project']:   # 跟着项目的，insert_task 已经填好了
+            db.execute('INSERT OR IGNORE INTO task_viewers (task_id,user_id) SELECT ?,user_id FROM task_viewers WHERE task_id=?', (follow, task_id))
         db.executemany('INSERT INTO task_members (task_id,user_id,joined_at) VALUES (?,?,?)', [(follow, uid, now()) for uid in members])
         db.execute("UPDATE tasks SET status='active' WHERE id=?", (follow,))
         moved = db.execute("SELECT COUNT(*) FROM tasks WHERE parent_id=? AND status<>'done' AND deleted_at IS NULL", (task_id,)).fetchone()[0]
@@ -459,14 +460,18 @@ def install(app):
             known = projects(db, g.user['id'])
             chosen = private.people(db, task_id) or []
             members = db.execute('SELECT id,name FROM users WHERE id<>? ORDER BY name', (task['owner_id'],)).fetchall()
-        viewers, closed = [str(person['id']) for person in chosen], bool(task['private'])
+            from . import projects as level
+            shut = level.shut(db, g.user['id'])
+            along = level.reach(db, task['project'], task_id) if task['kind'] == 'team' and task['project'] and not task['private'] and level.runs(db, g.user['id'], task['project']) else None
+        along = along if along and (along['tasks'] or along['docs']) else None
+        viewers, closed = [str(person['id']) for person in chosen], bool(task['private']) and not task['by_project']
         values = {key: task[key] or '' for key in ('title', 'brief', 'place', 'description', 'requirements', 'project')}
         if request.method == 'POST':
             values = {key: request.form.get(key, '') for key in values}
             picked, viewers = request.form.getlist('tags'), request.form.getlist('viewers')
             closed = request.form.get('private') == '1'
             # 分工没有这一栏，谁能看跟着大任务走
-            who = dict(private=closed, viewers=viewers if closed else []) if 'private' in request.form and not task['parent_id'] else {}
+            who = dict(private=closed, viewers=viewers if closed else [], whole_project=bool(request.form.get('whole_project'))) if 'private' in request.form and not task['parent_id'] else {}
             try:
                 changed = edit_task(path, task_id, g.user['id'],
                                     dict(values, tags=' '.join(picked + [request.form.get('new_tags', '')]), **who))
@@ -475,7 +480,7 @@ def install(app):
             except InvalidAction as error:
                 flash(str(error), 'error')
         return render_template('edit.html', task=task, values=values, picked=picked, team_tags=team_tags, projects=known,
-                               closed=closed, members=members, viewers=viewers, fixed=[person['id'] for person in chosen if person['fixed']],
+                               shut_projects=shut, along=along, closed=closed, members=members, viewers=viewers, fixed=[person['id'] for person in chosen if person['fixed']],
                                extra=[tag for tag in picked if tag not in {row['name'] for row in team_tags}])
 
     app.register_blueprint(page)

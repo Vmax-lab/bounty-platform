@@ -2,6 +2,8 @@
 {% from 'components/icon.html' import icon %}
 {% from 'components/projects.html' import panorama, family %}
 {% from 'components/art.html' import wave_key %}
+{% from 'components/ui.html' import csrf %}
+{% from 'components/plain.html' import who_sees, faces %}
 {% block title %}{{ project.name or '未归入项目' }} · 結 YUI{% endblock %}
 {% block body_class %}page-project{% endblock %}
 {% block content %}
@@ -11,6 +13,17 @@
     <a class="btn btn-line btn-sm" href="{{ url_for('new_task', kind='team', project=project.name) }}">{{ icon('plus') }}发大任务</a>
   </div>
   {{ panorama(project, true) }}
+  {% if level and (level.private or level.can_change) %}
+  <section class="level panel" id="who" aria-label="谁能看到这个项目">
+    {% macro told() %}{{ icon('lock' if level.private else 'people') }}<b>{{ '只有项目里的 ' ~ level.people|length ~ ' 个人看得到' if level.private else '大家都看得到' }}</b>{% if level.private %}{{ faces(level.people, 8) }}{% endif %}{% endmacro %}
+    {% if level.can_change %}<details{% if request.args.get('who') == 'edit' %} open{% endif %}><summary>{{ told() }}<span class="m-more">改{{ icon('down') }}</span></summary>
+      <form method="post" action="{{ url_for('project_level') }}">{{ csrf() }}<input type="hidden" name="name" value="{{ level.name }}">
+        {{ who_sees(people, picked, level.private, reach.fixed) }}
+        <div class="level-go"><small class="field-note">{% if reach.tasks %}{{ reach.tasks }} 个任务{% endif %}{% if reach.tasks and reach.docs %}、{% endif %}{% if reach.docs %}{{ reach.docs }} 篇资料{% endif %}{{ '跟着一起变。' if reach.tasks or reach.docs }}自己另外选过人的不动。</small><button class="btn primary">保存</button></div>
+      </form></details>
+    {% else %}<p>{{ told() }}</p>{% endif %}
+  </section>
+  {% endif %}
   <div class="project-toolbar">
     <nav class="p-tabs" aria-label="项目筛选">
       {% for value, label in [('all','全部任务'),('mine','与我有关'),('open','缺人手'),('review','等验收'),('done','已完成'),('archive','已归档')] if value != 'archive' or project.archived %}

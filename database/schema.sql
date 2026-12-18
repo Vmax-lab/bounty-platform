@@ -7,6 +7,7 @@
 --   topics.only_for TEXT (member ids like ',1,2,' who could see its private task when that was purged; empty: everyone)
 --   events.via TEXT NOT NULL DEFAULT '' ('web' or 'cli' for comments; '' for rows from before the upgrade and other kinds)
 --   tasks.deleted_at TEXT, tasks.deleted_by INTEGER REFERENCES users(id) (plus the index tasks_by_deleted ON tasks(deleted_at))
+--   tasks.by_project, docs.by_project INTEGER NOT NULL DEFAULT 0 (1: private/closed and the people are filled in from the private project it belongs to)
 --   docs.closed INTEGER NOT NULL DEFAULT 0 (1: only the people in leads, its author and the people in doc_people can see it)
 --   tasks.id and docs.id become AUTOINCREMENT (the table is rebuilt once; ids, columns and indexes stay the same)
 --   the index events_by_task ON events(task_id)
@@ -220,6 +221,15 @@ CREATE TABLE IF NOT EXISTS task_viewers (
  PRIMARY KEY(task_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS task_viewers_by_user ON task_viewers(user_id);
+CREATE TABLE IF NOT EXISTS projects (   -- 定过谁能看的项目；没有这一行就是所有人
+ name TEXT PRIMARY KEY COLLATE NOCASE,
+ private INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS project_people (   -- 私密项目里有谁
+ project TEXT NOT NULL COLLATE NOCASE REFERENCES projects(name) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ PRIMARY KEY(project,user_id)
+);
 CREATE TABLE IF NOT EXISTS lines_tally (
  user_id INTEGER NOT NULL REFERENCES users(id),
  term TEXT NOT NULL,
