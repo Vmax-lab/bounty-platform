@@ -13,7 +13,8 @@
 {%- set team = task.kind == 'team' -%}
 {%- set many = task.people > 1 -%}
 {%- set checker = me in (task.owner_id, task.big_owner) -%}
-{%- if task.status == 'active' and task.asks_extend and checker and not (task.parent_id and task.member) -%}{% set ball = '申请延期，等你回复' %}
+{%- if task.why and task.verb in ('finish', 'phase', 'late', 'quiet', 'silent') -%}{% set ball = task.why %}
+{%- elif task.status == 'active' and task.asks_extend and checker and not (task.parent_id and task.member) -%}{% set ball = '申请延期，等你回复' %}
 {%- elif task.status == 'active' and task.asks_extend and task.member -%}{% set ball = '申请了延期，等 ' ~ task.owner_name ~ ' 回复' %}
 {%- elif task.status == 'active' and task.member -%}{% set ball = ('被退回，大家改' if many else '被退回，等你改') if task.state_kind == 'return' else ('你们 ' ~ task.people ~ ' 人在做' if many else '你在做') %}
 {%- elif task.status == 'review' and checker -%}{% set ball = '等你验收' %}
@@ -29,12 +30,12 @@
 <a class="mrow{{ ' sub' if sub }}" href="{{ url_for('detail', task_id=task.id) }}">{{ medal(medal_key(task)) }}
   <div class="mrow-main">{% if task.kind == 'team' %}{{ big_tag('大任务') }}{% endif %}<b>{{ plain_title(task) }}{{ lock(task) }}</b>
     <p>{% if task.status == 'active' and task.state_kind == 'return' %}<em class="ev-tag return">退回修改</em>{{ task.return_reason|plain|truncate(120, true, '…') }}{% elif task.last_kind == 'claim' and task.member %}{{ task.last_at|md }} 加入{% elif task.last_kind %}<em class="ev-tag {{ task.last_kind }}">{{ kinds.get(task.last_kind, '动态') }}</em>{{ who }}：{{ task.last_body|plain|truncate(120, true, '…') }}{% else %}{{ task.created_at|md }} 发布{% endif %}</p></div>
-  <span class="st {{ task.status }}"><i></i>{{ ball(task) }}</span>{{ due(task) }}</a>
+  <span class="st {{ task.status }}{{ ' wrap-up' if task.why and task.verb in ('finish', 'phase', 'late', 'quiet', 'silent') }}"><i></i>{{ ball(task) }}</span>{{ due(task) }}</a>
 {%- endmacro %}
 <div class="wrap mine">
   {{ tabs('mine', 'tasks') }}
   <header class="mine-head">
-    <div><span class="label">我的任务</span><div class="bigrow"><b class="big num">{{ groups.yours|length }}</b><span>件事在你手上</span></div></div>
+    <div><span class="label">我的任务</span><div class="bigrow"><b class="big num">{{ groups.yours|length }}</b><span>件事在你手上</span></div>{% if closing %}<a class="m-more" href="{{ url_for('mine', view='wrap') }}">{{ closing }} 件该收尾了{{ icon('arrow') }}</a>{% endif %}</div>
     <div class="mine-actions">
       <a class="btn btn-line btn-sm" href="{{ url_for('archive.board', scope='mine') }}">{{ icon('archive') }}归档任务{% if my_archived %} ({{ my_archived }}){% endif %}</a>
       <a class="btn btn-line btn-sm" href="{{ url_for('archive.trash') }}">{{ icon('trash') }}回收站{% if my_trash %} ({{ my_trash }}){% endif %}</a>
@@ -45,6 +46,7 @@
     {% for key,label in [('all','全部'),('yours','手上的事'),('today','今天要做'),('check','等我验收'),('waiting','等对方'),('unclaimed','还没人接'),('done','已完成')] %}
       <a href="{{ url_for('mine', view=key) }}"{% if mode == key %} aria-current="page"{% endif %}>{{ label }}{% if key in groups and groups[key] and key != 'done' %} {{ groups[key]|length }}{% endif %}</a>
     {% endfor %}
+    {% if closing %}<a href="{{ url_for('mine', view='wrap') }}"{% if mode == 'wrap' %} aria-current="page"{% endif %}>该收尾了 {{ closing }}</a>{% endif %}
     {% if groups.crews %}<a href="{{ url_for('mine', view='crews') }}"{% if mode == 'crews' %} aria-current="page"{% endif %}>一起推进的大任务 {{ groups.crews|length }}</a>{% endif %}
   </nav>
   {% if mode == 'done' %}<small>最近完成的 10 件</small>{% endif %}

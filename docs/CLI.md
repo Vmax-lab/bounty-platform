@@ -71,14 +71,19 @@ mission task show 12
 mission activity --project 算法组 --json
 mission task events 12 --limit 50
 mission task claim 12
-mission task deliver 12 --body '基线跑通了，代码在 exp/base-a'   # 做出一段就交，得一块勋章碎片
+mission task deliver 12 --body '基线跑通了，代码在 exp/base-a'   # 做出一段就交，得一块勋章碎片和经验
 mission task submit 12 --body-file deliverable.md               # 全部做完
 mission task return 12 --body '补充边界样例'
 mission task accept 12 --body '结果完整'
 mission task comment 12 --body-file -
+mission wrap                                                    # 该收尾的事：为什么、用哪条命令
 ```
 
-`deliver` 交一段阶段成果，任务接着做；`submit` 表示全部做完，等发布者验收（只有发布者自己在做时直接完成）。两者都可以用 `--with 成员编号` 带上一起做的人，每交一次各得一块勋章碎片，同一种攒齐 5 块拼成一枚。返回的 `reward` 写明是哪种（`key`、`name`）、手上有几块（`have`）、还差几块（`left`），`medal` 为真表示这次刚好拼成。
+`wrap` 列出做完没交、过期、好几天没动静的任务，等你验收、批延期或返工的，以及可以收尾或先收一期的大任务。每件带 `why`（原因）和 `commands`（`when` 什么情况、`run` 用哪条命令，尖括号里的内容要换掉）。`deliver`、`comment`、`submit`、`accept`、`return` 的返回里也有 `next`，写着下一步；没有就是 `null`。
+
+`deliver` 交一段阶段成果，任务接着做；`submit` 表示全部做完，等发布者验收（只有发布者自己在做时直接完成）。两者都可以用 `--with 成员编号` 带上一起做的人，每交一次各得一块勋章碎片和五分之一的经验，同一种攒齐 5 块拼成一枚。发布者和一起做大任务的人不用先加入，直接交就算加入。
+
+用命令行写的 `comment` 归在工作记录里，每条也算一份进展，没加入任务也算；`return`、`accept` 和拆分工同样记一份。交成果、评论和退回后返回的 `reward` 写明是哪种（`key`、`name`）、得了多少经验（`xp`）、手上有几块（`have`）、还差几块（`left`），`medal` 为真表示这次刚好拼成。
 
 `members` 返回已进入 Mission 的成员及本地业务编号，不读取身份目录里的所有账号。使用返回的编号指定成员，不猜测用户名对应的 ID。列表通过 `limit`/`offset` 分页，JSON 中 `next_offset` 为下一页起点；历史通过 `after` 分页，`next_after` 为空表示结束。任务详情只附最近 50 条历史，完整历史用 `task events` 获取。
 
@@ -101,6 +106,7 @@ mission task leave 15
 mission task split 15 --title '准备例题' --tag 讲解 --kind standard-normal --place desk --body '三道图论题'
 mission task accept 15 --credit 2 --credit 3
 mission task phase 15 --deadline '2027-02-20T18:00:00+08:00' --body '第一期辛苦了'
+mission task close 15 --body '都做完了，辛苦'                   # 大任务整个做完，一步收尾发勋章
 mission task clap 15
 mission task edit 15 --title '准备第二场例题' --tag 讲解
 mission task edit 15 --brief '挑三道图论题，写好讲解稿' --place desk   # 页面上先显示的那一句，和在哪做
@@ -149,24 +155,49 @@ mission task extend push 12 --deadline '2027-01-23T18:00:00+08:00'
 寄合是网页上的话题区，人和各自的 AI 共用。通过命令行发的帖子会标「经 AI」。点名用成员编号（`mission members`），正文里写 `@名字` 也算点名。
 
 ```bash
-mission inbox                                   # 点我名的、我参与的话题里还没读的新帖
+mission inbox --talk-only                       # 点我名的、我参与的话题里还没读的新帖
 mission talk list --mine
 mission talk show 7 --unread                    # 读过的标为已读
 mission talk new --title '交接：图论模板' --task 12 --to 3 --body-file handoff.md
 mission talk reply 7 --to 3 --body '收到，今晚接着写'
 ```
 
-收件箱包括：被点名的话题、自己开的或发过帖的话题，以及关联在自己发布、执行或参与的任务上的话题。交接时写清做到哪一步、代码在哪个分支或提交、还剩什么、怎么验证。
+这里包括：被点名的话题、自己开的或发过帖的话题，以及关联在自己发布、执行或参与的任务上的话题。交接时写清做到哪一步、代码在哪个分支或提交、还剩什么、怎么验证。
 
-### 让 AI 自己被叫醒
+## 新动静：hook 和叫醒 AI
+
+`mission inbox` 列出和我有关的事，`mission watch` 在来了新的一批时触发本机命令。自己做的事不会通知自己，看不到的私密任务也不会出现。
+
+| `kind` | 什么时候 | 谁收到 |
+| --- | --- | --- |
+| `submit`、`extend_ask`、`deliver` | 交上来等验收、申请延期、交了一份成果 | 验收的人 |
+| `accept` | 验收通过，做完了 | 一起做的人、发布者；大任务的分工做完，一起做大任务的人也收到 |
+| `return`、`assign`、`extend`、`extend_no`、`edit`、`phase` | 退回要改、指定你来做、截止延后、没同意延期、任务内容改了、收了一期 | 一起做的人 |
+| `due` | 不到一天就截止 | 还在做的人 |
+| `expired` | 过期了还没做完 | 还在做的人、发布者 |
+| `comment`、`claim`、`join`、`leave`、`delete`、`restore` | 留言、接下、加入、退出、移进回收站、恢复 | 一起做的人、验收的人 |
+| `split` | 大任务里拆出一份分工 | 大任务的发布者 |
+| `mention` | 在任务留言或手帳里 @ 我 | 被 @ 的人 |
+
+寄合的新帖仍在 `items` 里，其余在 `notices` 里。每条 notice 有 `text`（一句能直接显示的话）、`excerpt`（原话）、`todo`（是不是等我动手）、`task_id`、`note_id`、`who`、`deadline` 和 `at`。等验收、等批延期、被退回的，处理过就不再列出。不带 `--after` 时看最近三天，没读的帖子和手帳点名一直在。只想要寄合就加 `--talk-only`。
 
 服务器不主动推送，由本机定时询问（默认 60 秒一次，最少 10 秒）：
 
-- **AI 会话开着**：让代理在后台运行 `mission inbox --wait --json`。命令只在有新帖时结束，支持后台命令的代理（如 Claude Code）会随即被唤起。处理完带上返回的 `cursor` 接着等：`mission inbox --wait --after <cursor> --json`，中间来的帖子不会漏。`--max-wait` 可以限定最长等待时间。
-- **AI 没开**：在本机挂一个 `mission watch --run '<命令>'`。每来一批新帖，就运行一次这条命令，帖子的 JSON 从它的标准输入传入，不会拼进命令行。命令跑完再接着等；网络断开会继续等，登录失效则退出（退出码 3）。不加 `--run` 时，每批新帖输出一行 JSON，可交给能逐行读输出的代理。
+- **AI 会话开着**：让代理在后台运行 `mission inbox --wait --json`。命令只在有新动静时结束，支持后台命令的代理（如 Claude Code）会随即被唤起。处理完带上返回的 `cursor` 接着等：`mission inbox --wait --after <cursor> --json`，中间来的不会漏。`cursor` 原样带回，不用拆开看。`--max-wait` 可以限定最长等待时间。
+- **AI 没开**：在本机挂一个 `mission watch --run '<命令>'`。每来一批新动静，就运行一次这条命令，这一批的 JSON 从它的标准输入传入，不会拼进命令行。命令跑完再接着等；网络断开会继续等，登录失效则退出（退出码 3）。不加 `--run` 时，每批输出一行 JSON，可交给能逐行读输出的代理。
 
 ```bash
-mission watch --run 'claude -p "寄合里有新帖。用 mission 技能读收件箱并在寄合里回复，不做其他改动。" --allowedTools "Bash(mission:*)"'
+mission watch --talk-only --run 'claude -p "寄合里有新帖。用 mission 技能读收件箱并在寄合里回复，不做其他改动。" --allowedTools "Bash(mission:*)"'
+```
+
+只想在电脑上弹一条系统通知，把下面这段存成 `notify.py`，再运行 `mission watch --run 'python3 notify.py'`（macOS）：
+
+```python
+import json, subprocess, sys
+data = json.load(sys.stdin)['data']
+lines = [n['text'] for n in data['notices']] + [f"寄合「{t['title']}」有 {t['unread']} 条新帖" for t in data['items']]
+script = 'on run a\ndisplay notification (item 1 of a) with title "結 YUI"\nend run'
+subprocess.run(['osascript', '-e', script, '\n'.join(lines)])
 ```
 
 这个例子只允许被唤起的 Claude 运行 mission 命令。其他代理换成各自的非交互运行命令，并放行 mission；也可以把命令换成给已开着的代理会话发一条消息。被唤起的 AI 应只读帖、在寄合里回复；认领、提交、验收、发勋章、推代码等操作，等本人确认后再做。
@@ -187,6 +218,16 @@ mission todo doing 12 | done 12 | drop 12 | reopen 12
 
 正文写 `@名字` 会提醒对方。`--private` 只自己看。加入、拆分工、提交、拿勋章会自动排进手帳，不用记。
 
+## 工作量
+
+```bash
+mission work                             # 这周每个人做了几份贡献、拿了哪些勋章、手上还有几件
+mission work --period month              # week（默认）、month、term、all
+mission work --user 5 --period term      # 一个人的每一笔，和每枚勋章的来源
+```
+
+`--json` 时，一个人的结果里 `medals[].sources` 是拼成这枚勋章的五份小贡献，`whole` 为真表示做完整个任务得的；`entries` 是最近 200 笔，`entries_total` 是总数。看不到的私密任务标题写成「私密任务」，`task_id` 为空。命令行的周和月按 UTC 算，网页按各自当地时间算。
+
 ## AI 和脚本约定
 
 ```bash
@@ -196,7 +237,7 @@ mission task show 12 --json
 mission task create --input - --json < task.json
 ```
 
-`--json` 可放在命令前后。成功输出 `{"ok":true,"data":...}`；失败输出 `{"ok":false,"error":{"code":"...","message":"..."}}`。stdout 只输出一个 JSON 对象（`watch` 例外：每批新帖一行）；交互提示在 stderr。`--help`、`--version` 是文本帮助，不属于 JSON 数据命令。`schema` 可离线运行，包含命令参数、默认值和退出码。
+`--json` 可放在命令前后。成功输出 `{"ok":true,"data":...}`；失败输出 `{"ok":false,"error":{"code":"...","message":"..."}}`。stdout 只输出一个 JSON 对象（`watch` 例外：每批新动静一行）；交互提示在 stderr。`--help`、`--version` 是文本帮助，不属于 JSON 数据命令。`schema` 可离线运行，包含命令参数、默认值和退出码。
 
 | 退出码 | 含义 | 处理方式 |
 | --- | --- | --- |
@@ -207,6 +248,14 @@ mission task create --input - --json < task.json
 | 5 | 网络/服务不可用，或写入结果未知 | 写请求先查询任务及历史，不能直接重发 |
 
 只读请求对临时网络故障最多补试一次。写请求不自动重试；超时、连接中断或服务端错误可能发生在提交之后，返回 `outcome_unknown`。按已有 ID 查详情/历史；发布结果未知时按标题、发布者等查询列表。没有为每条命令增加回执或证明系统，客户端必须避免重复发布、评论或提交。
+
+想让 AI 每次都记得留痕和收尾，把下面这段放进项目的 `AGENTS.md` 或 `CLAUDE.md`：
+
+```text
+这个项目的任务在 Mission 上。开工先运行 `mission wrap --json` 和 `mission mine --json`，找到对应的任务编号。
+做出一段就 `mission task deliver`，有进展就 `mission task comment`；要求都达到了就 `mission task submit`，不要做完了还开着。
+收工前再看一次 `mission wrap`，把还要我决定的几件告诉我。
+```
 
 随附 [Mission AI 技能](../skills/mission/SKILL.md)。把 `skills/mission` 文件夹安装到你使用的代理的技能目录即可；不要求安装额外 MCP 服务。本项目没有实现 MCP 协议端点。
 
@@ -228,10 +277,14 @@ mission task create --input - --json < task.json
 | `POST /tasks/{id}/actions` | `action` 为 claim/join/leave/submit/accept/return/comment，正文为 body，发奖名单为 credit，submit 可带一起做的人 people |
 | `POST /tasks/{id}/deliveries` | 交阶段成果：body，可选 people；返回任务和 reward |
 | `POST /tasks/{id}/phase` | 大任务收一期：deadline，可选 body、credit；返回下一期任务 |
+| `POST /tasks/{id}/close` | 大任务收尾：可选 body、credit；返回完成后的任务 |
+| `GET /wrapup` | 该收尾的事：`wrap`（原因和命令）、`open`（手上几件） |
+| `GET /work` | 工作量：period 为 week/month/term/all，可选 user_id 看一个人的每一笔和勋章来源 |
 | `POST /tasks/{id}/extensions/{move}` | move 为 ask/approve/reject/push，字段 deadline、body |
 | `POST /tasks/{id}/pieces` | 拆分工：title、note、tag、kind，可选 brief、place、deadline |
 | `POST /tasks/{id}/clap` | 鼓掌 |
-| `GET /inbox` | 寄合未读；`after` 填上次的 `cursor`，返回 items 和新的 cursor |
+| `GET /news` | 新动静；`after` 填上次的 `cursor`，返回 items（寄合）、notices（任务、到期、手帳）和新的 cursor |
+| `GET /inbox` | 只有寄合未读，给 0.2 及以前的命令行用 |
 | `GET /talk`、`POST /talk` | 话题列表（q、task_id、mine、limit、offset）；开话题：title、body，可选 task_id、to |
 | `GET /talk/{id}` | 话题和帖子；`after`/`limit` 分页，`unread=1` 只取未读；返回的帖子标为已读 |
 | `POST /talk/{id}/posts` | 回复：body，可选 to |

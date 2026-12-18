@@ -75,6 +75,8 @@ def split_many(path, task_id, user_id, titles, row, tz=None):
                                       parent_id=task_id, brief=brief, place=place, private=task['private']))
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                        (task_id, user_id, 'split', title, now()))
+            from .stages import record
+            record(db, db.execute('SELECT * FROM tasks WHERE id=?', (pieces[-1],)).fetchone(), user_id, kind='split')
         return pieces
 
 

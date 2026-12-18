@@ -100,7 +100,7 @@ class ExtendAssignTest(unittest.TestCase):
         act(self.path, task, 1, 'accept')
         with connect(self.path) as db:
             self.assertEqual([r[0] for r in db.execute('SELECT user_id FROM honors WHERE task_id=? ORDER BY user_id', (task,))], [2, 3])
-            self.assertEqual(progress.person_progress(db, 2)['xp'], 30)
+            self.assertEqual([progress.person_progress(db, uid)['xp'] for uid in (1, 2, 3)], [6, 36, 30])   # 交成果和验收各多一份小贡献
 
     def test_assignment_rejects_self_unknown_and_invalid_ids_atomically(self):
         for kind in ('solo', 'team'):

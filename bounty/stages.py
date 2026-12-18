@@ -1,20 +1,24 @@
-"""做出一段就交一段：任务里随时可以交「阶段成果」，每次得一块勋章碎片，不用等整个任务验收。
+"""贡献账：推进了任务就记一笔（deliveries），当场得一块勋章碎片和五分之一的经验，不用等整个任务验收。
 
-- 一次成果可以写上和谁一起做的，写到的人各得一块。交一次得一块，不限次数，也不用等人点头。
-- 碎片按勋章种类攒，不分任务：同一种攒齐 PIECES 块，就拼成一枚这种勋章，经验和做完任务得到的一样。
-  拼成的勋章记在凑齐那一次的任务上（honors.stage 从 1 往上数；0 是整个任务完成那一枚）。
-- 「全部做完」也得一块碎片，另外走原来的验收；只有发布者自己在做的任务直接完成。
-- 大任务做得久、分工越拆越多：发布者可以「收一期」，这一期先完成、发勋章，没做完的分工转进下一期。"""
+- 四种贡献：result 交成果，log 写进展（工作记录），split 拆分工，check 验收或退回。成果可以写上和谁一起做的，各得一块。
+- 不限次数，也不用等人点头。同一条动态只记一次（event_id）。
+- 碎片按勋章种类攒，不分任务：同一种攒齐 PIECES 块拼成一枚这种勋章（honors.stage 从 1 往上数；0 是整个任务完成那一枚）。
+  经验已经跟着碎片给过了，拼成时不再多给。
+- 升级时从旧记录补的碎片先放着，等本人打开成就页再拼，这样升级前后勋章数不变。
+- 发布者和一起做大任务的人不用先点加入，直接交成果就算加入。
+- 「全部做完」也算一份贡献，另外走原来的验收；只有发布者自己在做的任务直接完成。
+- 大任务做得久、分工越拆越多：发布者可以「收一期」，这一期先完成、发勋章，没做完的分工转进下一期；整个做完了就直接收尾。
+- 每块碎片记着拼进了哪一枚勋章，所以每枚勋章都查得到来源。"""
 import re
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, session, url_for
 
 from . import private
 from .db import connect
-from .honors import MEDALS, medal_key
-from .service import LONG_TALK, InvalidAction, act, edit_task, finish, insert_task, members_of, now, on_own, parse_deadline
+from .honors import MEDALS, PIECES, medal_key, piece_xp
+from .service import LONG_TALK, WORK_LOG, InvalidAction, act, edit_task, finish, insert_task, join_to_hand, members_of, now, on_own, parse_deadline, plain_title
 
-PIECES = 5       # 几块碎片拼成一枚勋章
+CONTRIBUTIONS = {'result': '交成果', 'log': '写进展', 'split': '拆分工', 'check': '验收'}
 PHASE = re.compile(r'\s*（第 (\d+) 期）$')
 
 
@@ -30,15 +34,15 @@ def headline(body, limit=80):
     return line if len(line) <= limit else line[:limit] + '…'
 
 
-# 手上还没拼起来的碎片（别名 p、d、t 可以在后面接条件）；任务在回收站里时先不算
+# 手上还没拼起来的碎片（别名 p、d、t 可以在后面接条件）；任务删了也还在
 LOOSE = '''FROM delivery_people p JOIN deliveries d ON d.id=p.delivery_id JOIN tasks t ON t.id=d.task_id
-    WHERE p.used=0 AND t.deleted_at IS NULL AND p.user_id=?'''
+    WHERE p.used=0 AND p.user_id=?'''
 
 
 def pieces(db, user_id, key):
     """这种勋章攒了几块碎片、再交几次拼成一枚。"""
     have = db.execute(f"SELECT COUNT(*) {LOOSE} AND t.importance||'-'||t.urgency=?", (user_id, key)).fetchone()[0]
-    have = min(have, PIECES - 1)   # 从回收站恢复的任务可能让手上多出几块，下次交的时候就拼
+    have = min(have, PIECES - 1)   # 补记的旧贡献可能多出几块，打开成就页或下次推进时就拼
     return dict(have=have, left=PIECES - have, size=PIECES)
 
 
@@ -50,28 +54,99 @@ def all_pieces(db, user_id):
 
 
 def unseen(db, user_id):
-    return db.execute(f'SELECT COUNT(*) {LOOSE} AND p.seen=0', (user_id,)).fetchone()[0]
+    return db.execute('SELECT COUNT(*) FROM delivery_people WHERE user_id=? AND seen=0', (user_id,)).fetchone()[0]
+
+
+def fresh_xp(db, user_id):
+    """还没看过的碎片带来多少经验，按勋章种类分。"""
+    return {row['key']: row['n'] * piece_xp(row['key']) for row in db.execute('''SELECT t.importance||'-'||t.urgency key,COUNT(*) n
+        FROM delivery_people p JOIN deliveries d ON d.id=p.delivery_id JOIN tasks t ON t.id=d.task_id WHERE p.seen=0 AND p.user_id=? GROUP BY 1''', (user_id,))}
+
+
+def ready(db, user_id):
+    """有没有攒齐了还没拼的碎片（升级时补的旧贡献）。"""
+    return bool(db.execute(f"SELECT 1 {LOOSE} GROUP BY t.importance,t.urgency HAVING COUNT(*)>=? LIMIT 1", (user_id, PIECES)).fetchone())
 
 
 def mark_seen(db, user_id):
     db.execute('UPDATE delivery_people SET seen=1 WHERE user_id=? AND seen=0', (user_id,))
 
 
-def record(db, task, user_id, body, people=(), final=False, via='web'):
-    """在已经开始的写事务里记一次成果，给写到的每个人发奖励；返回成果编号。"""
+def assemble(db, user_id, key=None):
+    """把攒齐的碎片拼成勋章，先攒的先拼；返回拼成几枚。"""
+    made = 0
+    for key in [key] if key else MEDALS:
+        loose = db.execute(f"""SELECT p.rowid,d.task_id,d.created_at {LOOSE} AND t.importance||'-'||t.urgency=?
+            ORDER BY d.created_at,p.rowid""", (user_id, key)).fetchall()
+        for start in range(0, len(loose) - PIECES + 1, PIECES):
+            batch = loose[start:start + PIECES]
+            task_id, at = batch[-1]['task_id'], batch[-1]['created_at']
+            stage = db.execute('SELECT COALESCE(MAX(stage),0)+1 FROM honors WHERE task_id=? AND user_id=?', (task_id, user_id)).fetchone()[0]
+            db.executemany('UPDATE delivery_people SET used=1,medal_task=?,medal_stage=? WHERE rowid=?',
+                           [(task_id, stage, row['rowid']) for row in batch])
+            db.execute('INSERT INTO honors (task_id,user_id,medal_key,awarded_at,stage) VALUES (?,?,?,?,?)', (task_id, user_id, key, at, stage))
+            made += 1
+    return made
+
+
+def assemble_all(db):
+    """每个人攒齐了还没拼的都拼好（看大家的工作量时用；本人下次来照样能收到）。"""
+    for row in db.execute('''SELECT DISTINCT user_id FROM (SELECT p.user_id FROM delivery_people p JOIN deliveries d ON d.id=p.delivery_id
+            JOIN tasks t ON t.id=d.task_id WHERE p.used=0 GROUP BY p.user_id,t.importance,t.urgency HAVING COUNT(*)>=?)''', (PIECES,)).fetchall():
+        assemble(db, row['user_id'])
+
+
+def trace(db):
+    """升级前拼好的勋章没记是哪几块：当时每攒够 5 块就拼一枚，归到最后那块的任务，照这个顺序对回去。"""
+    groups = {}
+    for row in db.execute('''SELECT p.rowid,p.user_id,d.task_id,t.importance||'-'||t.urgency key FROM delivery_people p
+            JOIN deliveries d ON d.id=p.delivery_id JOIN tasks t ON t.id=d.task_id WHERE p.used=1 ORDER BY p.rowid''').fetchall():
+        groups.setdefault((row['user_id'], row['key']), []).append(row)
+    stages = {}
+    for (user_id, _), rows in groups.items():
+        for start in range(0, len(rows) - PIECES + 1, PIECES):
+            batch = rows[start:start + PIECES]
+            place = (batch[-1]['task_id'], user_id)
+            stages[place] = stages.get(place, 0) + 1
+            db.executemany('UPDATE delivery_people SET medal_task=?,medal_stage=? WHERE rowid=?',
+                           [(place[0], stages[place], row['rowid']) for row in batch])
+
+
+def record(db, task, user_id, body='', people=(), final=False, via='web', kind='result', event_id=None):
+    """在已经开始的写事务里记一份贡献，给写到的每个人发碎片；返回编号。"""
     key, stamp = medal_key(task), now()
-    delivery = db.execute('INSERT INTO deliveries (task_id,user_id,body,final,via,created_at) VALUES (?,?,?,?,?,?)',
-                          (task['id'], user_id, body, int(final), via, stamp)).lastrowid
+    delivery = db.execute('INSERT INTO deliveries (task_id,user_id,body,final,via,created_at,kind,event_id) VALUES (?,?,?,?,?,?,?,?)',
+                          (task['id'], user_id, body, int(final), via, stamp, kind, event_id)).lastrowid
     for uid in dict.fromkeys([user_id, *people]):
         db.execute('INSERT INTO delivery_people (delivery_id,user_id,seen) VALUES (?,?,?)',
                    (delivery, uid, int(uid == user_id and via == 'web')))   # 自己在网页上交的，当场就看到碎片落下来
-        loose = db.execute(f"SELECT p.rowid {LOOSE} AND t.importance||'-'||t.urgency=? ORDER BY p.rowid", (uid, key)).fetchall()
-        if len(loose) >= PIECES:
-            db.executemany('UPDATE delivery_people SET used=1 WHERE rowid=?', [(row[0],) for row in loose[-PIECES:]])
-            stage = db.execute('SELECT COALESCE(MAX(stage),0)+1 FROM honors WHERE task_id=? AND user_id=?', (task['id'], uid)).fetchone()[0]
-            db.execute('INSERT INTO honors (task_id,user_id,medal_key,awarded_at,stage) VALUES (?,?,?,?,?)',
-                       (task['id'], uid, key, stamp, stage))
+        assemble(db, uid, key)
     return delivery
+
+
+def count_comment(path, task_id, user_id, event_id):
+    """把自己说过的一条话记成进展（短的、以前在网页上写的不会自动算）。"""
+    with connect(path, write=True) as db:
+        row = db.execute("SELECT * FROM events WHERE id=? AND task_id=? AND user_id=? AND kind='comment'", (event_id, task_id, user_id)).fetchone()
+        task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()
+        if not row or not task:
+            raise InvalidAction('只能把自己写的记成进展。')
+        if db.execute('SELECT 1 FROM deliveries WHERE event_id=? AND user_id=?', (event_id, user_id)).fetchone():
+            raise InvalidAction('这一条已经算过了。')
+        record(db, task, user_id, kind='log', event_id=event_id)
+
+
+def backfill(db):
+    """从旧记录里把以前的贡献补上：工作记录、拆过的分工、验收和退回、交过的成果。只发碎片，不动勋章。"""
+    db.execute(f"""INSERT INTO deliveries (task_id,user_id,body,via,created_at,kind,event_id)
+        SELECT e.task_id,e.user_id,'',CASE e.via WHEN 'cli' THEN 'cli' ELSE 'web' END,e.created_at,'log',e.id FROM events e WHERE {WORK_LOG} ORDER BY e.id""")
+    db.execute("""INSERT INTO deliveries (task_id,user_id,body,created_at,kind)
+        SELECT id,owner_id,'',created_at,'split' FROM tasks WHERE parent_id IS NOT NULL ORDER BY id""")
+    db.execute("""INSERT INTO deliveries (task_id,user_id,body,created_at,kind,event_id)
+        SELECT e.task_id,e.user_id,'',e.created_at,'check',e.id FROM events e WHERE e.kind='return' OR (e.kind='accept'
+            AND NOT EXISTS (SELECT 1 FROM honors h WHERE h.task_id=e.task_id AND h.user_id=e.user_id AND h.stage=0)) ORDER BY e.id""")
+    db.execute("""INSERT INTO delivery_people (delivery_id,user_id) SELECT d.id,d.user_id FROM deliveries d
+        WHERE NOT EXISTS (SELECT 1 FROM delivery_people p WHERE p.delivery_id=d.id) ORDER BY d.created_at,d.id""")
 
 
 def deliver(path, task_id, user_id, body, people=(), via='web'):
@@ -83,7 +158,7 @@ def deliver(path, task_id, user_id, body, people=(), via='web'):
         task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()
         if not task:
             raise InvalidAction('任务不存在。')
-        members = members_of(db, task_id)
+        task, members = join_to_hand(db, task, user_id, members_of(db, task_id))
         if user_id not in members or task['status'] != 'active':
             raise InvalidAction('正在一起做的人才能交成果。')
         if any(uid not in members for uid in people):
@@ -99,7 +174,7 @@ def receipt(db, task_id, user_id):
         JOIN tasks t ON t.id=d.task_id WHERE d.task_id=? AND d.user_id=? AND p.user_id=? ORDER BY d.id DESC LIMIT 1''',
                       (task_id, user_id, user_id)).fetchone()
     key = medal_key(last)
-    return dict(pieces(db, user_id, key), medal=bool(last['used']), key=key, name=MEDALS[key]['name'])
+    return dict(pieces(db, user_id, key), medal=bool(last['used']), key=key, name=MEDALS[key]['name'], xp=piece_xp(key))
 
 
 def is_checker(db, task, user_id):
@@ -112,6 +187,25 @@ def next_title(title):
     found = PHASE.search(title)
     tail = f'（第 {int(found.group(1)) + 1 if found else 2} 期）'
     return title[:found.start() if found else None][:120 - len(tail)] + tail
+
+
+def close(path, task_id, user_id, body='', credit=None):
+    """大任务整个做完了：发布者一步收尾，发勋章，不用先交再自己验收。还有人在做的分工要先等他们交。"""
+    body = (body or '').strip()
+    if len(body) > 10000:
+        raise InvalidAction('内容不能超过 10000 字。')
+    with connect(path, write=True) as db:
+        task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()
+        if not task or task['kind'] != 'team' or task['owner_id'] != user_id:
+            raise InvalidAction('只有大任务的发布者能收尾；小任务做完用「全部做完」交上去。')
+        if task['status'] != 'active':
+            raise InvalidAction('正在做的大任务才能收尾。')
+        left = db.execute("SELECT COUNT(*) FROM tasks WHERE parent_id=? AND deleted_at IS NULL AND status IN ('active','review')", (task_id,)).fetchone()[0]
+        if left:
+            raise InvalidAction(f'还有 {left} 份分工在做或等验收，先处理完；想现在就发勋章，可以收一期，没做完的转到下一期。')
+        if not settled_work(db, task_id):
+            raise InvalidAction('还没有做完的分工，也没有人交过成果，先做出一点再收。')
+        finish(db, task, user_id, body, credit, alone=on_own(task, None, members_of(db, task_id)))
 
 
 def settle(path, task_id, user_id, body, raw_deadline, credit=None, tz=None):
@@ -152,8 +246,8 @@ def settle(path, task_id, user_id, body, raw_deadline, credit=None, tz=None):
 def settled_work(db, task_id):
     """这一期做出来的东西：做完的分工数 + 交过的成果次数（包括分工里的）。"""
     return db.execute('''SELECT (SELECT COUNT(*) FROM tasks WHERE parent_id=:id AND status='done' AND deleted_at IS NULL)
-        + (SELECT COUNT(*) FROM deliveries d JOIN tasks t ON t.id=d.task_id
-           WHERE (t.id=:id OR t.parent_id=:id) AND t.deleted_at IS NULL)''', dict(id=task_id)).fetchone()[0]
+        + (SELECT COUNT(*) FROM deliveries WHERE kind IN ('result','log')
+           AND task_id IN (SELECT id FROM tasks WHERE (id=:id OR parent_id=:id) AND deleted_at IS NULL))''', dict(id=task_id)).fetchone()[0]
 
 
 # ---------------- 读 ----------------
@@ -166,11 +260,48 @@ def projects(db, viewer):
 def listing(db, task_id):
     """这个任务交过的成果，新的在前，带上每次得到碎片的人（升级前交的没有）。"""
     rows = [dict(row, people=[]) for row in db.execute('''SELECT d.*,u.name FROM deliveries d
-        JOIN users u ON u.id=d.user_id WHERE d.task_id=? ORDER BY d.id DESC''', (task_id,))]
+        JOIN users u ON u.id=d.user_id WHERE d.task_id=? AND d.kind='result' ORDER BY d.id DESC''', (task_id,))]
     found = {row['id']: row for row in rows}
     for person in db.execute('''SELECT p.delivery_id,p.user_id id,u.name FROM delivery_people p JOIN users u ON u.id=p.user_id
-            JOIN deliveries d ON d.id=p.delivery_id WHERE d.task_id=? ORDER BY p.rowid''', (task_id,)):
+            JOIN deliveries d ON d.id=p.delivery_id WHERE d.task_id=? AND d.kind='result' ORDER BY p.rowid''', (task_id,)):
         found[person['delivery_id']]['people'].append(dict(id=person['id'], name=person['name']))
+    return rows
+
+
+def tally(db, user_id):
+    """每种贡献做了几次。"""
+    found = dict(db.execute('''SELECT d.kind,COUNT(*) FROM delivery_people p JOIN deliveries d ON d.id=p.delivery_id
+        WHERE p.user_id=? GROUP BY 1''', (user_id,)).fetchall())
+    return {kind: found.get(kind, 0) for kind in CONTRIBUTIONS}
+
+
+def name_for(row, viewer, owner, secret):
+    """(标题, 能不能点开)。看别人的账时，自己看不到的私密任务和已经删掉的任务不写名字；本人的照写，只是删掉的点不开。"""
+    if row['task_id'] in secret:
+        return '私密任务', False
+    if row['deleted_at'] and viewer != owner:
+        return '已删除的任务', False
+    return plain_title(dict(title=row['title'], brief=row['brief'], kind=row['task_kind'])), not row['deleted_at']
+
+
+def ledger(db, user_id, viewer=None, limit=200, since='', until='9999'):
+    """一个人的贡献账，新的在前；viewer 是谁在看（默认本人）。每一笔都带上落在任务页的哪一条（view、anchor）和拼进了哪一枚勋章。"""
+    viewer, rows = viewer or user_id, []
+    secret = private.hidden(db, viewer) if viewer != user_id else set()
+    for row in db.execute('''SELECT d.id,d.kind,d.created_at at,COALESCE(NULLIF(d.body,''),e.body,'') body,d.event_id,e.via,LENGTH(e.body) size,
+            t.id task_id,t.title,t.brief,t.kind task_kind,t.status,t.deadline,t.deleted_at,t.importance||'-'||t.urgency key,p.medal_task,p.medal_stage
+            FROM delivery_people p JOIN deliveries d ON d.id=p.delivery_id
+            JOIN tasks t ON t.id=d.task_id LEFT JOIN events e ON e.id=d.event_id AND e.task_id=d.task_id
+            WHERE p.user_id=? AND d.created_at>=? AND d.created_at<? ORDER BY d.created_at DESC,d.id DESC LIMIT ?''', (user_id, since, until, limit)):
+        title, opens = name_for(row, viewer, user_id, secret)
+        shown = opens or viewer == user_id
+        talk = row['via'] == 'web' or not row['via'] and (row['size'] or 0) <= LONG_TALK   # 和任务页分栏的规矩一样
+        view, anchor = {'result': ('results', f"d{row['id']}"), 'check': ('results', f"e{row['event_id']}"), 'split': ('', ''),
+                        'log': ('talk' if talk else 'log', f"e{row['event_id']}")}[row['kind']]
+        rows.append(dict(id=row['id'], kind=row['kind'], label=CONTRIBUTIONS[row['kind']], at=row['at'], key=row['key'], xp=piece_xp(row['key']),
+                         line=headline(row['body'], 60) if shown and row['kind'] != 'split' and row['body'].strip() else '',
+                         title=title, task_id=row['task_id'] if opens else None, group=row['task_id'], status=row['status'], deadline=row['deadline'],
+                         view=view, anchor=anchor, medal=(row['medal_task'], row['medal_stage']) if row['medal_stage'] else None))
     return rows
 
 
@@ -180,13 +311,14 @@ def board(db, task, events, user_id):
     results += [dict(row, type='verdict') for row in events if row['kind'] in ('accept', 'return')]
     results.sort(key=lambda row: (row['created_at'], row['type'] == 'verdict', row['id']), reverse=True)
     comments, log = [], []
+    counted = {row[0] for row in db.execute('SELECT event_id FROM deliveries WHERE task_id=? AND event_id IS NOT NULL', (task['id'],))}
     for row in reversed(events):
         if row['kind'] != 'comment':
             log.append(dict(row, body=headline(row['body'], 160)) if row['kind'] in ('submit', 'return', 'accept') else row)
         elif row['via'] == 'cli' or not row['via'] and len(row['body']) > LONG_TALK:
             log.append(row)
         else:
-            comments.append(row)
+            comments.append(dict(row, counted=row['id'] in counted))
     return dict(results=results, handed=sum(row['type'] == 'delivery' for row in results), comments=comments, log=log,
                 records=sum(row['kind'] == 'comment' for row in log),
                 mine=pieces(db, user_id, medal_key(task)),
@@ -197,7 +329,7 @@ def board(db, task, events, user_id):
 def install(app):
     path = app.config['DATABASE']
     page = Blueprint('stages', __name__)
-    app.jinja_env.globals.update(piece_count=PIECES)
+    app.jinja_env.globals.update(piece_count=PIECES, piece_xp=piece_xp, contributions=CONTRIBUTIONS)
 
     @page.before_request
     def signed_in():
@@ -223,10 +355,31 @@ def install(app):
         session['task_feedback'] = dict(got, task_id=task_id, action=action)
         return redirect(url_for('detail', task_id=task_id, view='results') + '#receipt')
 
+    @page.post('/tasks/<int:task_id>/comments/<int:event_id>/count')
+    def count(task_id, event_id):
+        try:
+            count_comment(path, task_id, g.user['id'], event_id)
+        except InvalidAction as error:
+            flash(str(error), 'error')
+            return redirect(url_for('detail', task_id=task_id, view='talk') + '#talk')
+        with connect(path) as db:
+            session['task_feedback'] = dict(receipt(db, task_id, g.user['id']), task_id=task_id, action='log')
+        return redirect(url_for('detail', task_id=task_id, view='talk') + '#receipt')
+
+    @app.template_global()
+    def entry_url(row):
+        """贡献账里的一笔在任务页上的位置。"""
+        return url_for('detail', task_id=row['task_id'], view=row['view'] or None, all=1 if row['view'] in ('talk', 'log') else None,
+                       _anchor=row['anchor'] or None)
+
     @page.post('/tasks/<int:task_id>/phase')
     def phase(task_id):
         credit = [int(uid) for uid in request.form.getlist('credit') if uid.isdigit()] if request.form.get('credit_form') else None
         try:
+            if request.form.get('close'):
+                close(path, task_id, g.user['id'], request.form.get('body', ''), credit)
+                flash('大任务收尾了，勋章已经发给一起做的人。', 'success')
+                return redirect(url_for('detail', task_id=task_id))
             follow = settle(path, task_id, g.user['id'], request.form.get('body', ''), request.form.get('deadline', ''), credit, g.tz)
         except InvalidAction as error:
             flash(str(error), 'error')

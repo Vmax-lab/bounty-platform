@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS delivery_people (
  user_id INTEGER NOT NULL REFERENCES users(id),
  used INTEGER NOT NULL DEFAULT 0,
  seen INTEGER NOT NULL DEFAULT 0,
+ medal_task INTEGER,
+ medal_stage INTEGER,
  PRIMARY KEY(delivery_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS delivery_people_by_user ON delivery_people(user_id);
@@ -339,6 +341,20 @@ def initialize(path):
         if 'deliveries' not in tables:   # 成果单独记一张表：以前提交过的也列进来，不补碎片
             db.execute('''INSERT INTO deliveries (task_id,user_id,body,final,created_at)
                 SELECT task_id,user_id,body,1,created_at FROM events WHERE kind='submit' ORDER BY id''')
+        if 'medal_task' not in {row['name'] for row in db.execute('PRAGMA table_info(delivery_people)')}:
+            # 每块碎片记住拼进了哪一枚勋章，点开勋章就能查到是哪几笔
+            from .stages import trace
+            db.execute('ALTER TABLE delivery_people ADD COLUMN medal_task INTEGER')
+            db.execute('ALTER TABLE delivery_people ADD COLUMN medal_stage INTEGER')
+            trace(db)
+        if 'purged' not in task_columns:   # 彻底删除后只剩一个标题，给拿过奖励的人留着
+            db.execute('ALTER TABLE tasks ADD COLUMN purged INTEGER NOT NULL DEFAULT 0')
+        if 'kind' not in {row['name'] for row in db.execute('PRAGMA table_info(deliveries)')}:
+            # 成果表成了贡献账：写进展、拆分工、验收也记一笔，以前的从旧记录补上（只补碎片，勋章数不变）
+            from .stages import backfill
+            db.execute("ALTER TABLE deliveries ADD COLUMN kind TEXT NOT NULL DEFAULT 'result'")
+            db.execute('ALTER TABLE deliveries ADD COLUMN event_id INTEGER')
+            backfill(db)
         user_columns = {row['name'] for row in db.execute('PRAGMA table_info(users)')}
         if 'title_key' not in user_columns:
             db.execute('ALTER TABLE users ADD COLUMN title_key TEXT')

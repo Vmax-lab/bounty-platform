@@ -98,11 +98,12 @@ class ArchiveDeleteTest(unittest.TestCase):
         self.assertNotIn('test 删除验证任务', owner.get('/mine').text)
         self.assertNotIn('test 删除验证任务', worker.get('/mine').text)
         self.assertNotIn('test 删除验证任务', owner.get('/shame').text)
-        self.assertNotIn('test 删除验证任务', worker.get('/honors').text)
+        self.assertIn('test 删除验证任务', worker.get('/honors').text)   # 做过的事留着，只是点不开
+        self.assertNotIn(f'/tasks/{tid}"', worker.get('/honors').text)
         self.assertEqual(worker.get(f'/tasks/{tid}').status_code, 404)
         self.assertEqual(other.get(f'/tasks/{tid}').status_code, 404)
         with connect(self.path) as db:
-            self.assertEqual(progress.person_progress(db, 2)['total'], 0)
+            self.assertEqual(progress.person_progress(db, 2)['total'], 1)
             self.assertEqual(shame.active_count(db), 0)
             kinds = [r['kind'] for r in db.execute('SELECT kind FROM events WHERE task_id=? ORDER BY id', (tid,))]
             self.assertEqual(kinds[-1], 'delete')
@@ -162,7 +163,8 @@ class ArchiveDeleteTest(unittest.TestCase):
         self.assertIn('已彻底删除', resp.text)
 
         with connect(self.path) as db:
-            self.assertFalse(db.execute('SELECT 1 FROM tasks WHERE id IN (?,?)', (big, piece)).fetchone())
+            self.assertFalse(db.execute('SELECT 1 FROM tasks WHERE id IN (?,?) AND purged=0', (big, piece)).fetchone())
+            self.assertEqual([tuple(row) for row in db.execute('SELECT description,requirements FROM tasks WHERE id IN (?,?)', (big, piece))], [('', '')] * 2)
             self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
             # 队友的话题、手帳记录、待办完整保留，仅 task_id 置空
             topic = db.execute('SELECT id,task_id FROM topics WHERE id=?', (topic_id,)).fetchone()
@@ -171,8 +173,11 @@ class ArchiveDeleteTest(unittest.TestCase):
             self.assertEqual((topic['id'], topic['task_id']), (topic_id, None))
             self.assertEqual((note['id'], note['task_id']), (note_id, None))
             self.assertEqual((todo['id'], todo['task_id']), (todo_id, None))
-            # 孤立的名牌展示勋章已同步清理
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM featured_honors WHERE user_id=2').fetchone()[0], 0)
+            # 勋章还在，名牌上的也还在
+            self.assertEqual(progress.person_progress(db, 2)['total'], 1)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM featured_honors WHERE user_id=2').fetchone()[0], 1)
+        self.assertEqual([owner.get(f'/tasks/{task_id}').status_code for task_id in (big, piece)], [404, 404])
+        self.assertNotIn('大任务测试', owner.get('/tasks/trash').text)
         # 队友访问手帳和寄合完全正常，不报错
         self.assertEqual(worker.get('/notes').status_code, 200)
         self.assertEqual(worker.get(f'/talk/{topic_id}').status_code, 200)

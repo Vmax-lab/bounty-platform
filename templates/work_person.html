@@ -1,0 +1,53 @@
+{% extends 'base.html' %}
+{% from 'components/ui.html' import ava %}
+{% from 'components/medal.html' import medal %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/chest.html' import ribbon, ledger_row with context %}
+{% from 'components/sections.html' import tabs with context %}
+{% block title %}{{ person.name }}的工作量 · 結 YUI{% endblock %}
+{% block body_class %}page-work{% endblock %}
+{% set total = data.rows|length %}
+{% macro state(t) -%}
+{% if t.status == 'done' %}<span class="w-state done">做完了</span>{% elif t.status == 'review' %}<span class="w-state review">等验收</span>
+{%- elif t.status == 'active' %}{% if due_label(t.deadline)[0] == '已截止' %}<span class="w-state late">过期没关</span>{% else %}<span class="w-state">在做</span>{% endif %}{% elif t.status == 'open' %}<span class="w-state">还没人接</span>{% endif %}
+{%- endmacro %}
+{% block content %}
+<div class="wrap workload">
+  {{ tabs('team', 'work') }}
+  <header class="work-head one">
+    <svg class="work-deco" viewBox="0 0 420 200" preserveAspectRatio="xMaxYMid slice" aria-hidden="true"><circle cx="330" cy="36" r="64" fill="#F2B700"/><path d="M420 200H250a85 85 0 0 1 170 0Z" fill="#E54465"/><path d="M120 200 190 60 260 200Z" fill="#fff" fill-opacity=".14"/></svg>
+    <div><a class="w-back" href="{{ url_for('work.board', period=period) }}">{{ icon('arrow') }}大家的工作量</a>
+      <h1>{{ ava(person.name, person.id) }}{{ person.name }}<b class="num">{{ total }}</b><span>份小贡献</span></h1>
+      <p>{{ data.medals|length }} 枚勋章，+{{ data.xp }} 经验{% for kind, label in contributions.items() if data.tally[kind] %} · {{ label }} {{ data.tally[kind] }}{% endfor %}</p></div>
+  </header>
+  <div class="work-bar"><dl class="work-key" aria-label="花纹表示做了什么">{% for kind, label in contributions.items() %}<div>{{ ribbon(kind) }}<dt>{{ label }}</dt></div>{% endfor %}</dl>
+    <nav class="timeseg" aria-label="时间段">{% for key, label in periods.items() %}<a href="{{ url_for('work.person', user_id=person.id, period=key) }}"{% if key == period %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav></div>
+
+  {% if data.medals %}
+  <section aria-labelledby="w-medals"><h2 id="w-medals">勋章从哪来</h2>
+    {% macro proof(m) %}<li class="panel">{{ medal(m.key) }}<div>
+        <b>「{{ m.name }}」<time class="num">{{ m.at|md }}</time></b>
+        {% if m.whole %}<p>做完 {% if m.task_id %}<a href="{{ entry_url(m) }}">{{ m.title }}</a>{% else %}{{ m.title }}{% endif %}<small>{% if m.by %}{{ m.by }} 验收{% endif %}{% if m.praise %} · <q>{{ m.praise|plain|truncate(60, true, '…') }}</q>{% endif %}</small></p>
+        {% elif m.parts %}<details><summary>{{ m.parts|length }} 份小贡献拼成{{ icon('down') }}</summary><ol class="w-entries">{% for row in m.parts %}{{ ledger_row(row) }}{% endfor %}</ol></details>
+        {% else %}<p>小贡献拼成</p>{% endif %}
+      </div></li>{% endmacro %}
+    <ol class="w-proof">{% for m in data.medals[:8] %}{{ proof(m) }}{% endfor %}</ol>
+    {% if data.medals|length > 8 %}<details class="w-rest"><summary>还有 {{ data.medals|length - 8 }} 枚{{ icon('down') }}</summary><ol class="w-proof">{% for m in data.medals[8:100] %}{{ proof(m) }}{% endfor %}</ol>{% if data.medals|length > 100 %}<p class="w-older">只列最近 100 枚，全部算在上面的总数里。</p>{% endif %}</details>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if data.tasks %}
+  <section aria-labelledby="w-tasks"><h2 id="w-tasks">做了哪些事</h2>
+    <div class="w-tasks panel">
+      {% for t in data.tasks[:100] %}
+      <details{% if loop.first %} open{% endif %}><summary>{{ medal(t.key) }}<span class="w-title"><b>{{ t.title }}</b>{{ state(t) }}</span>
+        <span class="w-rack" aria-hidden="true">{% for row in t.rows[:18] %}{{ ribbon(row.kind, row.key) }}{% endfor %}{% if t.rows|length > 18 %}<i class="w-more num">+{{ t.rows|length - 18 }}</i>{% endif %}</span>
+        <strong class="num">+{{ t.xp }}</strong>{{ icon('down') }}</summary>
+        <ol class="w-entries">{% for row in t.rows[:20] %}{{ ledger_row(row, named=false) }}{% endfor %}</ol>{% if t.rows|length > 20 %}<p class="w-older">还有 {{ t.rows|length - 20 }} 笔更早的{% if t.task_id %}，<a href="{{ url_for('detail', task_id=t.task_id, view='log', all=1) }}#log">去任务页看</a>{% endif %}</p>{% endif %}</details>
+      {% endfor %}
+    </div>
+    {% if data.tasks|length > 100 %}<p class="w-older">只列最近动过的 100 件，全部算在上面的总数里。</p>{% endif %}
+  </section>
+  {% else %}<div class="empty panel"><span>{{ periods[period] }}没有记录。</span></div>{% endif %}
+</div>
+{% endblock %}

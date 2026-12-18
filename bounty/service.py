@@ -235,6 +235,29 @@ def _join(db, task, user_id):
         db.execute("UPDATE tasks SET status='active', cold=? WHERE id=?", (int(waited_days(task) >= COLD_DAYS), task['id']))
 
 
+def can_step_in(db, task, user_id, members):
+    """不用先点加入就能直接交成果：发布者，所属大任务的发布者和一起做大任务的人。人满了、大任务已经完成的照旧不行。"""
+    if user_id in members or task['status'] not in ('open', 'active') or task['team_size'] and len(members) >= task['team_size']:
+        return False
+    root = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task['parent_id'],)).fetchone() if task['parent_id'] else None
+    if root and root['status'] == 'done':
+        return False
+    return user_id == task['owner_id'] or bool(root) and (user_id == root['owner_id'] or user_id in members_of(db, root['id']))
+
+
+def join_to_hand(db, task, user_id, members):
+    """直接动手做了的人（can_step_in）交成果时自动算加入。返回最新的任务和一起做的人。"""
+    if not can_step_in(db, task, user_id, members):
+        return task, members
+    _join(db, task, user_id)
+    root = db.execute("SELECT * FROM tasks WHERE id=? AND status IN ('open','active')", (task['parent_id'],)).fetchone() if task['parent_id'] else None
+    if root:   # 和点「加入」一样：接了分工也就加入了大任务
+        _join(db, root, user_id)
+    db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+               (task['id'], user_id, 'join', '加入了，一起做。' if members else '接下了，开始做。', now()))
+    return db.execute('SELECT * FROM tasks WHERE id=?', (task['id'],)).fetchone(), members_of(db, task['id'])
+
+
 def on_own(task, parent, members):
     """只有发布者自己在做、也没有别人能验收：交上来直接算完成。"""
     return members == [task['owner_id']] and not (parent and parent['owner_id'] != task['owner_id'])
@@ -255,12 +278,15 @@ def finish(db, task, user_id, body='', credit=None, alone=False):
                    [(task['id'], uid, key, now(), bonus) for uid in people])
     db.execute("UPDATE extensions SET status='closed' WHERE task_id=? AND status='pending'", (task['id'],))
     db.execute("UPDATE tasks SET status='done' WHERE id=?", (task['id'],))
-    db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-               (task['id'], user_id, 'accept', body or '成果验收通过。', now()))
+    event = db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+                       (task['id'], user_id, 'accept', body or '成果验收通过。', now())).lastrowid
+    if user_id not in people:   # 验收也是推进；自己也拿了这枚勋章的不重复给
+        from .stages import record
+        record(db, task, user_id, kind='check', event_id=event)
     return 'done'
 
 
-def act(path, task_id, user_id, action, body='', credit=None, people=(), via='web'):
+def act(path, task_id, user_id, action, body='', credit=None, people=(), via='web', progress=False):
     """One step of a task: people join (or leave) → anyone in it submits → the publisher accepts, choosing who gets
     the medal (credit: user ids, default everyone in it), or returns it. A small task has no seat limit and claiming
     it is joining it; a big task may cap its seats. A share split off a big task is checked by whoever split it or by
@@ -309,6 +335,9 @@ def act(path, task_id, user_id, action, body='', credit=None, people=(), via='we
                 db.execute("UPDATE tasks SET status='open' WHERE id=?", (task_id,))
             body = '退出了。'
         elif action == 'submit':
+            if body:
+                task, members = join_to_hand(db, task, user_id, members)
+                status = task['status']
             if user_id not in members or status != 'active' or not body:
                 raise InvalidAction('只有一起做的人能提交，成果说明不能为空。')
             if db.execute("SELECT 1 FROM tasks WHERE parent_id=? AND deleted_at IS NULL AND status IN ('active','review')", (task_id,)).fetchone():
@@ -337,8 +366,11 @@ def act(path, task_id, user_id, action, body='', credit=None, people=(), via='we
                 raise InvalidAction('讨论内容不能为空。')
         else:
             raise InvalidAction('未知操作。')
-        db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at,via) VALUES (?,?,?,?,?,?)',
-                   (task_id, user_id, action, body, now(), via if action == 'comment' else ''))
+        event = db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at,via) VALUES (?,?,?,?,?,?)',
+                           (task_id, user_id, action, body, now(), via if action == 'comment' else '')).lastrowid
+        if action == 'return' or (action == 'comment' and (progress or via == 'cli')):   # 退回也是验收；命令行写的归在工作记录，就是进展
+            from .stages import record
+            record(db, task, user_id, kind='check' if action == 'return' else 'log', event_id=event, via=via)
 
 
 EDITABLE = {'title': '标题', 'brief': '一句话', 'place': '在哪做', 'description': '说明', 'requirements': '交付要求', 'project': '项目', 'tags': '标签', 'private': '谁能看到'}

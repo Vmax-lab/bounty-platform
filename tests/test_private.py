@@ -163,7 +163,7 @@ class PrivateTaskTest(unittest.TestCase):
         for row in self.all('SELECT id FROM tasks WHERE private=1 AND parent_id IS NULL'):
             with connect(self.path, write=True) as db:
                 archive._purge_ids(db, [row['id']])
-        self.assertEqual(len(self.all('SELECT 1 FROM tasks')), 1)
+        self.assertEqual(len(self.all('SELECT 1 FROM tasks WHERE purged=0')), 1)   # 有人得过奖励的只剩空壳，下面确认空壳也不露
         with connect(self.path, write=True) as db:
             db.execute('DELETE FROM topic_reads')
             for table in ('post_mentions', 'posts', 'topics'):

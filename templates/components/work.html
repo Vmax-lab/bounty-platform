@@ -11,16 +11,16 @@
 {# 攒了几块碎片，下一块补在哪 #}
 {% macro piece_row(state, key) -%}
 <div class="piece-row">{{ medal_pieces(key, state.have, next=true) }}
-  <div><b>「{{ medals[key].name }}」碎片 <span class="num">{{ state.have }} / {{ state.size }}</span></b><small>再交 {{ state.left }} 次拼成一枚，+{{ task_xp(key) }} 经验</small></div></div>
+  <div><b>「{{ medals[key].name }}」碎片 <span class="num">{{ state.have }} / {{ state.size }}</span></b><small>每推进一次 +{{ piece_xp(key) }} 经验，再 {{ state.left }} 次拼成一枚</small></div></div>
 {%- endmacro %}
 
 {# 成果一条：一次交付，或者一次验收 / 退回 #}
 {% macro result_item(item) -%}
 {% if item.type == 'verdict' %}
-<li class="verdict {{ item.kind }}"><em class="ev-tag {{ item.kind }}">{{ '验收通过' if item.kind == 'accept' else '退回修改' }}</em><div><span>{{ item.name }} · {{ item.created_at|date }}</span>{% if item.body != '成果验收通过。' %}{{ rich_body(item.body) }}{% endif %}</div></li>
+<li class="verdict {{ item.kind }}" id="e{{ item.id }}"><em class="ev-tag {{ item.kind }}">{{ '验收通过' if item.kind == 'accept' else '退回修改' }}</em><div><span>{{ item.name }} · {{ item.created_at|date }}</span>{% if item.body != '成果验收通过。' %}{{ rich_body(item.body) }}{% endif %}</div></li>
 {% else %}
 {% set others = item.people|rejectattr('id', 'equalto', item.user_id)|map(attribute='name')|list %}
-<li class="result">{{ ava(item.name, item.user_id) }}<div>
+<li class="result" id="d{{ item.id }}">{{ ava(item.name, item.user_id) }}<div>
   <div class="ev-meta"><b>{{ item.name }}</b>{% if others %}<span>和 {{ others|join('、') }}</span>{% endif %}{% if item.via == 'cli' %}<span class="ai-tag" title="从命令行交的">AI</span>{% endif %}{% if item.final %}<em>全部做完</em>{% endif %}
     {% if item.people %}<strong class="gain">碎片 +1</strong>{% endif %}<time>{{ item.created_at|date }}</time></div>
   {{ rich_body(item.body) }}

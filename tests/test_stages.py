@@ -75,6 +75,8 @@ class StageTest(Fixture):
 
     def test_only_people_in_an_active_task_hand_in(self):
         task = self.task()
+        with connect(self.path, write=True) as db:                    # 发布者可以直接交，这里换成别人发布的
+            db.execute('UPDATE tasks SET owner_id=3 WHERE id=?', (task,))
         for uid, body, people in ((2, '成果', []),):
             with self.assertRaises(InvalidAction):
                 stages.deliver(self.path, task, uid, body, people)
@@ -93,10 +95,10 @@ class StageTest(Fixture):
         first, second, other = self.task(2), self.task(2), self.task(2, importance='major')
         for task in (first, first, second, other, first):             # 同一种的碎片不分任务，别的种类另外攒
             stages.deliver(self.path, task, 2, '一段')
-        self.assertEqual((self.have(2), self.have(2, 'major-normal'), self.xp(2)), (4, 1, 0))
+        self.assertEqual((self.have(2), self.have(2, 'major-normal'), self.xp(2)), (4, 1, 4 * 6 + 16))   # 每一块当场就有经验
         stages.deliver(self.path, second, 2, '第五段')
         self.assertEqual((self.medals(first, 2), self.medals(second, 2), self.have(2)), ([], [1], 0))
-        self.assertEqual(self.xp(2), 30)                              # 和做完任务得到的一样
+        self.assertEqual(self.xp(2), 5 * 6 + 16)                      # 五块正好等于一枚，拼起来不多给
         with connect(self.path) as db:
             got = stages.receipt(db, second, 2)
             self.assertEqual((got['medal'], got['key'], got['left']), (True, 'standard-normal', 5))
@@ -107,16 +109,17 @@ class StageTest(Fixture):
         with client.session_transaction() as session:
             csrf = session['csrf']
         result = client.post('/honors/reveal', data={'csrf': csrf}).json
-        self.assertEqual([(a['stage'], a['xp'], a['praise']) for a in result['awards']], [(1, 30, None)])
+        self.assertEqual([(a['stage'], a['n'], a['xp'], a['praise']) for a in result['awards']], [(1, 1, 0, None)])
+        self.assertEqual(result['before']['xp'], result['after']['xp'])
         self.assertEqual(client.post('/honors/reveal', data={'csrf': csrf}).json['awards'], [])
         # 整个任务做完，那一枚照常发；提交那次也得一块碎片
         act(self.path, second, 2, 'submit', '全部做完')
         act(self.path, second, 1, 'accept', '很稳')
-        self.assertEqual((self.medals(second, 2), self.xp(2), self.have(2)), ([0, 1], 60, 1))
+        self.assertEqual((self.medals(second, 2), self.xp(2), self.have(2)), ([0, 1], 46 + 6 + 30, 1))
         result = client.post('/honors/reveal', data={'csrf': csrf}).json
         self.assertEqual([(a['stage'], a['xp'], a['praise']) for a in result['awards']], [(0, 30, '很稳')])
         page = client.get('/honors').text
-        self.assertIn('5 块碎片拼成', page)
+        self.assertIn('5 份小贡献拼成', page)
         self.assertIn('碎片 1 / 5', page)
 
     def test_a_task_can_give_more_than_one_pieced_medal(self):
@@ -169,7 +172,7 @@ class StageTest(Fixture):
         task = self.task(join_self='1')
         self.assertEqual(act(self.path, task, 1, 'submit', '做完了'), 'done')
         self.assertEqual(self.row(task)['status'], 'done')
-        self.assertEqual((self.medals(task, 1), self.xp(1), self.have(1)), ([0], 30, 1))
+        self.assertEqual((self.medals(task, 1), self.xp(1), self.have(1)), ([0], 36, 1))
         big = self.task(2, kind='team')
         share = teams.split(self.path, big, 2, dict(title='一份', tag='代码', kind='light-normal'))
         act(self.path, share, 2, 'join')
@@ -223,7 +226,7 @@ class StageTest(Fixture):
         page = self.post(ann, f'/tasks/{task}/deliver', {'body': '第一段 **完成**', 'people': '3'}).text
         self.assertIn('data-confirmed-action="deliver"', page)
         self.assertIn('得到一块「线」碎片', page)
-        self.assertIn('1 / 5，再交 4 次拼成一枚', page)
+        self.assertIn('+6 经验，1 / 5，再推进 4 次拼成一枚', page)
         self.assertIn('<strong>完成</strong>', page)
         page = self.post(bob, f'/tasks/{task}/comment', {'body': '这里怎么配环境'}).text
         talk = page[page.index('id="talk"'):page.index('id="full"')]
@@ -247,7 +250,7 @@ class StageTest(Fixture):
         stages.deliver(self.path, big, 2, '一段')
         self.assertIn('收这一期', owner.get(f'/tasks/{big}').text)
         self.assertNotIn('收这一期', ann.get(f'/tasks/{big}').text)
-        self.assertIn('次成果', ann.get('/recap').text)               # 还没有做完的任务，绘卷也有内容
+        self.assertIn('份贡献', ann.get('/recap').text)               # 还没有做完的任务，绘卷也有内容
         page = self.post(owner, f'/tasks/{big}/phase', {'deadline': '2099-01-01T10:00', 'credit_form': '1', 'credit': '2'}).text
         self.assertIn('推进基线（第 2 期）', page)
 
@@ -275,17 +278,20 @@ class StageTest(Fixture):
         with self.assertRaises(InvalidAction):
             edit_task(self.path, task, 1, {'title': '晚了'})
 
-    def test_deleting_for_good_clears_results_too(self):
+    def test_deleting_for_good_clears_the_text_and_keeps_the_reward(self):
         task = self.task(2)
         stages.deliver(self.path, task, 2, '一段')
+        unused = self.task()
         archive.soft_delete(self.path, task, 1)
-        self.assertEqual(self.have(2), 0)
+        self.assertEqual((self.have(2), self.xp(2)), (1, 6))          # 删任务不动别人得到的
         archive.restore(self.path, task, 1)
-        self.assertEqual(self.have(2), 1)
-        archive.soft_delete(self.path, task, 1)
-        archive.purge_one(self.path, task, 1)
+        for task_id in (task, unused):
+            archive.soft_delete(self.path, task_id, 1)
+            archive.purge_one(self.path, task_id, 1)
+        self.assertEqual((self.have(2), self.xp(2)), (1, 6))
         with connect(self.path) as db:
-            self.assertEqual(db.execute('SELECT (SELECT COUNT(*) FROM deliveries)+(SELECT COUNT(*) FROM delivery_people)').fetchone()[0], 0)
+            self.assertEqual([row[0] for row in db.execute('SELECT body FROM deliveries')], [''])   # 正文清掉，只留这一笔
+            self.assertFalse(db.execute('SELECT 1 FROM tasks WHERE id=?', (unused,)).fetchone())    # 没人得过奖励的彻底删
             self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
 
     def test_stage_medals_open_play_but_not_finished_counts(self):
@@ -322,9 +328,9 @@ class MigrationTest(unittest.TestCase):
                 with connect(path) as db:
                     self.assertEqual([tuple(r) for r in db.execute('SELECT task_id,user_id,medal_key,seen_at,bonus,stage FROM honors')],
                                      [(1, 2, 'standard-normal', '2026-09-05T00:00:00+00:00', 6, 0)])
-                    self.assertEqual([(d['body'], d['final'], d['people']) for d in stages.listing(db, 1)], [('旧成果', 1, [])])
-                    self.assertEqual(progress.person_progress(db, 2)['xp'], 36)
-                    self.assertEqual(stages.pieces(db, 2, 'standard-normal')['have'], 0)
+                    self.assertEqual([(d['body'], d['final'], d['people']) for d in stages.listing(db, 1)], [('旧成果', 1, [dict(id=2, name='ann')])])
+                    self.assertEqual([progress.person_progress(db, uid)['xp'] for uid in (1, 2)], [6, 42])   # 旧的提交和验收也补上一份
+                    self.assertEqual(stages.pieces(db, 2, 'standard-normal')['have'], 1)
             with connect(path, write=True) as db:                     # 退回上一版时，旧的写法还能用
                 db.execute("INSERT INTO honors (task_id,user_id,medal_key,awarded_at,bonus) VALUES (1,1,'standard-normal','2026-09-04',0)")
 

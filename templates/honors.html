@@ -4,12 +4,14 @@
 {% from 'components/medal.html' import medal, medal_pieces %}
 {% from 'components/ui.html' import ava, plate, csrf, hanko %}
 {% from 'components/team.html' import crew_art %}
+{% from 'components/chest.html' import chest_panel with context %}
 {% block title %}成就 · 結 YUI{% endblock %}
 {% block body_class %}page-honors{% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='case.js') }}" defer></script><script src="{{ url_for('static', filename='share.js') }}" defer></script>{% endblock %}
 {% block content %}
 <div class="wrap ach" {% if mailbox %}data-honor-reveal="{{ url_for('reveal_honors') }}"{% endif %}>
   {{ tabs('honors', 'honors') }}
+  {{ chest_panel(chest, awards, bits) }}
   {# 勋章柜：每种勋章站在自己的格子里，拿到几枚就叠几层；点一枚拿起来看（case.js），不开 JS 时展开看每一次获得 #}
   <section class="case{{ ' complete' if me.complete }}" id="case" aria-labelledby="case-title">
     <svg class="case-deco" viewBox="0 0 1200 420" preserveAspectRatio="xMaxYMin slice" aria-hidden="true">
@@ -45,10 +47,10 @@
           {% if got %}
           <ol class="honor-back">{% for award in got %}
             <li><span class="stamp-date" style="--c:{{ medals[key].hue }}">{{ award.awarded_at|md }}</span><b>{{ award.title }}</b>
-              <span>{% if award.stage %}{{ piece_count }} 块碎片拼成{% else %}{{ award.owner_name }} 验收{% endif %}{% if award.praise and award.praise != '成果验收通过。' %}：「{{ award.praise }}」{% endif %}{% if award.claps %} · {{ award.claps }} 次鼓掌{% endif %}</span></li>
+              <span>{% if award.stage %}{% for row in parts.get((award.task_id, award.stage), []) %}{{ row.label }}「{{ row.title }}」{{ '、' if not loop.last }}{% else %}{{ piece_count }} 份小贡献拼成{% endfor %}{% else %}{{ award.owner_name }} 验收{% endif %}{% if award.praise and award.praise != '成果验收通过。' %}：「{{ award.praise }}」{% endif %}{% if award.claps %} · {{ award.claps }} 次鼓掌{% endif %}</span></li>
           {% endfor %}</ol>
           {% else %}
-          <p class="how">完成一个{{ case[key].kind }}的任务，或者交 {{ piece_count }} 次成果就能拿到 · <a href="{{ case[key].find }}">去找 →</a></p>
+          <p class="how">完成一个{{ case[key].kind }}的任务，或者推进 {{ piece_count }} 次就能拿到 · <a href="{{ case[key].find }}">去找 →</a></p>
           {% endif %}
         </div>
       </details>
@@ -100,7 +102,7 @@
       <p class="shelf-slots sr-only">名牌上的勋章：{% for key in featured %}{{ medals[key].name }} {% endfor %}</p>
     </div>
     <div class="level-panel panel">
-      <h2 class="sec">等级<small>按工作量涨经验，啃硬骨头升得快</small></h2>
+      <h2 class="sec">等级<small>推进一步就涨，做完整个任务涨得多</small></h2>
       <div class="level-now"><b class="num">Lv.{{ me.level }}</b><span>{{ me.name }}</span></div>
       <div>
         <span class="bar" style="--p:{{ me.percent }}%;height:12px"><i></i></span>
@@ -189,7 +191,7 @@
   <section class="ach-mid">
     <div class="story panel"><h2 class="sec">最近的勋章<span>{{ awards|length }}</span></h2>
       {% if awards %}<ol>{% for award in awards[:6] %}
-        <li>{{ medal(award.medal_key) }}<div><b>{{ award.title }}</b><small>得到「{{ medals[award.medal_key].name }}」· +{{ task_xp(award.medal_key) + award.bonus }} 经验 · {% if award.stage %}{{ piece_count }} 块碎片拼成{% else %}{{ award.owner_name }} 验收{% endif %}</small></div><time class="num">{{ award.awarded_at|md }}</time></li>
+        <li>{{ medal(award.medal_key) }}<div><b>{{ award.title }}</b><small>得到「{{ medals[award.medal_key].name }}」· +{{ task_xp(award.medal_key) + award.bonus }} 经验 · {% if award.stage %}{{ piece_count }} 份小贡献拼成{% else %}{{ award.owner_name }} 验收{% endif %}</small></div><time class="num">{{ award.awarded_at|md }}</time></li>
       {% endfor %}</ol>
       {% else %}<div class="empty"><b>还没有勋章</b><span>去「发现」挑一个任务，验收通过后勋章会出现在这里。</span></div>{% endif %}
     </div>

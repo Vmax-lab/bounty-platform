@@ -155,13 +155,15 @@ def search_page(tasks, page, size):
     return group(ordered[(page - 1) * size:page * size]), page, pages
 
 
-def personal(groups, hand, mode):
-    verbs = {t['id']: t['verb'] for t in hand}
-    rows = [dict(t, bucket=key, verb=verbs.get(t['id'])) for key, tasks in groups.items() for t in tasks]
+def personal(groups, hand, mode, closing=()):
+    verbs = {t['id']: t for t in hand}
+    rows = [dict(t, bucket=key, verb=verbs.get(t['id'], {}).get('verb'), why=verbs.get(t['id'], {}).get('why', '')) for key, tasks in groups.items() for t in tasks]
     if mode == 'today':
         rows = [t for t in rows if t['verb'] == 'today']
     elif mode == 'check':
         rows = [t for t in rows if t['verb'] == 'check']
+    elif mode == 'wrap':
+        rows = [t for t in rows if t['id'] in closing]
     elif mode in groups:
         rows = [t for t in rows if t['bucket'] == mode]
     result = group(rows)

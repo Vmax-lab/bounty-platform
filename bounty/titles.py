@@ -27,11 +27,11 @@ BY_KEY = {key: dict(key=key, name=name, how=how, need=need, color=color) for key
 def counts(db, user_id):
     """Current progress toward every title for one person."""
     one = lambda sql, *args: db.execute(sql, args).fetchone()[0] or 0
-    mine = 'FROM honors h JOIN tasks t ON t.id=h.task_id WHERE h.user_id=? AND t.deleted_at IS NULL'
+    mine = 'FROM honors h JOIN tasks t ON t.id=h.task_id WHERE h.user_id=?'
     done = mine + ' AND h.stage=0'   # 数「做完几个任务」时不算阶段成果攒出来的勋章
     firsts = '''SELECT DISTINCT t.owner_id,h.user_id FROM honors h JOIN tasks t ON t.id=h.task_id
-        WHERE t.deleted_at IS NULL AND NOT EXISTS (
-            SELECT 1 FROM honors e JOIN tasks et ON et.id=e.task_id WHERE e.user_id=h.user_id AND et.deleted_at IS NULL
+        WHERE NOT EXISTS (
+            SELECT 1 FROM honors e JOIN tasks et ON et.id=e.task_id WHERE e.user_id=h.user_id
             AND (e.awarded_at<h.awarded_at OR (e.awarded_at=h.awarded_at AND e.task_id<h.task_id)))'''
     return {
         'firefighter': one(f"SELECT COUNT(*) {done} AND t.urgency='urgent'", user_id),
@@ -42,11 +42,11 @@ def counts(db, user_id):
         'praised': one(f'''SELECT COUNT(*) {done} AND (SELECT body FROM events e WHERE e.task_id=h.task_id AND e.kind='accept'
                            ORDER BY e.id DESC LIMIT 1) NOT IN ('', ?)''', user_id, DEFAULT_PRAISE),
         'applause': one('''SELECT COUNT(*) FROM claps c JOIN honors h ON h.task_id=c.task_id AND h.stage=0 JOIN tasks t ON t.id=h.task_id
-                           WHERE h.user_id=? AND t.deleted_at IS NULL''', user_id),
+                           WHERE h.user_id=?''', user_id),
         'mentor': one(f'SELECT COUNT(*) FROM ({firsts}) WHERE owner_id=? AND user_id<>?', user_id, user_id),
-        'setter': one("SELECT COUNT(*) FROM tasks WHERE owner_id=? AND status='done' AND deleted_at IS NULL", user_id),
+        'setter': one("SELECT COUNT(*) FROM tasks WHERE owner_id=? AND status='done'", user_id),
         'together': one(f"SELECT COUNT(*) {done} AND t.kind='team'", user_id),
-        'captain': one('''SELECT COUNT(*) FROM tasks t WHERE t.owner_id=? AND t.kind='team' AND t.status='done' AND t.deleted_at IS NULL
+        'captain': one('''SELECT COUNT(*) FROM tasks t WHERE t.owner_id=? AND t.kind='team' AND t.status='done'
                           AND EXISTS(SELECT 1 FROM honors h WHERE h.task_id=t.id AND h.user_id<>t.owner_id)''', user_id),
         'complete': one(f'SELECT COUNT(DISTINCT h.medal_key) {mine}', user_id),
         'oneline': one('''SELECT (SELECT COUNT(*) FROM lines_solved WHERE user_id=?)+(SELECT COUNT(*) FROM daily_lines WHERE user_id=?)

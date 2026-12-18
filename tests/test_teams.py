@@ -112,7 +112,8 @@ class TeamTaskTest(unittest.TestCase):
             got = {row['user_id']: row['medal_key'] for row in db.execute('SELECT * FROM honors WHERE task_id=?', (task,))}
             self.assertEqual(got, {1: 'major-normal', 2: 'major-normal'})
             self.assertEqual(progress.person_progress(db, 2)['xp'], 80)
-            self.assertEqual(progress.person_progress(db, 3)['xp'], 0)
+            self.assertEqual(progress.person_progress(db, 3)['xp'], 16)    # 没勾上的没有勋章，交过的那一次还在
+            self.assertEqual(progress.person_progress(db, 1)['xp'], 82)    # 拆过一份轻量分工；自己也拿了勋章，验收不另算
             self.assertEqual(self.row(spare)['parent_id'], task)   # 没人接的分工留在大任务里
             self.assertEqual(titles.counts(db, 2)['together'], 1)
             self.assertEqual(titles.counts(db, 1)['captain'], 1)

@@ -30,8 +30,16 @@ def task_xp(key):
     return base + base // 2 if urgency == 'urgent' else base
 
 
+PIECES = 5   # 几份小贡献（碎片）拼成一枚勋章
+
+
+def piece_xp(key):
+    """一份小贡献的经验：同种勋章的五分之一，当场就给，拼成勋章时不再多给。"""
+    return task_xp(key) // PIECES
+
+
 def award_xp(row):
-    """一枚勋章带来的经验；碎片拼成的和做完任务得到的一样。"""
+    """做完任务得到的那枚勋章值多少经验。"""
     return task_xp(row['medal_key']) + row['bonus']
 
 
