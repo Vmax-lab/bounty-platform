@@ -52,12 +52,13 @@
     return element.animate(frames, {duration: 300, easing: A, fill: 'none', ...options});
   }
 
-  /* ---------- 头像菜单：点外面或按 Esc 收起 ---------- */
-  const meBox = document.querySelector('.me-box');
-  if (meBox) {
-    document.addEventListener('click', event => { if (meBox.open && !meBox.contains(event.target)) meBox.open = false; });
+  /* ---------- 头像菜单、表格的筛选：点外面或按 Esc 收起 ---------- */
+  const menus = [...document.querySelectorAll('.me-box,.facet')];
+  if (menus.length) {
+    document.addEventListener('click', event => menus.forEach(menu => { if (menu.open && !menu.contains(event.target)) menu.open = false; }));
     document.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && meBox.open) { meBox.open = false; meBox.querySelector('summary').focus(); }
+      const menu = event.key === 'Escape' && menus.find(one => one.open);
+      if (menu) { menu.open = false; menu.querySelector('summary').focus(); }
     });
   }
 
@@ -609,6 +610,13 @@
       else if (say) asked.querySelector('.lib-wait b').textContent = say;
     }, 3000);
   }
+
+  // 写得太长就先不提交：提交了会被退回来，写的字就不在页面上了
+  document.querySelector('form[data-most]')?.addEventListener('submit', event => {
+    const form = event.currentTarget, note = form.querySelector('[data-too-long]');
+    note.hidden = new Blob([form.elements.body.value]).size <= Number(form.dataset.most);
+    if (!note.hidden) { event.preventDefault(); event.stopImmediatePropagation(); note.scrollIntoView({block: 'center'}); }
+  }, true);
 
   function escapeHtml(text) {
     return String(text ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));

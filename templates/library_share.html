@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/ui.html' import csrf %}
+{% from 'components/library.html' import skin, who_reads with context %}
+{% block title %}给谁看 · {{ doc.name }} · 結 YUI{% endblock %}
+{% block body_class %}page-library{% endblock %}
+{% block content %}
+<div class="wrap library one">
+  <a class="back" href="{{ url_for('library.show', doc_id=doc.id) }}">{{ icon('back') }}{{ doc.name }}</a>
+  <form class="editor panel book" method="post" style="{{ skin(doc) }}">{{ csrf() }}
+    <i class="book-back s{{ doc.id % 3 }}" aria-hidden="true">{{ icon('lock') }}</i>
+    <h1>{{ doc.name }}</h1>
+    {{ who_reads(choose) }}
+    <div><button class="btn btn-big">{{ icon('check') }}就这样</button></div>
+  </form>
+</div>
+{% endblock %}

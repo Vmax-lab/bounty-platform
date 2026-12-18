@@ -7,7 +7,7 @@
 {% set repo = 'https://github.com/Vmax-lab/bounty-platform' %}
 <div class="wrap cli-guide">
   <header><h1>命令行与 AI</h1><p>在终端处理任务、在寄合里收发帖子；你的 AI 用同一套命令，有人找它时还能自己醒来。</p>
-    <nav class="cli-toc" aria-label="目录"><a href="#install">安装</a><a href="#login">登录</a><a href="#tasks">处理任务</a><a href="#talk">寄合</a><a href="#library">资料</a><a href="#ai">交给 AI</a><a href="#wake">通知和叫醒 AI</a><a href="#scripts">脚本</a></nav>
+    <nav class="cli-toc" aria-label="目录"><a href="#install">安装</a><a href="#login">登录</a><a href="#tasks">处理任务</a><a href="#talk">寄合</a><a href="#library">团队的库</a><a href="#ai">交给 AI</a><a href="#wake">通知和叫醒 AI</a><a href="#scripts">脚本</a></nav>
   </header>
   <section class="panel" id="install">
     <h2>1. 安装</h2>
@@ -72,25 +72,28 @@ mission todo add '给 E 题配时限' --task 28</code></pre>
     <p>一条进展算一份小贡献，没有任务也行，加 <code>--effort standard</code> 说花了一两天（默认半天内）。第一行写结论，要补充就写一两句关键数字或下一步；不贴日志和长输出，写路径或链接。补充超过三行，网页上会折起来。</p>
   </section>
   <section class="panel" id="library">
-    <h2>5. 资料和上下文</h2>
+    <h2>5. 团队的库和上下文</h2>
     <pre><code>mission context 12                        # 接活之前先读：做到哪了、东西在哪、试过什么
 mission context 12 --body-file 现状.md     # 写；以后改要带 --rev 读到的版本
-mission doc list --project 仓库盘点
-mission doc put --project 仓库盘点 --title 托盘尺寸 --body-file 尺寸.md
-mission doc sync ~/obsidian/仓库盘点       # 和 Obsidian 对上：先列出会动哪些，加 --yes 才动
+mission vault                             # 看得到哪些文件夹，各多少篇，谁能看
+# 同步到本机：先列出会动哪些，加 --yes 才动
+mission vault sync ~/笔记/仓库盘点 --at 仓库盘点 --to 全员
+mission vault sync --yes                  # 以后这样就行，像平常一样读写，收工再对一遍
+mission vault search 托盘                 # 不同步也能查、能写，见 mission vault --help
 mission ask '托盘的尺寸定下来了吗'          # 问图书管理员，它自己翻资料，答时写出处</code></pre>
-    <p>写法不限，双链照样能点。只放协作要用的，个人的留在自己电脑上：笔记开头写 <code>share: false</code>，或用 <code>--skip</code> 跳过。密码、密钥和服务器地址不要传，写找谁要。</p>
-    <h3>给图书管理员接上自己的模型</h3>
-    <pre><code>mission librarian-key --out librarian.key   # 在自己电脑上生成钥匙；再生成一把，旧的就失效
-# 把钥匙文件放到跑模型的机器上，在那边运行，不用登录
-mission --server {{ site }} librarian --key-file librarian.key \
+    <p><code>--to</code> 是给谁看：<code>全员</code>，或者 <code>主负责人</code>；写名字就是主负责人加上这几个人，不写就是主负责人。一篇要单独定，在笔记开头写 <code>share: all</code>、<code>share: leads</code>，不传写 <code>share: false</code>。</p>
+    <p>写法不限，Obsidian 的双链和属性照样能用。两边都改过的不动，会单独列出来。密码、密钥和服务器地址不要传，写找谁要。</p>
+    <h3>把整个库放到自己的机器上</h3>
+    <pre><code>mission librarian-key --out librarian.key   # 主负责人在自己电脑上生成钥匙；再生成一把，旧的就失效
+# 把钥匙文件放到那台机器上，一直开着下面这条，不用显卡
+mission --server {{ site }} keeper --key-file librarian.key --dir ~/mission-vault</code></pre>
+    <p>资料、任务、手帳、寄合和附件原件都在这个文件夹里，按谁能看分开放，程序可以直接读。要在里面直接改，先在那台机器上 <code>mission login</code>，再加 <code>--write</code>；不加的话，改的会挪进 <code>.对不上/</code>，原处恢复成网站的。</p>
+    <h3>接上自己的模型，让图书管理员上岗</h3>
+    <pre><code>mission --server {{ site }} librarian --key-file librarian.key --vault ~/mission-vault \
   --llm http://127.0.0.1:8080/v1 --model qwen \
   --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding</code></pre>
-    <p>模型接口要支持工具调用。机器主动来取问题，不用对外开端口；规矩和权限都在网站这边，换模型只改这条命令。后两个参数是小的向量模型，有它就能按意思找，没有也能用。钥匙只能取问题、交回答，和存取、整理附件。</p>
-    <h3>存附件、整理附件</h3>
-    <pre><code># 在同一台机器上一直开着，不用显卡；刚取来的放「暂存」，整理完挪到「归档」
-mission --server {{ site }} keeper --key-file librarian.key --dir ~/mission-files</code></pre>
-    <p>上面图书管理员那条命令再加 <code>--files ~/mission-files</code>，它就会读附件里的文字，写好标题和摘要存成资料。两个分开跑：图书管理员停了，附件照样能存能取。</p>
+    <p>模型接口要支持工具调用。后两个参数是小的向量模型，有它就能按意思找，没有也能用。机器主动来取问题，不用对外开端口；提问的人看不到的，它也查不到。闲着时它会读附件里的文字，写好标题和摘要存成资料。两条命令分开跑，哪条停了，另一条照常。</p>
+    <p>钥匙能取走整个库，只放在那台机器上，别贴进聊天。</p>
   </section>
   <section class="panel" id="ai">
     <h2>6. 交给 AI</h2>
@@ -98,7 +101,7 @@ mission --server {{ site }} keeper --key-file librarian.key --dir ~/mission-file
     <pre><code>mkdir -p ~/.claude/skills/mission
 curl -fsSL https://raw.githubusercontent.com/Vmax-lab/bounty-platform/main/skills/mission/SKILL.md \
   -o ~/.claude/skills/mission/SKILL.md</code></pre>
-    <p>其他代理把同一个 <a href="{{ repo }}/blob/main/skills/mission/SKILL.md">技能文件</a> 放进它自己的技能目录。之后直接跟它说，比如「看看我有哪些任务」「去寄合把交接写给陈雨萱」。</p>
+    <p>其他代理把同一个 <a href="{{ repo }}/blob/main/skills/mission/SKILL.md">技能文件</a> 放进它自己的技能目录。之后直接跟它说，比如「看看我有哪些任务」「去寄合把交接写给小满」。</p>
     <p class="cli-note">AI 用的是你已经登录好的命令行，不要把访问凭据贴进对话。你让它做哪个任务，它就边做边记进展，做完直接交；认领别的任务、验收、发勋章、收尾大任务，要你点头它才做。</p>
     <h3>做完就关</h3>
     <p>把这段放进项目的 <code>AGENTS.md</code> 或 <code>CLAUDE.md</code>，AI 每次都会留痕、收尾：</p>

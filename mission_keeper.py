@@ -1,8 +1,8 @@
-"""附件保管员：在存文件的那台机器上一直跑，不用显卡，也不用登录。
+"""保管员：在存文件的那台机器上一直跑，不用显卡。管两件事：附件原件的存取，和把整个库跟网站对上（mission_vault.mirror）。
 
-机器主动去网站取，不开端口。刚取来的放在「暂存」，图书管理员整理完挪到「归档/项目/文件夹」；有人要下载原件时再送回网站。
-文件名前面都带附件编号，找的时候只认编号；文件夹里的「.网站」记着编号是哪个网站的，对不上就停下。取来的文件只存放，不打开，也不执行；写到哪里都先确认还在指定的文件夹里。"""
-import json
+机器主动去网站取，不开端口。刚取来的附件放在「暂存」，对库的时候按网站的清单挪到位；有人要下载原件时再送回网站。
+原件只有一份：文件名前面都带附件编号，找的时候只认编号；找不到就说现在找不到，不说丢了：网站手里正好还有一份的，会再给一次。
+取来的文件只存放，不打开，也不执行；写到哪里都先确认还在指定的文件夹里。"""
 import os
 import shutil
 import sys
@@ -11,19 +11,13 @@ import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:   # Windows
-    fcntl = None
-    import msvcrt
+import mission_vault
+from mission_vault import Trouble
 
 CHUNK = 96 * 1024
 SPARE = 5 * 1024 ** 3     # 磁盘至少留这么多，不够就先不取
 TRIES = 3
-
-
-class Trouble(Exception):
-    """这一个文件没办成；别的照常。"""
+EVERY = 60                # 多少秒对一次库
 
 
 def safe(name, limit=180):
@@ -37,107 +31,40 @@ def safe(name, limit=180):
 
 
 class Store:
-    """指定的那个文件夹：暂存、归档，和还没挪成的记号。"""
+    """指定的那个库。刚取来的附件在「暂存」；0.6.0 留在「归档」里的也找得到，对库时会挪走。"""
     def __init__(self, root):
         self.root = Path(root).expanduser().resolve()
-        self.waiting, self.archive = self.root / '暂存', self.root / '归档'
+        self.waiting = self.root / mission_vault.WAITING
+        self.lost = {}   # 该在这里、现在却没找到原件的：{编号: 大小}
 
     def open(self):
-        for folder in (self.waiting, self.archive):
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.waiting.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for mark in self.waiting.glob('.*.归档'):   # 0.6.0 记着要挪到哪里的，现在听网站的清单
+            mark.unlink(missing_ok=True)
         return self
 
     @contextmanager
     def hold(self):
-        """占住这个文件夹：两个保管员一起写会写坏。锁跟着进程走，退出就没了；网络盘不支持锁的就不锁。"""
-        with (self.root / '.网站').open('a+', encoding='utf-8') as self.tag:
-            try:
-                if fcntl:
-                    fcntl.flock(self.tag, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                else:
-                    self.tag.seek(1 << 20)   # 锁在内容后面，不挡着读
-                    msvcrt.locking(self.tag.fileno(), msvcrt.LK_NBLCK, 1)
-            except (BlockingIOError, PermissionError):
-                raise Trouble('已经有一个保管员在用这个文件夹了，先停掉那个。') from None
-            except OSError:
-                pass
+        """占住这个文件夹：两个保管员一起写会写坏。"""
+        with mission_vault.alone(self.root / '.网站', '已经有一个保管员在用这个文件夹了，先停掉那个。'):
             yield self
-
-    def check(self, site):
-        """编号只在一个网站的一个库里管用：换了库还往这里写，会把旧文件当成新的。第一次用就记下来。"""
-        self.tag.seek(0)
-        known = self.tag.read().strip()
-        if not known:
-            self.tag.write(site)
-            self.tag.flush()
-        elif known != site:
-            raise Trouble(f'{self.root} 是给另一个网站（或者换掉以前的数据库）存的，编号对不上，什么都没动。给 --dir 换个空文件夹；确定要接着用，就删掉里面的「.网站」再运行。')
 
     def room(self):
         return max(0, shutil.disk_usage(self.root).free - SPARE)
 
-    def inside(self, path):
-        if not path.resolve().is_relative_to(self.root):
-            raise Trouble('要放的位置不在指定的文件夹里，没有动。')
-        return path
-
     def part(self, number):
         return self.waiting / f'.{number}.part'
 
-    def mark(self, number):
-        return self.waiting / f'.{number}.归档'
-
-    def find(self, number):
-        for found in (self.waiting.glob(f'{number}-*'), self.archive.rglob(f'{number}-*')):
-            for path in found:
-                if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(self.root):
-                    return path
-        return None
-
-    def aside(self, path):
-        """编号一样、却不是这一份的：挪到「对不上」，不删，重名就加编号。"""
-        place, n = self.root / '对不上', 1
-        place.mkdir(exist_ok=True, mode=0o700)
-        while (target := place / (path.name if n == 1 else f'{path.stem} ({n}){path.suffix}')).exists():
-            n += 1
-        os.replace(path, self.inside(target))
-
-    def empty(self):
-        return not any(path.is_file() for path in (*self.waiting.glob('[0-9]*-*'), *self.archive.rglob('[0-9]*-*')))
+    def find(self, number, size=None):
+        """原件在哪。有几份时，先要大小对得上的。"""
+        found = [path for path in mission_vault.originals(self.root).get(number, []) if path.is_file()]
+        return next((path for path in found if path.stat().st_size == size), found[0] if found else None)
 
     def remove(self, number):
-        while path := self.find(number):   # 图书管理员可能正好在挪，找到没有为止
-            path.unlink(missing_ok=True)
+        while paths := mission_vault.originals(self.root, sure=True).get(number):   # 对库的可能正好在挪，找到没有为止
+            for path in paths:
+                path.unlink(missing_ok=True)
         self.part(number).unlink(missing_ok=True)
-        self.mark(number).unlink(missing_ok=True)
-
-    def plan(self, number, project, folder):
-        """记下要挪到哪里；挪不成或者中途断了，下次照着补。连记都记不下（磁盘满了）就留在暂存，编号还找得到。"""
-        try:
-            self.mark(number).write_text(json.dumps(dict(project=project, folder=folder), ensure_ascii=False), encoding='utf-8')
-        except OSError:
-            pass
-
-    def settle(self):
-        """把记了要挪的都挪好，返回没挪成的编号。"""
-        left = []
-        for mark in self.waiting.glob('.*.归档'):
-            number = mark.name.split('.')[1]
-            try:
-                try:
-                    where = json.loads(mark.read_text(encoding='utf-8'))
-                except ValueError:   # 写到一半磁盘满了：不知道放哪，就放进「未归项目」
-                    where = dict(project='', folder='')
-                path = self.find(number)
-                if path:
-                    parts = [safe(part, 120) for part in str(where['folder'] or '').replace('\\', '/').split('/') if part.strip(' .')]
-                    target = self.archive.joinpath(safe((where['project'] or '未归项目').replace('/', '-'), 120), *parts[:8])
-                    self.inside(target).mkdir(parents=True, exist_ok=True, mode=0o700)
-                    os.replace(path, target / path.name)
-                mark.unlink(missing_ok=True)
-            except (OSError, ValueError, KeyError, TypeError, Trouble):
-                left.append(number)
-        return left
 
 
 def send(call, path, handle, size, at=0):
@@ -188,8 +115,8 @@ def take(call, store, item):
     """取一个。大小对了才换成正式的名字，再告诉网站收齐了。已经有的，名字和大小都对才算取过。"""
     number, size = int(item['id']), int(item['size'])
     name = f'{number}-{safe(item["name"])}'
-    while (ready := store.find(number)) and (unicodedata.normalize('NFC', ready.name) != name or ready.stat().st_size != size):
-        store.aside(ready)
+    while (ready := store.find(number, size)) and (unicodedata.normalize('NFC', ready.name) != name or ready.stat().st_size != size):
+        mission_vault.aside(store.root, ready)
     if not ready:
         part = store.part(number)
         have = part.stat().st_size if part.exists() else 0
@@ -207,18 +134,16 @@ def take(call, store, item):
             if isinstance(error, Trouble) or getattr(error, 'exit_code', None) == 4:   # 内容不可信，或者网站不给了；断网的留着接着取
                 part.unlink(missing_ok=True)
             raise
-        os.replace(part, store.inside(store.waiting / name))
+        os.replace(part, store.waiting / name)
     call('POST', f'/keeper/{number}/stored', dict(size=size))
 
 
 def give(call, store, item):
     number, size = int(item['id']), int(item['size'])
-    path = store.find(number)
+    path = store.find(number, size)
     if not path or path.stat().st_size != size:
-        if store.empty():   # 一份都没有，多半是文件夹指错了，别告诉网站丢了
-            raise Trouble('有人要取回，但这个文件夹里什么附件都没有。看看 --dir 是不是指对了。')
-        call('POST', f'/keeper/{number}/gone', {})
-        raise Trouble('有人要取回，但没找到原件，或者它被改过。已经告诉网站；找回来以后，再点一次下载就会送。')
+        store.lost[number] = size
+        raise Trouble('有人要下载，' + ('但原件的大小变了，可能被改过' if path else '但这里没找到原件') + '。看看硬盘挂上没有、--dir 是不是指对了，找回来会接着送。')
     with path.open('rb') as handle:
         send(call, f'/keeper/{number}/bytes', handle, size, int(item.get('got') or 0))
 
@@ -229,10 +154,12 @@ def drop(call, store, number):
 
 
 def turn(call, store, say):
-    """问一次网站，把这一批办完。有人等着下载的先送。"""
-    found = call('POST', '/keeper/next', dict(room=store.room()))['data']
+    """问一次网站，把这一批附件办完。有人等着下载的先送。"""
+    here = mission_vault.originals(store.root) if store.lost else {}
+    store.lost = {number: size for number, size in store.lost.items() if all(path.stat().st_size != size for path in here.get(number, ()))}
+    found = call('POST', '/keeper/next', dict(room=store.room(), without=list(store.lost)))['data']   # 没找到的先让后面的过，找回来再送
     if found.get('site'):
-        store.check(found['site'])
+        mission_vault.claim(store.root, found['site'], found.get('stored'))
     result = dict(give=[], gone=[], fetch=[], failed=[])
     for kind, act in (('give', give), ('gone', drop), ('fetch', take)):
         for item in found.get(kind) or []:
@@ -253,8 +180,8 @@ def turn(call, store, say):
     return result
 
 
-def serve(call, root, interval=10, once=False):
-    """call 是拿着图书管理员钥匙的 Mission 连接。"""
+def serve(call, root, interval=10, once=False, member=None):
+    """call 是拿着图书管理员钥匙的 Mission 连接；给了 member（登录的成员），库里改的就用它传回网站。"""
     store, told = Store(root).open(), {}
 
     def say(key, text):
@@ -263,21 +190,25 @@ def serve(call, root, interval=10, once=False):
             print(text, file=sys.stderr, flush=True)
 
     with store.hold():
-        say('', f'保管员上岗：文件放在 {store.root}，每 {interval:g} 秒看一次。')
-        return watch(call, store, say, told, interval, once)
-
-
-def watch(call, store, say, told, interval, once):
-    while True:
-        try:
-            result = turn(call, store, say)
-            told.pop('site', None)
-        except Exception as error:
-            if getattr(error, 'exit_code', None) not in (4, 5):   # 断网、被拒就下次再来；钥匙不对要停下
-                raise
-            say('site', str(error))
-            result = dict(give=[], gone=[], fetch=[], failed=[], error=str(error))
-        if once:
-            return dict(ok=True, data=result)
-        if result['failed'] or not (result['give'] or result['gone'] or result['fetch']):
-            time.sleep(interval)
+        say('', f'保管员上岗：库在 {store.root}，每 {interval:g} 秒看一次附件，每 {EVERY} 秒对一次库。' + ('这里改的会传回网站。' if member else '这里改的不会传回网站。'))
+        synced = None
+        while True:
+            result = dict(give=[], gone=[], fetch=[], failed=[])
+            try:
+                result = turn(call, store, say)
+                if synced is None or time.monotonic() - synced >= EVERY or result['fetch'] or result['gone']:
+                    synced = time.monotonic()
+                    result['vault'] = mission_vault.mirror(call, store.root, member, bool(member))
+                    store.lost.update(result['vault'].get('lost') or {})
+                    if once and result['vault'].get('lost'):         # 跑一次就走的记不到下一次：趁网站那份还在，现在就取回来
+                        result.update({kind: result[kind] + more for kind, more in turn(call, store, say).items()})
+                told.pop('site', None)
+            except Exception as error:
+                if isinstance(error, mission_vault.Elsewhere) or not isinstance(error, (Trouble, OSError)) and getattr(error, 'exit_code', None) not in (4, 5):
+                    raise   # 断网、被拒就下次再来；文件夹或钥匙不对要停下
+                say('site', str(error))
+                result['error'] = str(error)
+            if once:
+                return dict(ok=True, data=result)
+            if result['failed'] or not (result['give'] or result['gone'] or result['fetch']):
+                time.sleep(interval)

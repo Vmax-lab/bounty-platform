@@ -1,0 +1,79 @@
+{% from 'components/icon.html' import icon %}
+{% from 'components/ui.html' import ava, csrf %}
+{# 资料页的部件。同一篇在书架、列表、树和它自己那一页上，都是同一个颜色、同一种花纹；只给部分人看的一律是墨色的书。 #}
+
+{% macro skin(doc) -%}
+{%- set hue = ['#2866B1', '#E54465', '#F2B700', '#00A27A', '#00AEE0', '#F39800'][doc.id % 6] -%}
+--c:{{ hue }};--on:{{ '#1B1D2A' if hue in ('#F2B700', '#F39800', '#00AEE0') else '#fff' }}
+{%- endmacro %}
+
+{# 列表里的一小段书脊 #}
+{% macro ridge(doc) -%}<i class="ridge s{{ doc.id % 3 }}{{ ' shut' if doc.shut }}" style="{{ skin(doc) }}" aria-hidden="true"></i>{%- endmacro %}
+
+{# 书架：一本就是一篇，越厚越高字越多，点了就打开。out 是没被筛中的，沉到架子下面 #}
+{% macro shelf(docs, limit, sun=0, hits=none) -%}
+{% set shut = docs[:limit]|selectattr('shut')|list|length %}
+<div class="shelf" style="--sun:{{ ['#F2B700', '#E54465', '#00AEE0', '#F39800'][sun % 4] }}">
+  <div class="shelf-row">{% for doc in docs[:limit] %}{% set out = hits is not none and doc.id not in hits %}<a class="spine s{{ doc.id % 3 }}{{ ' shut' if doc.shut }}{{ ' out' if out }}" href="{{ url_for('library.show', doc_id=doc.id) }}" style="{{ skin(doc) }};--h:{{ [72 + doc.size // 60, 100]|min }}%;--w:{{ [36 + doc.size // 160, 56]|min }}px;--i:{{ loop.index0 }}"{% if out %} tabindex="-1"{% endif %} aria-label="{{ doc.name }}{{ '，只给部分人看' if doc.shut }}"><i><b>{{ doc.name }}</b>{% if doc.shut %}{{ icon('lock') }}{% endif %}</i><small aria-hidden="true">{{ doc.name }}<em>{{ doc.writer }} · {{ doc.updated_at|md }}</em></small></a>{% endfor %}</div>
+  <p class="shelf-note">{{ '墨色的 ' ~ shut ~ ' 本只给部分人看' if shut else '新改的在左边' }}</p>
+</div>
+{%- endmacro %}
+
+{% macro shut_tag(doc) -%}<span class="private-tag" title="只给{{ doc.seen }}看">{{ icon('lock') }}<span>{{ '主负责人' if doc.closed else '私密' }}</span></span>{%- endmacro %}
+
+{% macro row(doc, head='', task_tag=false) -%}
+<li>{{ ridge(doc) }}<a href="{{ url_for('library.show', doc_id=doc.id) }}"><b>{% if doc.task_id and task_tag %}<em class="ev-tag">任务</em>{% endif %}{{ doc.name }}</b>{% if head %}<small>{{ head }}</small>{% endif %}</a>{% if doc.shut %}{{ shut_tag(doc) }}{% endif %}<time>{{ doc.writer }} · {{ doc.updated_at|md }}</time></li>
+{%- endmacro %}
+
+{# 文件夹树。beside 是和正在看的这一篇放在一起的几篇 #}
+{% macro branch(nodes, beside, doc_id, top=false) -%}
+<ul{% if top %} class="twigs-top"{% endif %}>{% for node in nodes %}<li{% if node.open %} class="open"{% endif %}><a class="twig" href="{{ url_for('library.board', at=node.path) }}"{% if node.here %} aria-current="{{ 'true' if doc_id else 'page' }}"{% endif %}>{% if top %}<i class="pile" aria-hidden="true"><i></i><i></i><i></i></i>{% else %}{{ icon('lock' if node.locked else 'archive') }}{% endif %}<span>{{ node.name }}</span><em class="num">{{ node.count }}</em></a>
+  {%- if node.kids %}{{ branch(node.kids, beside, doc_id) }}{% endif %}
+  {%- if node.here and beside %}<ul class="leaves">{% for doc in beside[:12] %}<li><a class="twig" href="{{ url_for('library.show', doc_id=doc.id) }}"{% if doc.id == doc_id %} aria-current="page"{% endif %}>{{ ridge(doc) }}<span>{{ doc.name }}</span></a></li>{% endfor %}{% if beside|length > 12 %}<li><a class="twig more" href="{{ url_for('library.board', at=node.path) }}">全部 {{ beside|length }} 篇</a></li>{% endif %}</ul>{% endif %}</li>{% endfor %}</ul>
+{%- endmacro %}
+
+{# 宽屏一直在左边；窄屏由 tree_button 从下面拉出来，不靠脚本 #}
+{% macro tree_panel(nodes, at='', beside=(), doc_id=none, lead=false, away=0) -%}
+<nav class="lib-tree panel" id="lib-tree" popover aria-label="文件夹">
+  <header><b>文件夹</b><button class="icon-btn" type="button" popovertarget="lib-tree" popovertargetaction="hide" aria-label="收起">{{ icon('close') }}</button></header>
+  <a class="twig all" href="{{ url_for('library.board') }}"{% if not at %} aria-current="page"{% endif %}>{{ icon('book') }}<span>全部资料</span></a>
+  {{ branch(nodes, beside, doc_id, true) }}
+  {% if lead or away %}<footer>{% if away %}<a class="twig" href="{{ url_for('library.board', shelved=1) }}">{{ icon('undo') }}<span>收起来的</span><em class="num">{{ away }}</em></a>{% endif %}{% if lead %}<a class="twig" href="{{ url_for('library.leads') }}">{{ icon('people') }}<span>主负责人名单</span></a>{% endif %}</footer>{% endif %}
+</nav>
+{%- endmacro %}
+
+{% macro tree_button() -%}<button class="btn btn-line tree-btn" type="button" popovertarget="lib-tree">{{ icon('list') }}文件夹</button>{%- endmacro %}
+
+{# 这里是哪儿：资料 / 项目 / 文件夹。link_last 是单篇页，最后一层也能点 #}
+{% macro crumbs(here, link_last=false) -%}
+<nav class="lib-path" aria-label="当前位置"><a href="{{ url_for('library.board') }}">{{ icon('back') }}资料</a>
+  {%- set parts = [here[0]] + (here[1].split('/') if here[1] else []) -%}
+  {%- for part in parts %}{% if loop.last and not link_last %}<span aria-current="page">{{ part }}</span>{% else %}<a href="{{ url_for('library.board', at=parts[:loop.index]|join('/')) }}">{{ part }}</a>{% endif %}{% endfor %}</nav>
+{%- endmacro %}
+
+{# 一个属性值：认得出是进度的，用任务那套圆点 #}
+{% macro value(text) -%}{% set tone = prop_tone(text) %}{% if tone %}<span class="st {{ tone }}"><i></i>{{ prop_text(text) }}</span>{% else %}{{ prop_text(text) }}{% endif %}{%- endmacro %}
+
+{# 给谁看：和私密任务是同一个选人的样子。选了「主负责人」才露出名单，不靠脚本 #}
+{% macro who_reads(choose) -%}
+<div class="field who-sees who-reads" id="who"><span>给谁看</span>
+  <div class="place-pick"><label class="chip"><input type="radio" name="to" value="all"{% if not choose.closed %} checked{% endif %}>全员</label><label class="chip"><input type="radio" name="to" value="leads"{% if choose.closed %} checked{% endif %}>{{ icon('lock') }}主负责人</label></div>
+  {% if choose.beyond %}<small class="field-note beyond">这里用到了私密任务里的内容，存下来主负责人都看得到。</small>{% endif %}
+  {% if choose.older %}<small class="field-note older">改成全员，前面的 {{ choose.older }} 个旧版也会一起公开。</small>{% endif %}
+  <div class="who-list"><small class="field-note">要再给谁看，就点上谁。没点到的人，哪里都看不到它。</small>
+    <div class="tag-pick assign-pick">{% for person in choose.people if person.id in choose.always %}<label class="chip" title="{{ '主负责人' if person.id in choose.leads else '写它的人' }}，一直看得到"><input type="checkbox" checked disabled>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}{% for person in choose.people if person.id not in choose.always %}<label class="chip"><input type="checkbox" name="people" value="{{ person.id }}"{% if person.id in choose.picked %} checked{% endif %}>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div></div>
+</div>
+{%- endmacro %}
+
+{# 台灯和书堆：图书管理员在的时候灯亮着 #}
+{% macro lamp() -%}
+<svg class="lib-art" viewBox="0 0 300 220" aria-hidden="true">
+  <path class="glow" d="M150 64 296 220H4Z"/><circle class="lamp" cx="150" cy="54" r="34"/>
+  <g class="stack"><rect x="66" y="178" width="168" height="26" rx="4" fill="#E54465"/><rect x="84" y="152" width="140" height="26" rx="4" fill="#00AEE0"/><rect x="74" y="126" width="128" height="26" rx="4" fill="#fff"/><path d="M92 139h62" stroke="#1B1D2A" stroke-width="5" stroke-linecap="round"/><circle cx="206" cy="165" r="5" fill="#fff"/><path d="M84 191h16m10 0h16m10 0h16" stroke="#fff" stroke-width="5" stroke-linecap="round"/></g>
+</svg>
+{%- endmacro %}
+
+{# 在等回答：三本书轮流抬起来 #}
+{% macro wait_books() -%}<span class="wait-books" aria-hidden="true"><i></i><i></i><i></i></span>{%- endmacro %}
+
+{% macro grid_icon() -%}<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M10 10v9"/></svg>{%- endmacro %}

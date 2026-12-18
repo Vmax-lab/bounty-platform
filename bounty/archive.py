@@ -99,7 +99,7 @@ def _purge_ids(db, task_ids):
     有人靠它拿过勋章或碎片的，留一个只有标题的空壳（purged），勋章、经验和贡献账都不动。附件跟着删。"""
     if not task_ids:
         return 0
-    from . import attach
+    from . import attach, librarian, vault
     seen = set(task_ids)
     # 收集随大任务关联的子分工
     placeholders = ','.join('?' * len(seen))
@@ -116,6 +116,7 @@ def _purge_ids(db, task_ids):
     secret = [row[0] for row in db.execute(f'''SELECT t.id FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
         WHERE r.private=1 AND t.id IN ({marks})''', all_ids)]
     closed = ','.join('?' * len(secret))
+    shown = vault.seen(db, None, [*(('task', task_id) for task_id in all_ids), *(('doc', row[0]) for row in db.execute(f'SELECT id FROM docs WHERE task_id IN ({marks})', all_ids))])
     for task_id in secret:
         db.execute('UPDATE topics SET only_for=? WHERE task_id=?',
                    (',' + ','.join(str(person['id']) for person in people(db, task_id)) + ',', task_id))
@@ -146,6 +147,7 @@ def _purge_ids(db, task_ids):
     # 先删子分工再删父任务，避免自引用外键 parent_id 冲突
     db.execute(f'DELETE FROM tasks WHERE id IN ({marks}) AND parent_id IS NOT NULL', gone)
     db.execute(f'DELETE FROM tasks WHERE id IN ({marks}) AND parent_id IS NULL', gone)
+    librarian.let_go(db, vault.gone(db, shown))
     return len(all_ids)
 
 

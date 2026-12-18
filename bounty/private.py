@@ -52,7 +52,7 @@ def choose(db, task_id, private, viewers=()):
 
 
 def install(app):
-    """登在登录检查之后：看不到的任务，连同它下面的每个动作，都按不存在处理。"""
+    """登在登录检查之后：看不到的任务和没有的任务，连同它下面的每个动作，回的都一样。"""
     @app.before_request
     def only_for_chosen():
         guard(app.config['DATABASE'])
@@ -62,5 +62,5 @@ def guard(path):
     task_id = (request.view_args or {}).get('task_id')
     if task_id is not None and g.get('user'):
         with connect(path) as db:
-            if not can_see(db, g.user['id'], task_id):
+            if not can_see(db, g.user['id'], task_id) or not db.execute('SELECT 1 FROM tasks WHERE id=?', (task_id,)).fetchone():
                 abort(404, description='任务不存在，或者没有开放给你。')

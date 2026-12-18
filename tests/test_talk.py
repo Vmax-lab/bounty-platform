@@ -24,7 +24,7 @@ class Fixture(unittest.TestCase):
         self.path = str(Path(self.temp.name) / 'business.sqlite3')
         self.app = create_app({'TESTING': True, 'DATABASE': self.path, 'SECRET_KEY': 'test-only'})
         with connect(self.path, write=True) as db:
-            db.executemany("INSERT INTO users(name,password) VALUES (?, '!')", [('林夕',), ('陈雨',), ('陈雨萱',), ('路人',)])
+            db.executemany("INSERT INTO users(name,password) VALUES (?, '!')", [('阿青',), ('小满',), ('小满子',), ('路人',)])
         self.web = {uid: self.login(uid) for uid in (1, 2, 3, 4)}
         self.tokens = {uid: self.issue(uid) for uid in (1, 3)}
         self.api = self.app.test_client()
@@ -69,10 +69,10 @@ class Fixture(unittest.TestCase):
 
 class WebTest(Fixture):
     def test_naming_reaches_the_inbox_and_reading_clears_it(self):
-        response = self.post(1, '/talk', title='图论模板的接口', body='接口改好了，@陈雨萱 剩下的边界样例交给你', to=['4'])
+        response = self.post(1, '/talk', title='图论模板的接口', body='接口改好了，@小满子 剩下的边界样例交给你', to=['4'])
         self.assertEqual(response.status_code, 302)
         topic = int(response.headers['Location'].rsplit('/', 1)[1])
-        # @陈雨萱 按最长的名字匹配，不会顺带点到「陈雨」
+        # @小满子 按最长的名字匹配，不会顺带点到「小满」
         self.assertEqual((self.badge(1), self.badge(2), self.badge(3), self.badge(4)), (0, 0, 1, 1))
         page = self.web[3].get(f'/talk/{topic}').text
         self.assertIn('post fresh', page)
@@ -138,7 +138,7 @@ class APITest(Fixture):
         tid_topic = topic['topic']['id']
         self.assertEqual(topic['topic']['task_id'], tid)
         self.assertTrue(topic['posts'][0]['ai'])
-        self.assertEqual(topic['posts'][0]['to'], [{'id': 3, 'name': '陈雨萱'}])
+        self.assertEqual(topic['posts'][0]['to'], [{'id': 3, 'name': '小满子'}])
         self.assertIn('经 AI', self.web[3].get(f'/talk/{tid_topic}').text)
         box = self.call('/inbox', uid=3)
         self.assertEqual(box['items'], [])   # 网页上读过就算读过
@@ -235,7 +235,7 @@ class CLITest(Fixture):
     def test_watch_runs_the_command_with_posts_on_stdin(self):
         topic = self.call('/talk', data={'title': '找人', 'body': '在吗'}, status=201)['topic']['id']
         cursor = self.call('/inbox', uid=3)['cursor']
-        self.call(f'/talk/{topic}/posts', data={'body': '@陈雨萱 帮我看一下'}, status=201)
+        self.call(f'/talk/{topic}/posts', data={'body': '@小满子 帮我看一下'}, status=201)
         seen = []
 
         def run(command, shell, input, text):
@@ -245,7 +245,7 @@ class CLITest(Fixture):
             code, _, err = self.command('watch', '--after', str(cursor), '--run', 'my-agent --wake', uid=3)
         self.assertEqual(code, 130)
         self.assertEqual(seen[0][0], 'my-agent --wake')
-        self.assertEqual(seen[0][1]['data']['items'][0]['last']['preview'], '@陈雨萱 帮我看一下')
+        self.assertEqual(seen[0][1]['data']['items'][0]['last']['preview'], '@小满子 帮我看一下')
         self.assertIn('寄合来了', err)
 
     def test_schema_lists_talk_commands(self):

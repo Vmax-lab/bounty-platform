@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from bounty import archive, attach, cleanup, librarian, library, nearby, teams
+from bounty import archive, attach, cleanup, librarian, library, teams, vault
 from bounty.db import connect, initialize
 from bounty.service import InvalidAction, act, edit_task
 from tests import test_api_cli
@@ -79,7 +79,9 @@ class Fixture(test_api_cli.Fixture):
             db.execute(f"UPDATE attachments SET {','.join(f'{key}=?' for key in values)} WHERE id=?", (*values.values(), file_id))
 
     def next(self, room=10 ** 9):
-        return self.machine('/keeper/next', dict(room=room))
+        found = self.machine('/keeper/next', dict(room=room))
+        self.stored = found.pop('stored')
+        return found
 
     @property
     def idle(self):
@@ -595,18 +597,14 @@ class FilingTest(Fixture):
     def test_the_document_follows_the_task_when_it_turns_private(self):
         task, file_id, doc_id = self.file('托盘独一无二 42 厘米', '独一无二', project='秘密仓库')
         other = library.save(self.path, 3, '看 [[独一无二]]', '别的', '公开项目')
-        nearby.index(self.path, librarian.holdings, 'e1')
-        with connect(self.path) as db:
-            self.assertIn(('doc', doc_id), [item['ref'] for item in librarian.holdings(db)])
+        room = lambda: {(kind, number): place for kind, number, place, *_ in self.machine('/vault/list')['entries']}['doc', doc_id]
+        self.assertEqual(room(), '全员')
         self.make_private(task)
         with connect(self.path) as db:
-            self.assertNotIn(('doc', doc_id), [item['ref'] for item in librarian.holdings(db)])
-            self.assertNotIn('42', librarian.search(db, ['独一无二'])[0].replace('看 [[独一无二]]', ''))
-            self.assertIn('没有公开', librarian.read(db, f'资料 {doc_id}')[0])
+            self.assertEqual((room(), vault.rooms(db, 2), vault.rooms(db, 3)), ('点名/1-2', ['全员', '点名/1-2'], ['全员']))
             self.assertIsNone(library.get(db, doc_id, 3))
             self.assertEqual((library.links(db, library.get(db, other, 3), 3), attach.of_doc(db, doc_id, 3)), ([], []))
             self.assertIsNotNone(library.get(db, doc_id, 2))
-        self.assertNotIn(doc_id, [piece['id'] for piece in nearby.index(self.path, librarian.holdings, 'e1')['pieces']])
         self.ask('GET', f'/docs/{doc_id}', 3, status=404)
         self.assertEqual([doc['id'] for doc in self.ask('GET', '/docs', 3)['docs']], [other])
         for rev in (None, 1):
@@ -635,9 +633,9 @@ class FilingTest(Fixture):
 
     def test_an_answer_that_quotes_it_is_put_away_too(self):
         task, _, doc_id = self.file('托盘 42 厘米', project='仓库')
-        ask = lambda question, **more: librarian.ask(self.path, 3, question, **more)
-        first = ask('多大')
+        first = librarian.ask(self.path, 1, '多大')
         librarian.next_ask(self.path)
+        librarian.step(self.path, first, [dict(say='读', refs=[['doc', doc_id]])])
         librarian.answer(self.path, first, f'独门尺寸 42 [资料 {doc_id}]')
         with self.browser.session_transaction() as session:
             session['user_id'] = 3
@@ -645,11 +643,10 @@ class FilingTest(Fixture):
         self.assertIn('独门尺寸', page())
         self.make_private(task)
         self.assertNotIn('独门尺寸', page())
-        self.assertIn('收起来了', page())
+        self.assertEqual(self.browser.get(f'/library/asks/{first}').status_code, 404)
         self.assertNotIn('独门尺寸', self.browser.get(f'/library/new?ask={first}').text)
-        self.assertNotIn('独门尺寸', json.dumps(self.ask('GET', f'/asks/{first}', 3), ensure_ascii=False))
-        ask('还有呢', after=first)
-        self.assertNotIn('独门尺寸', json.dumps(librarian.next_ask(self.path), ensure_ascii=False))
+        self.ask('GET', f'/asks/{first}', 3, status=404)
+        self.assertIn('独门尺寸', json.dumps(self.ask('GET', f'/asks/{first}', 1), ensure_ascii=False))   # 自己问的还在
         self.make_private(task, private=False)
         self.assertIn('独门尺寸', page())                                    # 又公开了就还在
         self.make_private(task)

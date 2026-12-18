@@ -25,6 +25,7 @@ html:not([data-motion="off"]) .bundle .piece.on{animation:assemble 640ms var(--a
 .timeseg .medal{width:18px;height:18px}
 .frow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
 .search{display:flex;align-items:center;gap:8px;flex:1;min-width:200px;height:42px;padding:0 16px;border-radius:999px;background:var(--paper);color:var(--faint)}
+.search:focus-within{outline:2px solid var(--blue);outline-offset:2px}
 .search svg{width:18px;height:18px;flex:none}
 .search input{border:0!important;box-shadow:none!important;background:none;padding:0!important;height:100%;min-width:0}
 .frow select{width:auto;height:42px;border-radius:999px;border:0;padding:0 34px 0 16px;font-weight:700;font-size:13px}

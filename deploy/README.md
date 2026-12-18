@@ -45,13 +45,54 @@ Docker 网络内检查实际镜像、数据库升级、业务计数、健康与�
 请求写入，保留当前数据并报错，先核对新写入，禁止拿旧备份直接覆盖。身份、GPU 平台和节点
 均不参与。日常备份定时器不处理这里的回退资料，维护者按需要保留最近可用的回退版本。
 
-恢复访问之后尽量往前修，不要退到没有附件功能的版本：旧代码不知道资料来自哪个附件，任务改成私密后，
-由它的附件整理成的资料会重新对所有成员可见。一定要退，先查有没有这样的资料，有就不要恢复访问：
+## 升级到 0.7.0（团队的库）
+
+1. 照常发布。启动时自动补上：资料能不能全员看、点了谁、主负责人名单、正文里的链接。任务和资料两张表会照原样重建一次，
+   只为了删掉以后编号不再给别的内容用；原来的编号和内容不变。重复启动没关系，第一次资料多时多等几秒。升级前的资料和问答都还是全员能看。
+2. 定主负责人。他们看得到资料库里只给主负责人的全部资料，也能换图书管理员的钥匙；没定之前，钥匙换不了。
+   TA 要先登录过一次网站，名字写网页上显示的那个（来自统一账号）：
+
+   ```sh
+   docker exec bounty-platform python manage.py leads 阿青 小满   # 整份换掉；有重名时写编号，例如 '#3'
+   docker exec bounty-platform python manage.py leads             # 看现在是谁
+   ```
+
+   之后名单里的人在网页或命令行里自己改，不用再上服务器。名单改成别人、里面没有自己也可以，但不能清空。
+3. 更新存文件的机器上的 `mission`，再重启 `keeper` 和 `librarian`。没更新的取不到问题，会看到「太旧，请先更新」，
+   问题留在队里，不算试过。原来的钥匙照旧能用。
+
+## 不能直接退回旧版
+
+旧代码打得开新库，但不认识「只给主负责人」，会把这些资料和用到它们的问答给所有成员看；更早的、没有附件功能的版本，
+还会把私密任务的附件整理出来的资料放出来。恢复访问前的失败由发布程序自动换回旧镜像和旧库，不受影响。
+恢复访问之后尽量往前修。一定要退，先停站，查有没有这样的内容：
 
 ```sql
+SELECT id FROM docs WHERE closed=1;
+SELECT DISTINCT a.id FROM asks a, json_tree('[' || a.trail || ',' || a.sources || ']') j   -- 用到过这些资料的问答
+WHERE j.type='array' AND json_extract(j.value,'$[0]')='doc'
+  AND NOT EXISTS (SELECT 1 FROM docs d WHERE d.id=json_extract(j.value,'$[1]') AND d.closed=0);
 SELECT a.doc_id FROM attachments a JOIN tasks t ON t.id=a.task_id JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
-WHERE a.doc_id IS NOT NULL AND (r.private=1 OR t.deleted_at IS NOT NULL);
+WHERE a.doc_id IS NOT NULL AND (r.private=1 OR t.deleted_at IS NOT NULL);   -- 只有退到没有附件功能的版本才要看
 ```
+
+三条都是空的可以直接退。有内容就先备份整个库并单独留好，再从要给旧版用的那份里拿掉它们，然后才恢复访问：
+
+```sql
+PRAGMA foreign_keys=ON;
+BEGIN;
+CREATE TEMP TABLE shut AS SELECT id FROM docs WHERE closed=1;   -- 退到没有附件功能的版本时，把上面第三条的也加进来
+CREATE TEMP TABLE hide AS SELECT DISTINCT a.id FROM asks a, json_tree('[' || a.trail || ',' || a.sources || ']') j
+ WHERE j.type='array' AND json_extract(j.value,'$[0]')='doc' AND NOT EXISTS (SELECT 1 FROM docs d WHERE d.id=json_extract(j.value,'$[1]') AND d.closed=0);
+DELETE FROM doc_revs WHERE doc_id IN (SELECT id FROM shut);
+DELETE FROM docs WHERE id IN (SELECT id FROM shut);
+UPDATE asks SET answer='这条回答先收起来了。',sources='[]',trail='[]' WHERE id IN (SELECT id FROM hide);
+COMMIT;
+VACUUM;
+```
+
+以后升回新版，从那份备份里把拿掉的资料补回来。退回期间存文件的机器和图书管理员先停掉，不然机器上的库会跟着清单变。
+新版里超过 20000 字的资料，旧版看得到但改不了。
 
 ## CI 离线构建输入
 

@@ -231,38 +231,59 @@ mission work --user 5 --period term      # 一个人的每一笔，和每枚勋�
 
 `--json` 时，一个人的结果里 `medals[].sources` 是拼成这枚勋章的五份小贡献，`whole` 为真表示做完整个任务得的；`entries` 是最近 200 笔，`entries_total` 是总数。看不到的私密任务标题写成「私密任务」，`task_id` 为空。命令行的周和月按 UTC 算，网页按各自当地时间算。
 
-## 资料库和任务上下文
+## 团队的库
 
-放协作要用的资料，所有成员和他们的 AI 都能读、能改。写法不限，文件夹和双链照 Obsidian 的来。个人笔记、草稿和原始日志留在自己电脑上。
+放协作要用的资料：文件夹加 Markdown，双链和开头的属性照 Obsidian 的来。最省事的用法是把要用的文件夹同步到自己电脑上，平常怎么写就怎么写。
+
+### 把文件夹同步到本机
+
+```bash
+mission vault sync ~/笔记/仓库盘点 --at 仓库盘点 --to 全员        # 先列出会动哪些，什么都不动
+mission vault sync ~/笔记/仓库盘点 --at 仓库盘点 --to 全员 --yes  # 看过没问题再真的动，设置也记下来
+mission vault sync --yes                                       # 以后：把记住的都对一遍
+mission vault sync ~/团队的库 --at /                            # 最外层每个文件夹是一个项目
+```
+
+- `--at` 写项目，或者项目里的一个文件夹（`仓库盘点/现场`）。本地改的传上去，队友改的拿回来，子文件夹照原样；在哪边改名、挪位置，另一边跟着改。
+- `--to` 是新传的给谁看：`全员`，或者 `主负责人`；写名字就是主负责人加上这几个人，例如 `--to 小满 老周`。不写就是主负责人。已经在线上的不会因为同步改掉。
+- 一篇笔记要单独定，在开头的属性里写 `share: all`（全员）、`share: leads`（主负责人）或 `share: false`（不传）。认不出的写法先不传。要传给更多人的笔记里有只给部分人看的那篇的内容（改名又改了内容、复制、拆开、盖在别的名字上都算），会先停下来：弄混了就把名字改回去，真要给就写明 `share`。不想传也不想拿的文件夹或笔记用 `--skip 名字`，可以写几次。
+- 两边都改过的不动，会告诉你怎么看线上那一版；并好后加 `--mine` 用本机的，线上的旧版还能找回。线上有同名、内容不同的也不动，本机那篇换个名字，或者把内容并进去；线上那篇看得到的人更多时，`--mine` 也不会直接换掉它。改成了另一篇已有的名字也不动，换个名字再来。
+- 本机删掉的只提醒，不收线上的；想拿回来，`--forget` 断开再重新对一次。线上收起来的、不再给你看的，本机那份留着，以后也不再传。
+- 空的、太长的、有密码或公网地址的、文件名不是正常文字的不传，会说明是哪一篇、第几行。只对 `.md`，图片不传。
+- 对应关系记在 `~/.config/mission/library.json`，不往笔记里写东西。换 `--at` 之前先 `--forget`；它只是不再对这个文件夹，两边的东西都不动。断了网再运行一次就接着来。
+
+### 直接在库里读写
+
+```bash
+mission vault                                  # 看得到哪些文件夹，各多少篇，谁能看
+mission vault ls 仓库盘点/现场                   # 加 --shelved 看收起来的
+mission vault read 仓库盘点/现场/托盘尺寸 12       # 写位置或编号，一次可以几篇；--rev 3 看旧版
+mission vault search 托盘 --at 仓库盘点
+mission vault table 仓库盘点 --where 状态:在做 --sort=-updated_at   # 按笔记开头的属性排成表，写 status 也行
+mission vault write 仓库盘点/现场/托盘尺寸 --body-file 尺寸.md --to 全员   # 新写一篇
+mission vault write 12 --rev 4 --body-file 尺寸.md                   # 改：说清是在第几版上改的
+mission vault move 12 --at 巡检小车/测量 --title 托盘大小
+mission vault share 12 仓库盘点/现场 --to 全员      # 写文件夹就把里面的都改了
+mission vault put-away 12                      # 收起来，不删；--back 放回来
+mission leads                                  # 主负责人是谁；--set 名字 … 整份换掉
+```
+
+- 谁能看只有两档，加点名：**全员**；**主负责人**，也就是主负责人、写它的人和点了名的人。能改给谁看的是写它的人和主负责人，看得到的人都能改正文。一次改几篇时，有一篇你不能改，就都不动，会说是哪一篇。改成全员时，前面的旧版也一起公开。看不到的当作没有这一篇。
+- 主负责人看得到资料库里只给主负责人的全部资料，名单里的人能改名单。私密任务的上下文和附件整理出来的那篇跟着任务走，主负责人也不例外。
+- `vault write` 新写的不带 `--to` 就是主负责人；改已有的不带就不动。
+- 正文最多 60000 字。改的时候版本对不上会被拒绝：先读最新的，把改动并进去再传。旧版留最近 30 份，超过了先去掉同一个人十分钟内接着存的。
+- 像密码、密钥、私钥和公网地址的行会被拒收，只告诉你第几行。这个检查拦不全，上传前自己也要看一遍。局域网地址可以写。
+- `[[名字]]`、`[[文件夹/名字|别名]]` 和指向别的笔记的相对链接，在网页上能点；每篇下面列出哪些资料提到它。改名以后，别处写的旧名字不会自动改，会列出是哪几篇。
+- 以前的 `mission doc list|show|put|sync|shelve|restore` 还能用，`doc put` 新写的和以前一样给全员看；新的都写在 `mission vault` 里。
+
+### 任务上下文
 
 ```bash
 mission context 28                               # 读：这件事和它所属大任务的上下文、项目有哪些资料
 mission context 28 --body-file 现状.md            # 第一次写；以后改要带 --rev <读到的版本>
-mission doc list --project 仓库盘点 --q 托盘
-mission doc show 12                              # 加 --rev 3 看旧版
-mission doc put --project 仓库盘点 --title 托盘尺寸 --body-file 尺寸.md    # 加 --folder 放进文件夹
-mission doc put --id 12 --rev 4 --body-file 尺寸.md   # 改：说清是在第几版上改的
-mission doc shelve 12 | restore 12               # 收起来和放回来，不删
 ```
 
-- `[[名字]]`、`[[文件夹/名字|别名]]` 和指向别的笔记的相对链接，在网页上能点；每篇下面列出哪些资料提到它。重名时同一个项目、同一个文件夹的优先，分不清就只显示名字。图片不上传。
-- 正文最多 20000 字；`task show` 会一起带上下文和资料目录。
-- 改的时候版本对不上会被拒绝：先读最新的，把改动并进去再传，免得两个 AI 互相盖掉。旧版留最近 30 份。
-- 像密码、密钥、私钥和公网地址的行会被拒收，只告诉你第几行。这个检查拦不全，上传前自己也要看一遍。局域网地址可以写。
-- 任务上下文的可见范围和任务一样；项目资料所有成员都能看。收一期时上下文抄到下一期，任务彻底删除时一起删。
-
-### 和 Obsidian 对上
-
-```bash
-mission doc sync ~/obsidian/仓库盘点 --skip 日志      # 先列出会动哪些，什么都不动
-mission doc sync ~/obsidian/仓库盘点 --skip 日志 --yes  # 看过没问题再真的动
-mission doc sync --yes                             # 以后：把记住的文件夹都对一遍
-```
-
-- 一个文件夹对一个项目，默认用文件夹的名字，`--project` 可以另写。本地改的传上去，队友改的拿回来，子文件夹照原样。
-- 不想传的：`--skip` 写名字，或在笔记开头的属性里写 `share: false`。空的、太长的、有密码或公网地址的不传，会说明原因。上传前先在本机查。
-- 两边都改过的不动，会告诉你怎么看线上那一版；并好后加 `--mine` 用本地的，线上的旧版还能找回。本地删掉的只提醒，不收线上的。
-- 对应关系记在 `~/.config/mission/library.json`，不往笔记里写东西。`--forget` 不再对这个文件夹。
+可见范围和任务一样。`task show` 会一起带上上下文和资料目录。收一期时上下文抄到下一期，任务彻底删除时一起删。
 
 ### 附件
 
@@ -288,65 +309,83 @@ mission ask '托盘的尺寸定下来了吗' --project 仓库盘点    # 等回�
 mission ask '谁量的' --after 31                      # 接着上一问问
 ```
 
-图书管理员自己查：一个问题换几种说法搜，读原文，顺着链接往下翻，最多查 10 轮。能查的有资料、任务（连同上下文、成果和进展）、手帳和寄合。写了 `--project` 就先看这个项目，别的项目里很相关的也会带上；哪些项目有关，从互相的链接、提到的名字和内容看出来，不用登记。每条结论写出处，说法有新旧时以新的为准，查不到就直说，并指出可以问谁。它只读，什么都不改。
+图书管理员自己查：一个问题换几种说法搜，读原文，顺着链接往下翻，最多查 10 轮。你看得到的资料、任务（连同上下文、成果和进展）、手帳和寄合它都能查，你看不到的它也看不到。写了 `--project` 就先看这个项目，别的项目里很相关的也会带上；哪些项目有关，从互相的链接、提到的名字和内容看出来，不用登记。每条结论写出处，说法有新旧时以新的为准，查不到就直说，并指出可以问谁。它只读，什么都不改。
 
-问题和回答所有成员都能看，所以私密任务和只自己看的手帳不会给它。它也会看错，要紧的事点开出处核对。
+问答别人也能看。查的时候用到了只给部分人看的内容，那就只有同样看得到它们的人才看得到这段问答，接着往下问的也一样；问的项目别人看不到，或者还没答完，别人也看不到。只给自己看的手帳不给它。问题里别写不想让别人看到的事。它也会看错，要紧的事点开出处核对。
 
 ### 接上自己的模型
 
-图书管理员是网站自带的，不占成员账号，凭一把专用钥匙干活。先在自己电脑上生成钥匙：
+它在自己的机器上查：那台机器放着整个库，凭一把专用钥匙和网站对上。主负责人先在自己电脑上生成钥匙：
 
 ```bash
 mission librarian-key --out librarian.key    # 存进文件，不显示；再生成一把，旧的马上失效
 ```
 
-把这个文件放到有模型的那台机器上，运行下面这条，它就上岗。那台机器不用登录：
+把这个文件放到有模型的那台机器上，运行下面这条，它就上岗。那台机器不用登录，`--vault` 是库放在哪：
 
 ```bash
 mission --server https://mission.example.test librarian --key-file librarian.key \
-  --llm http://127.0.0.1:8080/v1 --model qwen
+  --llm http://127.0.0.1:8080/v1 --model qwen --vault ~/mission-vault
 ```
 
 要让它按意思找，再加一个小的向量模型：
 
 ```bash
 mission --server https://mission.example.test librarian --key-file librarian.key \
-  --llm http://127.0.0.1:8080/v1 --model qwen \
+  --llm http://127.0.0.1:8080/v1 --model qwen --vault ~/mission-vault \
   --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding
 ```
 
 - 大家各写各的，同一件事说法不同、也没有互相链接。有了向量模型，搜的时候两种说法都找得到，资料页上还会自动列出「内容相近的」资料、任务、手帳和寄合，只当线索，不一定有关。
-- 它闲着的时候把新写的和改过的内容一批批算好，有人提问就先让开。Mission 只存每段文字的编码，不改正文。私密任务和只自己看的手帳不算。
+- 它闲着的时候把新写的和改过的内容一批批算好，有人提问就先让开。编码存在库里每个房间的 `.找/`，删了会重新算。网站只记哪两份相近。
 - 向量接口用 OpenAI 兼容的 `/embeddings`（llama.cpp 加 `--embeddings --pooling last`）。试过 Qwen3-Embedding-0.6B，模型约 640 MB，显存不到 3 GB。换 `--embed-model` 会全部重算，所以几台机器要用同一个。向量模型没开或者坏了，照旧按字搜。
 
-### 存附件、整理附件
+### 机器上的库
 
-附件由保管员取来存好。它不用显卡，和图书管理员用同一把钥匙，两个分开跑：显卡让出去、图书管理员停了，附件照样能存能取。
+保管员把整个库放在这台机器的一个文件夹里，每分钟和网站对一次，也负责取来和送回附件。它不用显卡，和图书管理员用同一把钥匙，两个分开跑：图书管理员停了，库和附件照样是新的。
 
 ```bash
-mission --server https://mission.example.test keeper --key-file librarian.key --dir ~/mission-files
+mission --server https://mission.example.test keeper --key-file librarian.key --dir ~/mission-vault
 ```
 
-图书管理员那条命令再加上 `--files ~/mission-files`（和 `--dir` 写同一个文件夹），就会顺手整理附件：先答问题，再整理附件，最后才算编码。
+```text
+~/mission-vault/
+  全员/仓库盘点/现场/托盘尺寸.md        资料
+  全员/仓库盘点/现场/附件/12-标定板.pdf  附件原件，和整理出来的那篇放在一起
+  全员/任务/  手帳/  寄合/             从 Mission 生成，改了不算
+  主负责人/…                         只给主负责人的
+  点名/3-7/…                        正好给这几个编号的人的
+  每个房间的 .目录.json               哪个文件是哪一篇、第几版、谁写的
+  暂存/                             刚取来、还没归位的附件
+  .对不上/                          两边不一样时，本机那份留在这里
+```
 
-- 刚取来的在 `暂存/`，整理完挪到 `归档/<项目>/<文件夹>/`；没有文字的和像有密码的不整理，直接放进 `归档/<项目>/`。文件名前面是附件编号，别改，找的时候靠它。要备份就备份整个文件夹。
-- 磁盘剩不到 5 GB 就先不取，清出地方会接着取。断了从已有的大小接着传，大小对上了网站才删自己那份。
-- 一个文件夹只给一个网站用，同时只能跑一个保管员，靠里面的 `.网站` 认。换了网站或数据库就换个空文件夹。编号一样、名字或大小对不上的旧文件挪到 `对不上/`，不删。
-- 有人要下载而这里没找到原件时，网站只标「没找到」。硬盘挂回来以后，再点一次下载就会送。
+- 这台机器上的程序可以直接读。文件夹按谁能看分开，给谁看一改，文件就挪到对应的地方。
+- 要在库里直接改，先在这台机器上 `mission login`，保管员再加 `--write`：改的、新写的、改名的会用这个身份传回网站，新文件给谁看由它放在哪个房间定。没归到项目文件夹里的、放在房间外面的、像有密码的，还有里面带着别的房间那篇内容的，都留在原处，会说明原因；真要给这个房间的人看，就在开头写明 `share: all` 或 `share: leads`。两边都改过就用网站的，本机那份放进 `.对不上/`。
+- 不加 `--write`，在库里改的会挪进 `.对不上/`，原处恢复成网站的。在库里删文件不算删，会恢复；不要了用 `mission vault put-away`。
+- 附件的文件名前面是编号，别改，找的时候靠它。`附件/` 里编号开头的 `.md` 当原件，不当笔记；日期开头的是笔记。附件原件只有这一份，网站取走后就不留了，要备份就备份整个文件夹。
+- 有人要下载而这里没找到原件时，保管员会说一声，网页上一直是「正在取回」；硬盘挂回来以后会自动送。原件没了或者大小不对、网站手里正好还有一份的，会再取一次，坏的那份放进 `.对不上/`。
+- 磁盘剩不到 5 GB 就先不取附件，清出地方会接着取。断了从已有的大小接着传，大小对上了网站才删自己那份。
+- 一个文件夹只给一个网站用，同时只能跑一个保管员，靠里面的 `.网站` 认。换了网站或数据库就换个空文件夹。附件早就取来过、文件夹却是空的，多半是硬盘没挂上，会停下来不动；确定要从头来，就照提示自己建 `.网站`。
+- 从 0.6.0 升级：`--dir` 还写原来那个文件夹，`归档/` 和 `暂存/` 里的原件会自己挪到位，不用搬。
+- `--interval` 是多久看一次附件，默认 10 秒；`--once` 只看一次就退出。
+- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_vault.py`、`mission_find.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
+
+图书管理员也会顺手整理附件：先答问题，再整理附件，最后才算编码。
+
 - 附件只存放和抽文字，不执行。抽文字时限制解压大小，读不了的当没有文字。`pdftotext` 没装，PDF 就只存原件。
 - 模型只写标题、文件夹、摘要和要点；写错了让它重来一次，还不行就放回去，最多试三次。模型没开或正在加载时先不取，不算次数。
-- `--interval` 是多久看一次，默认 10 秒；`--once` 只看一次就退出。
-- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
 
 ### 其他要知道的
 
-- 规矩、工具和权限都在 Mission 里，这条命令只在网站和模型之间转手，也不执行模型说的命令；本机文件只读 `--files` 指的那个文件夹。网站更新了，它不用跟着更新；换模型只改这条命令。
+- 谁能看由网站定。每个问题单独开一个子进程去查，只打开提问的人能看的那几个房间，不能写，也不能联网；它不执行模型说的命令。这层限制要 Linux 的 Landlock，没有就只查全员能看的，并在回答里写明。
+- 答题前会先和网站对一遍，刚收回去的内容查不到。这台机器上的 `mission` 太旧时取不到问题，更新了再启动；问题留在队里。
 - 机器主动来取问题，Mission 不连这台机器，也不需要对外开端口。
 - 模型接口用 OpenAI 兼容的 `/chat/completions`，要支持工具调用（llama.cpp 加 `--jinja`，vLLM 和 SGLang 要打开对应的工具解析）。
 - `--llm` 只收本机地址；模型在别的机器上要加 `--remote-llm`，资料会发过去。
 - `--budget` 是一次对话最多多少字，默认 90000，超过就先收起最早查到的；`--think` 让模型先想再答；`--interval` 是没有问题时多久看一次，默认 10 秒；`--once` 处理一个就退出。
 - 模型出错时问题马上放回去重排，10 分钟没动静也会放回去，最多试三次。
-- 钥匙只能取问题、查大家都能看的内容、交回答，和存取、整理附件，别的接口都用不了；成员自己的登录也不能替它交回答。钥匙不要贴进对话或寄合，丢了就重新生成一把。
+- 钥匙能取走整个库，只给主负责人和那台机器。它只能对库、取问题、交回答和存取附件，别的接口都用不了；成员自己的登录也不能替它交回答。不要贴进对话或寄合，丢了就重新生成一把。
 
 ## AI 和脚本约定
 
@@ -403,16 +442,21 @@ mission task create --input - --json < task.json
 | `GET /work` | 工作量：period 为 week/month/term/all，可选 user_id 看一个人的每一笔和勋章来源 |
 | `POST /tasks/{id}/extensions/{move}` | move 为 ask/approve/reject/push，字段 deadline、body |
 | `POST /tasks/{id}/pieces` | 拆分工：title、note、tag、kind，可选 brief、place、deadline |
-| `GET/POST /docs` | 资料：查（project、q、task_id、shelved）；保存：body，新写带 project、title（可选 folder）或 task_id，改带 id、rev |
+| `GET /docs` | 资料列表，不带正文：project、at（`项目/文件夹`）、q、task_id、shelved；每篇带 closed、seen_by（谁能看） |
+| `POST /docs` | 保存：body（长的可以换成 body_gz，gzip 后 base64），新写带 project、title（可选 folder）或 task_id，改带 id、rev；给谁看 to（all 或 leads）、people（编号），新写不带就是全员，改旧的不带就不动 |
+| `POST /docs/read` | 一次读几篇：ids 最多 100 个，返回 docs 和没装下的 more |
+| `POST /docs/share`、`POST /docs/{id}/move` | 改给谁看：ids、to、people；换位置或改名：project、folder、title |
+| `GET /docs/table` | 按属性列表：at、where（`键:值`，可以几个）、sort；返回 columns、rows、choices |
+| `GET/POST /leads` | 主负责人名单；POST 的 ids 整份换掉 |
 | `GET /docs/{id}`、`POST /docs/{id}/shelve` | 读一篇和它的旧版列表（rev 看旧版）；收起来或放回来（away） |
 | `GET /docs/rules` | 上传前在本机检查用的规则：字数上限、像密码和公网地址的写法 |
 | `GET/POST /asks`、`GET /asks/{id}` | 问图书管理员：question，可选 project、after（接着哪一问）；返回状态 waiting/doing/done/failed、查过什么 trail 和出处 sources |
-| `POST /docs/index` | 跑向量模型的机器用：交回算好的编码 done，返回下一批段落 pieces 和还剩几段 left |
-| `POST /asks/next`、`POST /asks/{id}/step`、`/release`、`/answer` | 跑模型的机器用：取一个问题（返回 messages、tools）；替它查（calls，返回 results 和还能不能再查 more）；放回去；交回答（answer、model） |
+| `POST /vault/list`、`/vault/read`、`/vault/alike` | 存文件的机器用：清单（known 是上次的 mark，没变只回 same）；取正文（want 最多 100 个，没装下的在 more）；交回哪两份相近（pairs） |
+| `POST /asks/next`、`POST /asks/{id}/step`、`/release`、`/answer` | 跑模型的机器用：取一个问题（vault=1，返回 question、rooms、before 和 turn，后面几步都要带上 turn）；报进度和用到了哪几份（did，返回还能不能再查 more）；放回去；交回答（answer、model），again 表示用到的内容刚改了谁能看，要重来。放久了又给了别人的，原来那个再交不收 |
 | `POST /attachments`、`POST /attachments/{id}/bytes?at=N` | 传附件：先报 name、size，返回 id、got、chunk；再一块块传（`application/octet-stream`，一块最多 96 KB），位置对不上返回 409 和 got，从 got 接着传 |
 | `GET /attachments/{id}`、`GET /attachments/{id}/bytes?at=N`、`POST /attachments/{id}/want` | 状态；取一块（响应头 `X-Size` 是总大小）；原件不在网站时请机器送回来，返回 here、keeper（机器在不在） |
 | `DELETE /attachments/{id}`、`POST /attachments/{id}/restore`、`POST /tasks/{id}/attachments` | 删掉、恢复；给已有的任务补附件（ids）。`POST /tasks` 和 `/pieces` 也收 `attachments`（编号列表） |
-| `POST /keeper/next`、`GET/POST /keeper/{id}/bytes`、`POST /keeper/{id}/stored`、`/gone` | 存文件的机器用：问有什么要取、要送、要删（room 是还能放多少字节）；取和送；收齐了；删掉了 |
+| `POST /keeper/next`、`GET/POST /keeper/{id}/bytes`、`POST /keeper/{id}/stored`、`/gone` | 存文件的机器用：问有什么要取、要送、要删（room 是还能放多少字节，without 是现在找不到原件、先跳过的编号）；取和送；收齐了；删掉了 |
 | `POST /filing/next`、`POST /filing/{id}/text`、`/done`、`/release` | 整理附件用：取一个；交摘录 text 和全文字数 total，返回 messages、tools；交 title、folder、summary、points，返回 doc_id；放回去 |
 | `POST /tasks/{id}/clap` | 鼓掌 |
 | `GET /news` | 新动静；`after` 填上次的 `cursor`，返回 items（寄合）、notices（任务、到期、手帳）和新的 cursor |

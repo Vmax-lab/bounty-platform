@@ -2,50 +2,81 @@
 {% from 'components/icon.html' import icon %}
 {% from 'components/ui.html' import csrf %}
 {% from 'components/sections.html' import tabs with context %}
-{% block title %}资料 · 結 YUI{% endblock %}
+{% from 'components/library.html' import shelf, ridge, row, shut_tag, tree_panel, tree_button, crumbs, value, lamp, wait_books, grid_icon with context %}
+{% set place = (loc[1].split('/')[-1] if loc[1] else loc[0]) if loc else '' %}
+{% block title %}{{ place or '资料' }} · 結 YUI{% endblock %}
 {% block body_class %}page-library{% endblock %}
-{% set hues = ['#2866B1', '#E54465', '#F2B700', '#00A27A', '#00AEE0', '#F39800', '#1B1D2A'] %}
 {% block content %}
 <div class="wrap library">
   {{ tabs('team', 'library') }}
-  <header class="lib-head{{ ' awake' if online }}">
-    <svg class="lib-art" viewBox="0 0 300 220" aria-hidden="true">
-      <path class="glow" d="M150 64 296 220H4Z"/><circle class="lamp" cx="150" cy="54" r="34"/>
-      <g class="stack"><rect x="66" y="178" width="168" height="26" rx="4" fill="#E54465"/><rect x="84" y="152" width="140" height="26" rx="4" fill="#00AEE0"/><rect x="74" y="126" width="128" height="26" rx="4" fill="#fff"/><path d="M92 139h62" stroke="#1B1D2A" stroke-width="5" stroke-linecap="round"/><circle cx="206" cy="165" r="5" fill="#fff"/><path d="M84 191h16m10 0h16m10 0h16" stroke="#fff" stroke-width="5" stroke-linecap="round"/></g>
-    </svg>
+  <header class="lib-head{{ ' awake' if online }}{{ ' slim' if loc or query or shelved }}">
+    {{ lamp() }}
     <form class="lib-ask" method="post" action="{{ url_for('library.put_question') }}">{{ csrf() }}
       <h1>问图书管理员</h1>
-      <p>{% if online %}它自己翻资料、任务、手帳和寄合，写明出处；问答大家都看得到{% else %}现在不在，问题会先排着{% endif %}</p>
-      <div class="lib-line"><input name="question" required maxlength="1000" placeholder="比如：托盘的尺寸定下来了吗" aria-label="问题">
-        {% if project %}<input type="hidden" name="project" value="{{ project }}">{% endif %}<button class="btn">问</button></div>
+      <p>{% if loc or query or shelved %}{{ '问答大家都看得到，私有的除外' if online else '不在，先排着。问答大家都看得到' }}{% else %}{{ '它自己翻资料、任务、手帳和寄合。' if online else '现在不在，问题会先排着。' }}问答大家都看得到，用到私有资料的除外{% endif %}</p>
+      <div class="lib-line"><input name="question" required maxlength="1000" placeholder="{{ '问「' ~ loc[0] ~ '」的事' if loc else '比如：托盘的尺寸定下来了吗' }}" aria-label="问题">
+        {% if loc and loc[0] != '未归项目' %}<input type="hidden" name="project" value="{{ loc[0] }}">{% endif %}<button class="btn">问</button></div>
     </form>
   </header>
 
-  {% if asks and not query and not shelved and project is none %}
-  <section aria-labelledby="lib-asked"><h2 id="lib-asked">最近问过的</h2>
-    <ol class="lib-asks panel">{% for item in asks %}<li><a href="{{ url_for('library.question', ask_id=item.id) }}"><b>{{ item.question|truncate(60, true, '…') }}</b>{% if item.more %}<em>接着问了 {{ item.more }} 次</em>{% endif %}
-      <small>{% if item.state == 'done' %}{{ item.answer|plain|truncate(80, true, '…') }}{% elif item.state == 'failed' %}没答上来{% elif item.state == 'doing' %}在翻资料{% else %}还在排队{% endif %}</small></a><time>{{ item.created_at|date }}</time></li>{% endfor %}</ol>
-  </section>
-  {% endif %}
-
   <div class="lib-bar">
-    <form method="get" action="{{ url_for('library.board') }}" role="search"><label class="search">{{ icon('search') }}<input type="search" name="q" value="{{ query }}" placeholder="搜资料" aria-label="搜资料"></label>{% if project is not none %}<input type="hidden" name="project" value="{{ project }}">{% endif %}</form>
-    {% if project is not none or shelved or query %}<a class="btn btn-line" href="{{ url_for('library.board') }}">看全部</a>{% endif %}
-    <a class="btn" href="{{ url_for('library.new', project=project or none) }}">{{ icon('plus') }}写一篇</a>
+    {{ tree_button() }}
+    <form method="get" action="{{ url_for('library.board') }}" role="search"><label class="search">{{ icon('search') }}<input type="search" name="q" value="{{ query }}" placeholder="{{ '在「' ~ place ~ '」里搜' if loc else '搜资料' }}" aria-label="搜资料"></label>{% if loc %}<input type="hidden" name="at" value="{{ at }}">{% endif %}</form>
+    <a class="btn" href="{{ url_for('library.new', at=at or none) }}">{{ icon('plus') }}写一篇</a>
   </div>
 
-  {% for name, docs in groups %}
-  <section class="shelf-box panel" aria-label="{{ name or '未归项目' }}">
-    <div class="spines" aria-hidden="true" style="--sun:{{ ['#F2B700', '#E54465', '#00AEE0', '#F39800'][loop.index0 % 4] }}"><div>{% for doc in docs[:10] %}<i style="--c:{{ hues[doc.id % 7] }};--h:{{ [52 + doc.size // 120, 100]|min }}%;--w:{{ [20 + doc.size // 250, 46]|min }}px;--i:{{ loop.index0 }}" class="s{{ doc.id % 3 }}"></i>{% endfor %}</div></div>
-    <div class="shelf-docs"><h2>{% if name %}<a href="{{ url_for('library.board', project=name) }}">{{ name }}</a>{% else %}未归项目{% endif %}<span class="num">{{ docs|length }}</span></h2>
-      {% if brief > docs|length or brief > 1000 %}{% set sets = folders(docs) %}{% else %}{% set sets = [('', docs[:brief])] %}{% endif %}
-      {% for folder, some in sets %}{% if folder %}<h3>{{ icon('list') if folder == '上下文' else icon('archive') }}{{ '任务的上下文' if folder == '上下文' else folder }}</h3>{% endif %}
-      <ol>{% for doc in some %}<li><i style="--c:{{ hues[doc.id % 7] }}"></i><a href="{{ url_for('library.show', doc_id=doc.id) }}"><b>{% if doc.task_id and folder != '上下文' %}<em class="ev-tag">任务</em>{% endif %}{{ doc.name }}</b><small>{{ doc.head }}</small></a><time>{{ doc.writer }} · {{ doc.updated_at|date }}</time></li>{% endfor %}</ol>{% endfor %}
-      {% if docs|length > brief %}<a class="btn btn-line btn-sm" href="{{ url_for('library.board', project=name) }}">看全部 {{ docs|length }} 篇</a>{% endif %}</div>
-  </section>
-  {% else %}
-  <div class="empty panel">{% if query %}<b>没有找到</b><span>换个词试试，或者问图书管理员。</span>{% elif shelved %}<b>没有收起来的</b>{% else %}<b>还没有资料</b><span>随便怎么写，别人用得上就行；也能从 Obsidian 传上来。密码和服务器地址别写。</span>{% endif %}</div>
-  {% endfor %}
-  {% if away and not shelved %}<a class="lib-away" href="{{ url_for('library.board', shelved=1) }}">{{ icon('archive') }}收起来的 {{ away }} 篇</a>{% endif %}
+  <div class="lib-body">
+    <aside class="lib-side">{{ tree_panel(tree, at or ('-' if query or shelved else ''), lead=lead, away=away) }}
+      {% if asks %}<section class="lib-asked" aria-labelledby="lib-asked"><h2 id="lib-asked">最近问过的</h2>
+        <ol class="lib-asks panel">{% for item in asks %}<li><a href="{{ url_for('library.question', ask_id=item.id) }}"><b>{% if item.closed %}{{ icon('lock') }}{% endif %}{{ item.question }}</b>
+          <small>{% if item.state == 'done' %}{% if item.more %}接着问了 {{ item.more }} 次{% else %}{{ item.answer|plain|truncate(40, true, '…') }}{% endif %}{% elif item.state == 'failed' %}没答上来{% else %}{{ wait_books() }}{{ '在翻资料' if item.state == 'doing' else '还在排队' }}{% endif %}</small></a></li>{% endfor %}</ol></section>{% endif %}
+    </aside>
+
+    <div class="lib-main">
+      {% if loc and not query %}
+      <section class="lib-place panel" aria-label="{{ place }}">
+        {{ crumbs(loc) }}
+        <div class="place-h"><h2>{{ place }}</h2><span class="num">{{ grid.rows|length ~ ' / ' ~ inside|length if grid and where else inside|length }}</span>
+          {% if papers and not shelved %}<nav class="timeseg" aria-label="看法"><a href="{{ url_for('library.board', at=at) }}"{% if not grid %} aria-current="page"{% endif %}>{{ icon('list') }}列表</a><a href="{{ url_for('library.board', at=at, view='table') }}"{% if grid %} aria-current="page"{% endif %}>{{ grid_icon() }}表格</a></nav>{% endif %}</div>
+        {% if inside %}{{ shelf(stand, spines, loc[0]|length, grid.rows|map(attribute='id')|list if grid and where else none) }}{% endif %}
+
+        {% if grid %}
+        {% set sorted_by = sort.lstrip('-') %}
+        <div class="picks" role="group" aria-label="筛选">
+          {% for item in where %}<a class="chip on" href="{{ here_url(where=where|reject('equalto', item)|list) }}" aria-label="去掉条件 {{ prop_name(item.split(':', 1)[0]) }} {{ prop_text(item.split(':', 1)[1]) }}">{{ prop_name(item.split(':', 1)[0]) }} · {{ prop_text(item.split(':', 1)[1]) }}{{ icon('close') }}</a>{% endfor %}
+          {% for column in grid.columns if 1 < grid.choices.get(column, [])|length <= 12 and column not in used %}<details class="facet" name="facet"><summary class="chip">{{ prop_name(column) }}{{ icon('down') }}</summary><div>{% for choice in grid.choices[column] %}<a href="{{ here_url(where=where + [column ~ ':' ~ choice]) }}">{{ value(choice) }}</a>{% endfor %}</div></details>{% endfor %}
+        </div>
+        {% if grid.rows %}
+        {% macro head(key, label) %}<th scope="col" role="columnheader"{% if sorted_by == key %} aria-sort="{{ 'descending' if sort[:1] == '-' else 'ascending' }}"{% endif %}><a href="{{ here_url(sort='-' ~ key if sort == key else key) }}">{{ label }}{{ icon('down') }}</a></th>{% endmacro %}
+        <div class="sheet-box"><table class="sheet-table" role="table"><thead role="rowgroup"><tr role="row">{{ head('name', '名字') }}{% for column in grid.columns %}{{ head(column, prop_name(column)) }}{% endfor %}{{ head('updated_at', '改过') }}</tr></thead>
+          <tbody role="rowgroup">{% for doc in grid.rows[:most] %}<tr role="row"><th scope="row" role="rowheader">{{ ridge(doc) }}<a href="{{ url_for('library.show', doc_id=doc.id) }}"><b>{{ doc.name }}</b>{% if doc.folder and doc.folder != loc[1] %}<small>{{ doc.folder }}</small>{% endif %}</a>{% if doc.shut %}{{ shut_tag(doc) }}{% endif %}</th>
+            {% for column in grid.columns %}{% set cell = doc.props.get(column) %}<td role="cell" data-name="{{ prop_name(column) }}"{% if not cell %} class="none"{% endif %}>{% for one in ([cell] if cell is string else cell or []) %}<a href="{{ here_url(where=(where + [column ~ ':' ~ one])|unique|list) }}" title="只看这一样的">{{ value(one) }}</a>{% endfor %}</td>{% endfor %}
+            <td role="cell" class="when" data-name="改过"><time>{{ doc.writer }} · {{ doc.updated_at|md }}</time></td></tr>{% endfor %}</tbody></table></div>
+        {% if grid.rows|length > most %}<div><a class="btn btn-line btn-sm" href="{{ here_url(all=1) }}">看全部 {{ grid.rows|length }} 篇</a></div>{% endif %}
+        {% else %}<div class="empty"><b>没有这样的</b><a class="btn btn-line btn-sm" href="{{ here_url(where=[]) }}">去掉条件</a></div>{% endif %}
+        {% else %}
+        <div class="shelf-docs">{% for part in groups %}
+          {% if part.name %}<h3><a href="{{ url_for('library.board', at=part.path) }}">{{ icon('archive') }}{{ part.name }}<span class="num">{{ part.docs|length }}</span></a></h3>{% endif %}
+          <ol>{% for doc in part.docs[:cap] %}{{ row(doc, heads[doc.id]) }}{% endfor %}</ol>
+          {% if part.docs|length > cap %}<a class="btn btn-line btn-sm" href="{{ url_for('library.board', at=part.path, all=1 if part.path == at else none, shelved=1 if shelved else none) }}">看全部 {{ part.docs|length }} 篇</a>{% endif %}
+        {% else %}<div class="empty"><b>这里还没有资料</b><span>写一篇就有了。</span></div>{% endfor %}</div>
+        {% endif %}
+      </section>
+
+      {% else %}
+      {% if query or shelved %}<div class="place-h"><h2>{{ '「' ~ query ~ '」' if query else '收起来的' }}</h2><span class="num">{{ inside|length }}</span><a class="btn btn-line btn-sm" href="{{ url_for('library.board', at=at or none) }}">{{ icon('close') }}{{ '不搜了' if query else '回书架' }}</a></div>{% endif %}
+      {% for part in groups %}
+      <section class="shelf-box panel" aria-label="{{ part.name }}">
+        <div class="place-h"><h2><a href="{{ url_for('library.board', at=part.path) }}">{{ part.name }}</a></h2><span class="num">{{ part.docs|length }}</span>
+          {% if part.kids and not query and not shelved %}<nav class="kids" aria-label="{{ part.name }}的文件夹">{% for kid in part.kids %}<a class="chip" href="{{ url_for('library.board', at=kid.path) }}">{{ icon('lock' if kid.locked else 'archive') }}{{ kid.name }}<em class="num">{{ kid.count }}</em></a>{% endfor %}</nav>{% endif %}</div>
+        {{ shelf(part.docs, spines, loop.index0) }}
+        <div class="shelf-docs"><ol>{% for doc in part.docs[:cap] %}{{ row(doc, heads[doc.id], true) }}{% endfor %}</ol>
+          {% if part.docs|length > cap and not query and not shelved %}<a class="btn btn-line btn-sm" href="{{ url_for('library.board', at=part.path) }}">看全部 {{ part.docs|length }} 篇</a>{% endif %}</div>
+      </section>
+      {% else %}
+      <div class="empty panel">{% if query %}<b>没有找到</b><span>换个词试试，或者问图书管理员。</span>{% elif shelved %}<b>没有收起来的</b>{% else %}<b>还没有资料</b><span>随便怎么写，别人用得上就行。密码和服务器地址别写。</span>{% endif %}</div>
+      {% endfor %}{% endif %}
+    </div>
+  </div>
 </div>
 {% endblock %}
