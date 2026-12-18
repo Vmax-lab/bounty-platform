@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import unquote
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for, jsonify
 from werkzeug.security import check_password_hash, generate_password_hash
-from bounty import alerts, archive, art, blocks, cleanup, discover, extend, games, home, notes, private, progress, projects, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks, work, wrapup
+from bounty import alerts, archive, art, blocks, cleanup, discover, extend, games, home, library, notes, private, progress, projects, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks, work, wrapup
 from bounty.db import connect, initialize
 from bounty.honors import COLD_DAYS, EFFORT, IMPORTANCE, URGENCY, MEDALS, award_xp, cold_bonus, medal_key, piece_xp, task_xp
 from bounty.service import (CATEGORIES, STATUSES, KINDS, MAX_INTERESTS, MAX_TEAM, PLACES, TEAM_TZ, InvalidAction, act, can_step_in, clap,
@@ -485,6 +485,7 @@ def create_app(config=None):
     @app.get('/honors')
     @login_required
     def honors():
+        stages.catch_up(app.config['DATABASE'], g.user['id'])
         with database() as db:
             ready = stages.ready(db, g.user['id'])
         if ready:   # 补记的旧贡献攒齐了，先拼好再看柜子
@@ -531,7 +532,7 @@ def create_app(config=None):
             can_get = {key: 0 for key in MEDALS}
             for task in discover.open_tasks(db, g.user['id']):
                 can_get[medal_key(task)] += 1
-        stages_url = lambda row: app.jinja_env.globals['entry_url'](row) if row['task_id'] else None
+        stages_url = app.jinja_env.globals['entry_url']
         parts = {}   # 碎片拼成的勋章：是哪几笔
         for row in chest['all']:
             if row['medal']:
@@ -971,6 +972,7 @@ def create_app(config=None):
             topics = talk.for_task(db, task_id)
             chosen = private.people(db, task_id)   # 公开的任务是 None
             work = stages.board(db, task, events, g.user['id'])
+            context = None if trashed else library.for_task(db, task, g.user['id'])
             step_in = not trashed and can_step_in(db, task, g.user['id'], [person['id'] for person in members])
             why = []
             if not trashed and task['owner_id'] != g.user['id'] and task['status'] in ('open', 'active'):
@@ -988,7 +990,7 @@ def create_app(config=None):
                                claps=claps, new_kind=medal_key(task) not in earned, why=why[:3], newcomers=newcomers,
                                debuts=debuts, team=team, members=members, member=member, seat_open=seat_open,
                                pieces=pieces, piece_crews=piece_crews, team_tags=team_tags,
-                               credited=credited, topics=topics, chosen=chosen, work=work, view=request.args.get('view', ''),
+                               credited=credited, topics=topics, chosen=chosen, work=work, context=context, view=request.args.get('view', ''),
                                on_own=on_own(task, big, [person['id'] for person in members] + [g.user['id']] * step_in), ext_pending=ext_pending, ext_done=ext_done, ext_checker=ext_checker,
                                ext_ask=not trashed and task['status'] == 'active' and member and not ext_checker,
                                ext_push=not trashed and ext_checker and task['status'] in ('open', 'active'),
@@ -1095,6 +1097,7 @@ def create_app(config=None):
     richtext.install(app)
     stages.install(app)
     work.install(app)
+    library.install(app)
     return app
 
 

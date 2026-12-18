@@ -25,6 +25,9 @@
           <option value="">不挂任务</option>
           {% for t in tasks %}<option value="{{ t.id }}" {% if picked == t.id|string or (not picked and tasks|length == 1) %}selected{% endif %}>{{ t.title }}</option>{% endfor %}
         </select></label>
+        <label class="jpick jeffort">{{ icon('clock') }}<select name="effort" aria-label="花了多久">
+          {% for key, label in efforts.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+        </select></label>
         <label class="jspawn"><input type="checkbox" name="spawn" value="1"><span class="cb">{{ icon('check') }}</span>顺手发成任务</label>
         <button class="btn">记下</button>
       </div>
@@ -33,6 +36,7 @@
     {% endif %}
 
     <article class="log panel" aria-label="记录">
+      {% if mine and reward %}<p class="jot-got" role="status">{{ medal(reward.key) }}<span>+{{ reward.xp }} 经验，{% if reward.medal %}拼成一枚「{{ reward.name }}」{% else %}「{{ reward.name }}」碎片 {{ reward.have }}/{{ reward.size }}{% endif %}</span></p>{% endif %}
       {{ days(data, fresh, solved, '还没有记录。有进展或者卡住了，在上面记一笔；加入任务、提交、拿勋章会自动出现在这里。' if mine else '最近还没有记录。') }}
       {% if data.older %}<a class="older" href="{{ page_url(before=data.older, new=none, solved=none) }}">更早{{ icon('down') }}</a>{% endif %}
       {% if before %}<a class="older" href="{{ page_url(before=none) }}">回到最新</a>{% endif %}

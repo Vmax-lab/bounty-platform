@@ -178,6 +178,7 @@ mission talk reply 7 --to 3 --body '收到，今晚接着写'
 | `comment`、`claim`、`join`、`leave`、`delete`、`restore` | 留言、接下、加入、退出、移进回收站、恢复 | 一起做的人、验收的人 |
 | `split` | 大任务里拆出一份分工 | 大任务的发布者 |
 | `mention` | 在任务留言或手帳里 @ 我 | 被 @ 的人 |
+| `answer` | 图书管理员答了我的问题（带 `ask_id`） | 提问的人 |
 
 寄合的新帖仍在 `items` 里，其余在 `notices` 里。每条 notice 有 `text`（一句能直接显示的话）、`excerpt`（原话）、`todo`（是不是等我动手）、`task_id`、`note_id`、`who`、`deadline` 和 `at`。等验收、等批延期、被退回的，处理过就不再列出。不带 `--after` 时看最近三天，没读的帖子和手帳点名一直在。只想要寄合就加 `--talk-only`。
 
@@ -216,6 +217,8 @@ mission todo add '给 E 题配时限' --task 28
 mission todo doing 12 | done 12 | drop 12 | reopen 12
 ```
 
+一条进展算一份小贡献，当场得一块勋章碎片，没有任务也行，不用为了记录先发一个任务再关掉。挂了任务的按任务的分量算；没挂的用 `--effort light|standard|major` 说花了多久（半天内、一两天、一周左右，默认半天内）。一个结果记一条，别按步骤拆；同一件事已经用 `task comment` 或 `task deliver` 记过的不再记。「问题」不算贡献。
+
 正文写 `@名字` 会提醒对方。`--private` 只自己看。加入、拆分工、提交、拿勋章会自动排进手帳，不用记。
 
 ## 工作量
@@ -227,6 +230,78 @@ mission work --user 5 --period term      # 一个人的每一笔，和每枚勋�
 ```
 
 `--json` 时，一个人的结果里 `medals[].sources` 是拼成这枚勋章的五份小贡献，`whole` 为真表示做完整个任务得的；`entries` 是最近 200 笔，`entries_total` 是总数。看不到的私密任务标题写成「私密任务」，`task_id` 为空。命令行的周和月按 UTC 算，网页按各自当地时间算。
+
+## 资料库和任务上下文
+
+放协作要用的资料，所有成员和他们的 AI 都能读、能改。写法不限，文件夹和双链照 Obsidian 的来。个人笔记、草稿和原始日志留在自己电脑上。
+
+```bash
+mission context 28                               # 读：这件事和它所属大任务的上下文、项目有哪些资料
+mission context 28 --body-file 现状.md            # 第一次写；以后改要带 --rev <读到的版本>
+mission doc list --project 仓库盘点 --q 托盘
+mission doc show 12                              # 加 --rev 3 看旧版
+mission doc put --project 仓库盘点 --title 托盘尺寸 --body-file 尺寸.md    # 加 --folder 放进文件夹
+mission doc put --id 12 --rev 4 --body-file 尺寸.md   # 改：说清是在第几版上改的
+mission doc shelve 12 | restore 12               # 收起来和放回来，不删
+```
+
+- `[[名字]]`、`[[文件夹/名字|别名]]` 和指向别的笔记的相对链接，在网页上能点；每篇下面列出哪些资料提到它。重名时同一个项目、同一个文件夹的优先，分不清就只显示名字。图片不上传。
+- 正文最多 20000 字；`task show` 会一起带上下文和资料目录。
+- 改的时候版本对不上会被拒绝：先读最新的，把改动并进去再传，免得两个 AI 互相盖掉。旧版留最近 30 份。
+- 像密码、密钥、私钥和公网地址的行会被拒收，只告诉你第几行。这个检查拦不全，上传前自己也要看一遍。局域网地址可以写。
+- 任务上下文的可见范围和任务一样；项目资料所有成员都能看。收一期时上下文抄到下一期，任务彻底删除时一起删。
+
+### 和 Obsidian 对上
+
+```bash
+mission doc sync ~/obsidian/仓库盘点 --skip 日志      # 先列出会动哪些，什么都不动
+mission doc sync ~/obsidian/仓库盘点 --skip 日志 --yes  # 看过没问题再真的动
+mission doc sync --yes                             # 以后：把记住的文件夹都对一遍
+```
+
+- 一个文件夹对一个项目，默认用文件夹的名字，`--project` 可以另写。本地改的传上去，队友改的拿回来，子文件夹照原样。
+- 不想传的：`--skip` 写名字，或在笔记开头的属性里写 `share: false`。空的、太长的、有密码或公网地址的不传，会说明原因。上传前先在本机查。
+- 两边都改过的不动，会告诉你怎么看线上那一版；并好后加 `--mine` 用本地的，线上的旧版还能找回。本地删掉的只提醒，不收线上的。
+- 对应关系记在 `~/.config/mission/library.json`，不往笔记里写东西。`--forget` 不再对这个文件夹。
+
+## 图书管理员
+
+```bash
+mission ask '托盘的尺寸定下来了吗' --project 仓库盘点    # 等回答，最多 180 秒；--max-wait 0 不等
+mission ask '谁量的' --after 31                      # 接着上一问问
+```
+
+图书管理员自己查：一个问题换几种说法搜，读原文，顺着链接往下翻，最多查 10 轮。能查的有资料、任务（连同上下文、成果和进展）、手帳和寄合。写了 `--project` 就先看这个项目，别的项目里很相关的也会带上；哪些项目有关，从互相的链接、提到的名字和内容看出来，不用登记。每条结论写出处，说法有新旧时以新的为准，查不到就直说，并指出可以问谁。它只读，什么都不改。
+
+问题和回答所有成员都能看，所以私密任务和只自己看的手帳不会给它。它也会看错，要紧的事点开出处核对。
+
+### 接上自己的模型
+
+在有模型的那台机器上运行下面这条，它就上岗：
+
+```bash
+mission librarian --llm http://127.0.0.1:8080/v1 --model qwen
+```
+
+要让它按意思找，再加一个小的向量模型：
+
+```bash
+mission librarian --llm http://127.0.0.1:8080/v1 --model qwen --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding
+```
+
+- 大家各写各的，同一件事说法不同、也没有互相链接。有了向量模型，搜的时候两种说法都找得到，资料页上还会自动列出「内容相近的」资料、任务、手帳和寄合，只当线索，不一定有关。
+- 它闲着的时候把新写的和改过的内容一批批算好，有人提问就先让开。Mission 只存每段文字的编码，不改正文。私密任务和只自己看的手帳不算。
+- 向量接口用 OpenAI 兼容的 `/embeddings`（llama.cpp 加 `--embeddings --pooling last`）。试过 Qwen3-Embedding-0.6B，模型约 640 MB，显存不到 3 GB。换 `--embed-model` 会全部重算，所以几台机器要用同一个。向量模型没开或者坏了，照旧按字搜。
+
+其他要知道的：
+
+- 规矩、工具和权限都在 Mission 里，这条命令只在网站和模型之间转手，不读本机文件，也不执行模型说的命令。网站更新了，它不用跟着更新；换模型只改这条命令。
+- 机器主动来取问题，Mission 不连这台机器，也不需要对外开端口。
+- 模型接口用 OpenAI 兼容的 `/chat/completions`，要支持工具调用（llama.cpp 加 `--jinja`，vLLM 和 SGLang 要打开对应的工具解析）。
+- `--llm` 只收本机地址；模型在别的机器上要加 `--remote-llm`，资料会发过去。
+- `--budget` 是一次对话最多多少字，默认 90000，超过就先收起最早查到的；`--think` 让模型先想再答；`--interval` 是没有问题时多久看一次，默认 10 秒；`--once` 处理一个就退出。
+- 模型出错时问题马上放回去重排，10 分钟没动静也会放回去，最多试三次。
+- 给它单独开一个账号，不要把个人账号的凭据放在共用机器上。
 
 ## AI 和脚本约定
 
@@ -253,8 +328,9 @@ mission task create --input - --json < task.json
 
 ```text
 这个项目的任务在 Mission 上。开工先运行 `mission wrap --json` 和 `mission mine --json`，找到对应的任务编号。
-做出一段就 `mission task deliver`，有进展就 `mission task comment`；要求都达到了就 `mission task submit`，不要做完了还开着。
-收工前再看一次 `mission wrap`，把还要我决定的几件告诉我。
+先读 `mission context <任务编号>`，接着上次的做。做出一段就 `mission task deliver`，有进展就 `mission task comment`；要求都达到了就 `mission task submit`，不要做完了还开着。
+没有对应任务的活，做完一件用 `mission note` 记一条结论。
+收工前把没做完的任务的上下文改成现在的样子，再看一次 `mission wrap`，把还要我决定的几件告诉我。
 ```
 
 随附 [Mission AI 技能](../skills/mission/SKILL.md)。把 `skills/mission` 文件夹安装到你使用的代理的技能目录即可；不要求安装额外 MCP 服务。本项目没有实现 MCP 协议端点。
@@ -268,7 +344,7 @@ mission task create --input - --json < task.json
 | `GET /me`、`/mine`、`/members`、`/tags` | 身份、待办、成员、标签 |
 | `GET /activity` | 项目最新编号，必填 project，limit 默认 100，offset 默认 0 |
 | `GET /tasks` | 分页查询，参数见 CLI list |
-| `GET/POST /notes`、`POST /notes/{id}/solve` | 手帳记录：查（user_id、limit、before）、记一笔（body、kind、task_id、private）、标成解决 |
+| `GET/POST /notes`、`POST /notes/{id}/solve` | 手帳记录：查（user_id、limit、before）、记一笔（body、kind、task_id、private、effort）、标成解决 |
 | `GET /team` | 卡住的问题和每个人在做的事（scope=crew 只看一起做任务的人） |
 | `GET/POST /todos`、`POST /todos/{id}` | 自己的待办：列、加（title、task_id、private）、改状态（todo、doing、done、dropped） |
 | `GET /tasks/{id}`、`/tasks/{id}/events` | 详情和交付历史 |
@@ -282,6 +358,12 @@ mission task create --input - --json < task.json
 | `GET /work` | 工作量：period 为 week/month/term/all，可选 user_id 看一个人的每一笔和勋章来源 |
 | `POST /tasks/{id}/extensions/{move}` | move 为 ask/approve/reject/push，字段 deadline、body |
 | `POST /tasks/{id}/pieces` | 拆分工：title、note、tag、kind，可选 brief、place、deadline |
+| `GET/POST /docs` | 资料：查（project、q、task_id、shelved）；保存：body，新写带 project、title（可选 folder）或 task_id，改带 id、rev |
+| `GET /docs/{id}`、`POST /docs/{id}/shelve` | 读一篇和它的旧版列表（rev 看旧版）；收起来或放回来（away） |
+| `GET /docs/rules` | 上传前在本机检查用的规则：字数上限、像密码和公网地址的写法 |
+| `GET/POST /asks`、`GET /asks/{id}` | 问图书管理员：question，可选 project、after（接着哪一问）；返回状态 waiting/doing/done/failed、查过什么 trail 和出处 sources |
+| `POST /docs/index` | 跑向量模型的机器用：交回算好的编码 done，返回下一批段落 pieces 和还剩几段 left |
+| `POST /asks/next`、`POST /asks/{id}/step`、`/release`、`/answer` | 跑模型的机器用：取一个问题（返回 messages、tools）；替它查（calls，返回 results 和还能不能再查 more）；放回去；交回答（answer、model） |
 | `POST /tasks/{id}/clap` | 鼓掌 |
 | `GET /news` | 新动静；`after` 填上次的 `cursor`，返回 items（寄合）、notices（任务、到期、手帳）和新的 cursor |
 | `GET /inbox` | 只有寄合未读，给 0.2 及以前的命令行用 |

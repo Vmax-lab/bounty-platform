@@ -4,7 +4,7 @@ import sqlite3
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import archive, cli_auth, discover, extend, news, notes, private, progress, stages, tags, talk, teams, work, wrapup
+from . import archive, cli_auth, discover, extend, librarian, library, nearby, news, notes, private, progress, stages, tags, talk, teams, work, wrapup
 from .db import connect
 from .service import InvalidAction, act, clap, create_task, edit_task, now, STATUSES
 
@@ -121,6 +121,9 @@ def detail(task_id):
         pieces = [dict(r) for r in db.execute('SELECT id,title,status FROM tasks WHERE parent_id=? AND deleted_at IS NULL ORDER BY id', (task_id,))]
         crews = teams.members_by_task(db, [piece['id'] for piece in pieces])
         result['pieces'] = [dict(piece, members=crews[piece['id']]) for piece in pieces]
+        context = library.for_task(db, result, g.user['id'])
+        result['context'] = dict(task=context['own'] and doc_json(context['own'], True), big_task=context['big'] and doc_json(context['big'], True),
+                                 project_docs=[doc_json(doc) for doc in context['docs']])
     return result
 
 
@@ -168,7 +171,7 @@ def workload():
     start = work.since(period, timezone.utc)
     user_id = integer(user_id, 'user_id') if user_id else None
     work.settle_medals(database())
-    keep = ('kind', 'label', 'at', 'title', 'task_id', 'line', 'xp')
+    keep = ('kind', 'label', 'at', 'title', 'task_id', 'note_id', 'line', 'xp')
     with connect(database()) as db:
         if user_id:
             data = work.one(db, user_id, g.user['id'], start)
@@ -501,6 +504,117 @@ def answer(topic_id):
     return ok(dict(topic_id=topic_id, post=post), 201)
 
 
+# ---------------- 资料库 ----------------
+def doc_json(doc, body=False):
+    keep = ('id', 'title', 'folder', 'task_id', 'rev', 'size', 'writer', 'updated_at')
+    found = dict({key: doc[key] for key in keep}, project=doc['shelf'], ai=doc['via'] == 'cli')
+    return dict(found, body=doc['body']) if body else dict(found, head=doc['head'])
+
+
+@api.get('/docs')
+def doc_list():
+    task_id = integer(request.args['task_id'], 'task_id') if request.args.get('task_id') else None
+    with connect(database()) as db:
+        rows = library.listing(db, g.user['id'], request.args.get('project'), request.args.get('q', '')[:100], task_id,
+                               request.args.get('shelved') == '1')
+    return ok(dict(docs=[doc_json(row) for row in rows]))
+
+
+@api.get('/docs/rules')
+def doc_rules():
+    return ok(library.rules())
+
+
+@api.get('/docs/<int:doc_id>')
+def doc_show(doc_id):
+    rev = integer(request.args['rev'], 'rev') if request.args.get('rev') else None
+    with connect(database()) as db:
+        doc = library.get(db, doc_id, g.user['id'], rev)
+        if not doc:
+            abort(404, description='这篇资料不存在，或者没有开放给你。')
+        return ok(dict(doc=dict(doc_json(doc, True), latest=doc['latest'], shelved=bool(doc['shelved_at'])), revs=library.history(db, doc_id)))
+
+
+@api.post('/docs')
+def doc_save():
+    data = payload()
+    number = lambda key: integer(data[key], key) if data.get(key) is not None else None
+    doc_id = library.save(database(), g.user['id'], text(data, 'body'), data.get('title'), data.get('project'), number('task_id'),
+                          number('id'), number('rev'), 'cli', text(data, 'folder'))
+    with connect(database()) as db:
+        return ok(dict(doc=dict(doc_json(library.get(db, doc_id, g.user['id']))), saved=True), 201)
+
+
+@api.post('/docs/<int:doc_id>/shelve')
+def doc_shelve(doc_id):
+    away = payload().get('away', True)
+    if not isinstance(away, bool):
+        raise InvalidAction('away 只能是 true 或 false。')
+    library.shelve(database(), g.user['id'], doc_id, away)
+    return ok(dict(id=doc_id, shelved=away))
+
+
+def ask_json(row):
+    return {key: row[key] for key in ('id', 'thread_id', 'question', 'project', 'state', 'trail', 'answer', 'sources', 'model', 'user_name', 'created_at', 'answered_at')}
+
+
+@api.get('/asks')
+def ask_list():
+    with connect(database()) as db:
+        rows = librarian.recent(db, integer(request.args.get('limit', '20'), 'limit', maximum=100))
+        return ok(dict(asks=[dict(ask_json(row), more=row['more']) for row in rows], online=librarian.online(db)))
+
+
+def ask_reply(ask_id, status=200):
+    with connect(database()) as db:
+        row = librarian.one(db, ask_id)
+        if not row:
+            abort(404, description='没有这个问题。')
+        return ok(dict(ask=ask_json(row), online=librarian.online(db)), status)
+
+
+@api.get('/asks/<int:ask_id>')
+def ask_show(ask_id):
+    return ask_reply(ask_id)
+
+
+@api.post('/asks')
+def ask_new():
+    data = payload()
+    after = integer(data['after'], 'after') if data.get('after') is not None else None
+    return ask_reply(librarian.ask(database(), g.user['id'], text(data, 'question'), text(data, 'project'), 'cli', after), 201)
+
+
+# 下面几个给跑模型的机器用：算意思编码、取一个问题、替它查、放回去、交回答
+@api.post('/docs/index')
+def doc_index():
+    data = payload()
+    return ok(nearby.index(database(), librarian.holdings, text(data, 'model'), data.get('done') or []))
+
+
+@api.post('/asks/next')
+def ask_next():
+    return ok(dict(next=librarian.next_ask(database(), g.user['id'])))
+
+
+@api.post('/asks/<int:ask_id>/step')
+def ask_step(ask_id):
+    return ok(librarian.step(database(), g.user['id'], ask_id, payload().get('calls')))
+
+
+@api.post('/asks/<int:ask_id>/release')
+def ask_release(ask_id):
+    librarian.release(database(), g.user['id'], ask_id)
+    return ok(dict(id=ask_id, released=True))
+
+
+@api.post('/asks/<int:ask_id>/answer')
+def ask_answer(ask_id):
+    data = payload()
+    librarian.answer(database(), g.user['id'], ask_id, text(data, 'answer'), text(data, 'model'))
+    return ok(dict(id=ask_id, answered=True))
+
+
 # ---------------- 手帳 ----------------
 FOLD = 3   # 页面上补充超过三行就折起来
 
@@ -540,8 +654,10 @@ def note_create():
     data = payload()
     task_id = integer(data['task_id'], 'task_id') if data.get('task_id') is not None else None
     note_id, _ = notes.write(database(), g.user['id'], text(data, 'body'), text(data, 'kind', 'progress'), task_id,
-                             bool(data.get('private')), 'cli')
-    return ok(one_note(note_id), 201)
+                             bool(data.get('private')), 'cli', effort=text(data, 'effort', 'light'))
+    with connect(database()) as db:
+        reward = stages.note_receipt(db, note_id, g.user['id'])
+    return ok(dict(one_note(note_id), reward=reward), 201)
 
 
 @api.post('/notes/<int:note_id>/solve')

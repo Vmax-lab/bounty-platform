@@ -36,6 +36,9 @@
 .jpick svg{width:15px;height:15px;flex:none}
 .jpick select{min-width:0;max-width:100%;height:32px;padding:0 18px 0 0;border:0;outline:0;background:none;font:inherit;line-height:32px;color:inherit;text-overflow:ellipsis;cursor:pointer;-webkit-appearance:none;appearance:none;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 7px) 14px,calc(100% - 3px) 14px;background-size:4px 4px;background-repeat:no-repeat}
 .jpick:has(select:focus-visible){outline:2px solid var(--blue);outline-offset:1px}
+.jot:has(.prob input:checked) .jeffort,.jot:has(select[name="task"] option:checked:not([value=""])) .jeffort{display:none}
+.jot-got{display:flex;align-items:center;gap:10px;margin:0 0 14px;padding:10px 14px;border-radius:14px;background:var(--ground);font-size:13px;font-weight:800}
+.jot-got .medal{width:26px;height:26px;flex:none}
 .jspawn{display:none;align-items:center;gap:7px;font-size:12.5px;font-weight:800;color:var(--red-text);cursor:pointer}
 .jot:has(.prob input:checked) .jspawn{display:inline-flex}
 .jspawn input{position:absolute;opacity:0;pointer-events:none}

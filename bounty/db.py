@@ -54,6 +54,67 @@ CREATE TABLE IF NOT EXISTS delivery_people (
  PRIMARY KEY(delivery_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS delivery_people_by_user ON delivery_people(user_id);
+CREATE TABLE IF NOT EXISTS docs (
+ id INTEGER PRIMARY KEY,
+ project TEXT,
+ task_id INTEGER UNIQUE REFERENCES tasks(id),
+ folder TEXT NOT NULL DEFAULT '',
+ title TEXT NOT NULL,
+ body TEXT NOT NULL,
+ rev INTEGER NOT NULL DEFAULT 1,
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ via TEXT NOT NULL DEFAULT 'web' CHECK(via IN ('web','cli')),
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ updated_by INTEGER NOT NULL REFERENCES users(id),
+ shelved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS doc_revs (
+ doc_id INTEGER NOT NULL REFERENCES docs(id),
+ rev INTEGER NOT NULL,
+ title TEXT NOT NULL,
+ body TEXT NOT NULL,
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ via TEXT NOT NULL,
+ created_at TEXT NOT NULL,
+ PRIMARY KEY(doc_id,rev)
+);
+CREATE TABLE IF NOT EXISTS pieces (
+ kind TEXT NOT NULL,
+ ref_id INTEGER NOT NULL,
+ part INTEGER NOT NULL,
+ stamp TEXT NOT NULL,
+ model TEXT NOT NULL,
+ signs BLOB NOT NULL,
+ vector BLOB NOT NULL,
+ PRIMARY KEY(kind,ref_id,part)
+);
+CREATE TABLE IF NOT EXISTS alike (
+ kind_a TEXT NOT NULL,
+ id_a INTEGER NOT NULL,
+ kind_b TEXT NOT NULL,
+ id_b INTEGER NOT NULL,
+ score REAL NOT NULL,
+ PRIMARY KEY(kind_a,id_a,kind_b,id_b)
+);
+CREATE TABLE IF NOT EXISTS asks (
+ id INTEGER PRIMARY KEY,
+ user_id INTEGER NOT NULL REFERENCES users(id),
+ thread_id INTEGER REFERENCES asks(id),
+ project TEXT NOT NULL DEFAULT '',
+ question TEXT NOT NULL,
+ via TEXT NOT NULL DEFAULT 'web' CHECK(via IN ('web','cli')),
+ created_at TEXT NOT NULL,
+ taken_by INTEGER REFERENCES users(id),
+ taken_at TEXT,
+ tries INTEGER NOT NULL DEFAULT 0,
+ rounds INTEGER NOT NULL DEFAULT 0,
+ trail TEXT NOT NULL DEFAULT '[]',
+ answer TEXT NOT NULL DEFAULT '',
+ sources TEXT NOT NULL DEFAULT '[]',
+ model TEXT NOT NULL DEFAULT '',
+ answered_at TEXT
+);
 CREATE TABLE IF NOT EXISTS featured_honors (
  user_id INTEGER NOT NULL REFERENCES users(id),
  slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 3),
@@ -355,6 +416,9 @@ def initialize(path):
             db.execute("ALTER TABLE deliveries ADD COLUMN kind TEXT NOT NULL DEFAULT 'result'")
             db.execute('ALTER TABLE deliveries ADD COLUMN event_id INTEGER')
             backfill(db)
+        if 'note_id' not in {row['name'] for row in db.execute('PRAGMA table_info(deliveries)')}:   # 手帳里的进展也算贡献
+            db.execute('ALTER TABLE deliveries ADD COLUMN note_id INTEGER')
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS deliveries_by_note ON deliveries(note_id) WHERE note_id IS NOT NULL')
         user_columns = {row['name'] for row in db.execute('PRAGMA table_info(users)')}
         if 'title_key' not in user_columns:
             db.execute('ALTER TABLE users ADD COLUMN title_key TEXT')

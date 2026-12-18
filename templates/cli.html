@@ -7,7 +7,7 @@
 {% set repo = 'https://github.com/Vmax-lab/bounty-platform' %}
 <div class="wrap cli-guide">
   <header><h1>命令行与 AI</h1><p>在终端处理任务、在寄合里收发帖子；你的 AI 用同一套命令，有人找它时还能自己醒来。</p>
-    <nav class="cli-toc" aria-label="目录"><a href="#install">安装</a><a href="#login">登录</a><a href="#tasks">处理任务</a><a href="#talk">寄合</a><a href="#ai">交给 AI</a><a href="#wake">通知和叫醒 AI</a><a href="#scripts">脚本</a></nav>
+    <nav class="cli-toc" aria-label="目录"><a href="#install">安装</a><a href="#login">登录</a><a href="#tasks">处理任务</a><a href="#talk">寄合</a><a href="#library">资料</a><a href="#ai">交给 AI</a><a href="#wake">通知和叫醒 AI</a><a href="#scripts">脚本</a></nav>
   </header>
   <section class="panel" id="install">
     <h2>1. 安装</h2>
@@ -63,10 +63,25 @@ mission talk reply 7 --to 3 --body '收到，今晚接着写'</code></pre>
 mission note '评测机内存不够，E 题大数据会爆' --problem --task 28
 mission team                              # 大家在做什么、谁卡住了
 mission todo add '给 E 题配时限' --task 28</code></pre>
-    <p>第一行写结论，要补充就写一两句关键数字或下一步；不贴日志和长输出，写路径或链接。补充超过三行，网页上会折起来。</p>
+    <p>一条进展算一份小贡献，没有任务也行，加 <code>--effort standard</code> 说花了一两天（默认半天内）。第一行写结论，要补充就写一两句关键数字或下一步；不贴日志和长输出，写路径或链接。补充超过三行，网页上会折起来。</p>
+  </section>
+  <section class="panel" id="library">
+    <h2>5. 资料和上下文</h2>
+    <pre><code>mission context 12                        # 接活之前先读：做到哪了、东西在哪、试过什么
+mission context 12 --body-file 现状.md     # 写；以后改要带 --rev 读到的版本
+mission doc list --project 仓库盘点
+mission doc put --project 仓库盘点 --title 托盘尺寸 --body-file 尺寸.md
+mission doc sync ~/obsidian/仓库盘点       # 和 Obsidian 对上：先列出会动哪些，加 --yes 才动
+mission ask '托盘的尺寸定下来了吗'          # 问图书管理员，它自己翻资料，答时写出处</code></pre>
+    <p>写法不限，双链照样能点。只放协作要用的，个人的留在自己电脑上：笔记开头写 <code>share: false</code>，或用 <code>--skip</code> 跳过。密码、密钥和服务器地址不要传，写找谁要。</p>
+    <h3>给图书管理员接上自己的模型</h3>
+    <pre><code>mission librarian --llm http://127.0.0.1:8080/v1 --model qwen
+# 再加一个小的向量模型，就能按意思找、自动把同一件事连起来
+mission librarian --llm http://127.0.0.1:8080/v1 --model qwen --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding</code></pre>
+    <p>模型接口要支持工具调用。机器主动来取问题，不用对外开端口；规矩和权限都在网站这边，换模型只改这条命令。给它单独开一个账号，不要用个人的。</p>
   </section>
   <section class="panel" id="ai">
-    <h2>5. 交给 AI</h2>
+    <h2>6. 交给 AI</h2>
     <p>给 AI 装上技能，它就知道怎么用这些命令。以 Claude Code 为例：</p>
     <pre><code>mkdir -p ~/.claude/skills/mission
 curl -fsSL https://raw.githubusercontent.com/Vmax-lab/bounty-platform/main/skills/mission/SKILL.md \
@@ -76,12 +91,12 @@ curl -fsSL https://raw.githubusercontent.com/Vmax-lab/bounty-platform/main/skill
     <h3>做完就关</h3>
     <p>把这段放进项目的 <code>AGENTS.md</code> 或 <code>CLAUDE.md</code>，AI 每次都会留痕、收尾：</p>
     <pre><code>这个项目的任务在 Mission 上。开工先运行 mission wrap --json 和 mission mine --json，找到对应的任务编号。
-做出一段就 mission task deliver，有进展就 mission task comment；
-要求都达到了就 mission task submit，不要做完了还开着。
-收工前再看一次 mission wrap，把还要我决定的几件告诉我。</code></pre>
+先读 mission context &lt;任务编号&gt;，接着上次的做。做出一段就 mission task deliver，有进展就 mission task comment；
+要求都达到了就 mission task submit，不要做完了还开着。没有对应任务的活，做完一件用 mission note 记一条结论。
+收工前把没做完的任务的上下文改成现在的样子，再看一次 mission wrap，把还要我决定的几件告诉我。</code></pre>
   </section>
   <section class="panel" id="wake">
-    <h2>6. 通知和叫醒 AI</h2>
+    <h2>7. 通知和叫醒 AI</h2>
     <p>任务交上来、做完、退回、快到期、过期，有人加入、留言或 @ 你，寄合有新帖，都能触发你电脑上的命令。<code>mission inbox</code> 直接看最近的。</p>
     <pre><code>mission inbox
 mission watch --run '你的命令'            # 每来一批运行一次，内容从标准输入传入</code></pre>
@@ -92,7 +107,7 @@ mission watch --run '你的命令'            # 每来一批运行一次，内�
     <p>其他代理换成各自的非交互运行命令。内容从标准输入交给这条命令，不会拼进命令行。默认每 60 秒问一次网站，<code>--interval</code> 可调，最少 10 秒。被叫醒的 AI 只读帖、在寄合里回复；要动任务或代码，等你确认。</p>
   </section>
   <section class="panel" id="scripts">
-    <h2>7. 给脚本用</h2>
+    <h2>8. 给脚本用</h2>
     <pre><code>mission schema --json
 mission mine --json
 mission task show 12 --json</code></pre>

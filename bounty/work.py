@@ -31,7 +31,8 @@ def since(period, tz):
 
 
 def settle_medals(path):
-    """补记的旧贡献攒齐了还没拼的，先拼好，数出来的勋章才对。平时没有要拼的，不写库。"""
+    """以前的手帳进展先算进来，攒齐了还没拼的先拼好，数出来的勋章才对。平时没有要补的，不写库。"""
+    stages.catch_up(path)
     with connect(path) as db:
         waiting = db.execute('''SELECT 1 FROM delivery_people p JOIN deliveries d ON d.id=p.delivery_id JOIN tasks t ON t.id=d.task_id
             WHERE p.used=0 GROUP BY p.user_id,t.importance,t.urgency HAVING COUNT(*)>=? LIMIT 1''', (stages.PIECES,)).fetchone()
@@ -74,20 +75,20 @@ def everyone(db, viewer, start):
 
 def medals(db, user_id, viewer, start=''):
     """拿到的每枚勋章从哪来：做完整个任务得的，写是哪个任务、谁验收、夸了什么；碎片拼成的，列出那几份小贡献。"""
-    secret = private.hidden(db, viewer) if viewer != user_id else set()
+    secret = private.hidden(db, viewer)
     parts = {}
     for row in stages.ledger(db, user_id, viewer, limit=100000):
         if row['medal']:
             parts.setdefault(row['medal'], []).append(row)
     found = []
-    for row in db.execute('''SELECT h.task_id,h.stage,h.medal_key,h.awarded_at at,h.bonus,t.title,t.brief,t.kind task_kind,t.deleted_at,
+    for row in db.execute('''SELECT h.task_id,h.stage,h.medal_key,h.awarded_at at,h.bonus,t.title,t.brief,t.kind task_kind,t.deleted_at,t.purged,t.category,
             (SELECT u.name FROM events e JOIN users u ON u.id=e.user_id WHERE h.stage=0 AND e.task_id=h.task_id AND e.kind='accept' ORDER BY e.id DESC LIMIT 1) by,
             (SELECT e.id FROM events e WHERE h.stage=0 AND e.task_id=h.task_id AND e.kind='accept' ORDER BY e.id DESC LIMIT 1) event_id,
             (SELECT e.body FROM events e WHERE h.stage=0 AND e.task_id=h.task_id AND e.kind='accept' ORDER BY e.id DESC LIMIT 1) praise
             FROM honors h JOIN tasks t ON t.id=h.task_id WHERE h.user_id=? AND h.awarded_at>=? ORDER BY h.awarded_at DESC,h.task_id DESC,h.stage DESC''',
                           (user_id, start)):
         title, opens = stages.name_for(row, viewer, user_id, secret)
-        shown = opens or viewer == user_id
+        shown = opens or viewer == user_id and row['task_id'] not in secret
         found.append(dict(key=row['medal_key'], name=MEDALS[row['medal_key']]['name'], at=row['at'], whole=not row['stage'], title=title,
                           task_id=row['task_id'] if opens else None, view='results', anchor=f"e{row['event_id']}" if row['event_id'] else '',
                           by=row['by'], praise=row['praise'] if shown and row['praise'] and row['praise'] != '成果验收通过。' else '',

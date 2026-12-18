@@ -9,6 +9,7 @@
   {%- elif section == 'team' %}
   {{ tab('notes', url_for('notes.everyone'), '手帳') }}
   {% call tab('talk', url_for('talk.board'), '寄合') %}{% if talk_unread %}<i class="ndot" aria-label="{{ talk_unread }} 个话题有新帖"></i>{% endif %}{% endcall %}
+  {{ tab('library', url_for('library.board'), '资料') }}
   {{ tab('work', url_for('work.board'), '工作量') }}
   {% call tab('shame', url_for('shame.board'), '耻辱柱') %}{% if shame_latest %}<i class="ndot" data-shame-dot="{{ shame_latest }}" hidden aria-label="耻辱柱有人新上柱"></i>{% endif %}{% endcall %}
   {%- elif section == 'honors' %}

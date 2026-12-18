@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.3.0'
+VERSION = '0.4.0'
 
 
 class CLIError(Exception):
@@ -292,6 +292,49 @@ def build_parser():
     watch.add_argument('--after', help='从上次的 cursor 接着等')
     watch.add_argument('--talk-only', action='store_true', help='只等寄合的新帖')
     watch.add_argument('--interval', type=float, default=60, help='每隔多少秒问一次（默认 60，最少 10）')
+    doc = root.add_parser('doc', help='资料库：协作要用的资料，一篇一个主题').add_subparsers(dest='operation', required=True)
+    listing = doc.add_parser('list', help='列出资料')
+    listing.add_argument('--project')
+    listing.add_argument('--q', help='搜标题和正文')
+    listing.add_argument('--shelved', action='store_true', default=None, help='看收起来的')
+    show = doc.add_parser('show', help='读一篇')
+    show.add_argument('id', type=int)
+    show.add_argument('--rev', type=int, help='看旧版')
+    put = doc.add_parser('put', help='新写一篇；改已有的要带 --id 和 --rev')
+    put.add_argument('--project', help='新写时必填')
+    put.add_argument('--title', help='新写时必填')
+    put.add_argument('--folder', help='放在项目的哪个文件夹里，可以不写')
+    put.add_argument('--id', type=int, help='要改的那一篇')
+    put.add_argument('--rev', type=int, help='你是在第几版上改的；不是最新的会被拒绝，先读最新的再改')
+    body_flags(put)
+    sync = doc.add_parser('sync', help='和 Obsidian 的文件夹对上：先列出会动哪些，加 --yes 才动；不写文件夹就把以前对过的都对一遍')
+    sync.add_argument('folder', nargs='?', help='一个文件夹对一个项目')
+    sync.add_argument('--project', help='默认用文件夹的名字')
+    sync.add_argument('--skip', action='append', help='不传的笔记或子文件夹的名字，可以写多次；笔记开头写 share: false 也不传')
+    sync.add_argument('--yes', action='store_true', help='真的上传和拿回')
+    sync.add_argument('--mine', action='store_true', help='两边都改过的，用本地的；线上的旧版还能找回')
+    sync.add_argument('--forget', action='store_true', help='不再对这个文件夹，两边的东西都不动')
+    for name, help_text in [('shelve', '收起来（不删，能放回来）'), ('restore', '把收起来的放回来')]:
+        doc.add_parser(name, help=help_text).add_argument('id', type=int)
+    context = root.add_parser('context', help='任务的上下文：现状、代码和数据在哪、试过什么不行、下一步；不带正文就是读')
+    context.add_argument('task', type=int)
+    context.add_argument('--rev', type=int, help='你是在第几版上改的；第一次写不用填')
+    body_flags(context)
+    ask = root.add_parser('ask', help='问图书管理员：它自己翻资料、任务、手帳和寄合，答的时候写出处；问题和回答大家都能看')
+    ask.add_argument('question')
+    ask.add_argument('--project', help='先看这个项目；别的项目里很相关的也会带上')
+    ask.add_argument('--after', type=int, metavar='问题编号', help='接着上一问问')
+    ask.add_argument('--max-wait', type=float, default=180, help='最多等多少秒（默认 180，0 是不等）')
+    librarian = root.add_parser('librarian', help='给图书管理员接上模型：在有模型的机器上一直跑')
+    librarian.add_argument('--llm', required=True, help='模型接口地址，例如 http://127.0.0.1:8080/v1')
+    librarian.add_argument('--model', required=True, help='模型名，会显示在回答下面')
+    librarian.add_argument('--remote-llm', action='store_true', help='模型不在本机时要加，资料会发过去')
+    librarian.add_argument('--think', action='store_true', help='让模型先想再答，慢一些')
+    librarian.add_argument('--embed', help='向量模型接口的地址，有它就能按意思找')
+    librarian.add_argument('--embed-model', help='向量模型的名字，换了会全部重算')
+    librarian.add_argument('--budget', type=int, default=90000, help='一次对话最多多少字，超过就先收起最早查到的（默认 90000）')
+    librarian.add_argument('--interval', type=float, default=10, help='没有问题时每隔多少秒去看一次（默认 10，最少 5）')
+    librarian.add_argument('--once', action='store_true', help='只处理一个就退出')
     talk = root.add_parser('talk', help='寄合：技术交流和交接').add_subparsers(dest='operation', required=True)
     listing = talk.add_parser('list', help='分页列出话题，最近有动静的在前')
     listing.add_argument('--q')
@@ -319,6 +362,8 @@ def build_parser():
     note.add_argument('--more-file', help='从文件读补充')
     note.add_argument('--problem', action='store_true', help='这是遇到的问题')
     note.add_argument('--task', type=int, help='挂在哪个任务上')
+    note.add_argument('--effort', choices=['light', 'standard', 'major'], default='light',
+                      help='没挂任务时，这件事花了多久：light 半天内（默认）、standard 一两天、major 一周左右')
     note.add_argument('--private', action='store_true', default=None, help='只自己看')
     shelf = root.add_parser('notes', help='看手帳里的记录（默认自己的）')
     shelf.add_argument('--user', type=int, help='成员编号')
@@ -449,11 +494,57 @@ def perform(args, global_args, parser):
             code = subprocess.run(args.run, shell=True, input=json.dumps(batch, ensure_ascii=False), text=True).returncode
             if code:
                 print(f'--run 的命令退出码 {code}，接着等。', file=sys.stderr, flush=True)
+    if args.command == 'doc':
+        if args.operation == 'list':
+            query = {k: v for k, v in dict(project=args.project, q=args.q, shelved=1 if args.shelved else None).items() if v is not None}
+            return client.call('GET', '/docs?' + urllib.parse.urlencode(query))
+        if args.operation == 'show':
+            return client.call('GET', f'/docs/{args.id}' + (f'?rev={args.rev}' if args.rev else ''))
+        if args.operation == 'put':
+            return client.call('POST', '/docs', dict(body=body_value(args), title=args.title, project=args.project, folder=args.folder or '', id=args.id, rev=args.rev))
+        if args.operation == 'sync':
+            import mission_vault
+            if not args.folder and (args.project or args.skip or args.forget):
+                raise CLIError('先写是哪个文件夹。')
+            try:
+                return dict(ok=True, data=mission_vault.sync(client.call, client.server, path.with_name('library.json'),
+                                                             args.folder, args.project, args.skip, args.yes, args.mine, args.forget))
+            except (OSError, ValueError) as error:
+                raise CLIError(str(error), 'input_error') from error
+        return client.call('POST', f'/docs/{args.id}/shelve', dict(away=args.operation == 'shelve'))
+    if args.command == 'context':
+        if args.body is None and args.body_file is None:
+            data = client.call('GET', f'/tasks/{args.task}')['data']
+            return dict(ok=True, data=dict(task_id=data['id'], task_title=data['title'], context=data['context']))
+        return client.call('POST', '/docs', dict(body=body_value(args), task_id=args.task, rev=args.rev))
+    if args.command == 'ask':
+        result = client.call('POST', '/asks', dict(question=args.question, project=args.project or '', after=args.after))
+        until = time.monotonic() + args.max_wait
+        while result['data']['ask']['state'] in ('waiting', 'doing') and time.monotonic() < until and result['data']['online']:
+            time.sleep(3)
+            try:
+                result = client.call('GET', f"/asks/{result['data']['ask']['id']}")
+            except CLIError as error:
+                if error.exit_code != 5:
+                    raise
+        return result
+    if args.command == 'librarian':
+        import mission_librarian
+        if args.interval < 5:
+            raise CLIError('--interval 最少 5 秒。')
+        try:
+            url = mission_librarian.model_url(args.llm, args.remote_llm)
+            if bool(args.embed) != bool(args.embed_model):
+                raise CLIError('--embed 和 --embed-model 要一起写。')
+            meaning = mission_librarian.Meaning(mission_librarian.model_url(args.embed, args.remote_llm, '/embeddings'), args.embed_model) if args.embed else None
+        except mission_librarian.ModelError as error:
+            raise CLIError(str(error)) from error
+        return mission_librarian.serve(client.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning)
     if args.command == 'note':
         more = read_file(args.more_file) if args.more_file else (args.more or '')
         body = args.text.strip() + ('\n' + more.strip() if more.strip() else '')
         return client.call('POST', '/notes', dict(body=body, kind='problem' if args.problem else 'progress',
-                                                  task_id=args.task, private=bool(args.private)))
+                                                  task_id=args.task, private=bool(args.private), effort=args.effort))
     if args.command == 'notes':
         query = {k: v for k, v in dict(user_id=args.user, limit=args.limit, before=args.before).items() if v is not None}
         return client.call('GET', '/notes?' + urllib.parse.urlencode(query))
@@ -575,12 +666,71 @@ def print_commands(commands):
         print(f"    {item['when']}：{item['run']}")
 
 
+def print_reward(reward):
+    gain = f"+{reward['xp']} 经验，" if 'xp' in reward else ''
+    print(f"{gain}碎片齐了，拼成一枚「{reward['name']}」，去网页的「成就」收下。" if reward['medal'] else
+          f"{gain}得到一块「{reward['name']}」碎片，{reward['have']}/{reward['size']}，再推进 {reward['left']} 次拼成一枚。")
+
+
+def print_doc(doc, body=True):
+    print(f"资料 {doc['id']}  {'/'.join(part for part in (doc['project'] or '未归项目', doc['folder']) if part)} / {doc['title']}" + (f"  · 任务 #{doc['task_id']}" if doc['task_id'] else '')
+          + f"  第 {doc['rev']} 版  {doc['writer']}{'（经 AI）' if doc['ai'] else ''}  {doc['updated_at'][:10]}")
+    print(('\n' + doc['body']) if body and 'body' in doc else '  ' + doc.get('head', ''))
+
+
 def display(result, machine):
     if machine or not result['ok']:
         print(json.dumps(result, ensure_ascii=False))
         return
     data = result['data']
-    if isinstance(data, dict) and 'wrap' in data:
+    if isinstance(data, dict) and 'sync' in data:
+        import mission_vault
+        for item in data['sync']:
+            print(f"{item['folder']}  ↔  {item['project']}")
+            if item.get('missing'):
+                print('  文件夹不在了，没有动。不再对它就加 --forget。')
+                continue
+            for step in item['steps']:
+                print(f"  {mission_vault.SAYS[step['kind']]}  {step['file']}" + (f"  —— {step['note']}" if step['note'] else ''))
+            if not item['steps']:
+                print('  两边一样，没有要动的。')
+        moves = sum(step['kind'] in mission_vault.MOVES for item in data['sync'] for step in item['steps'])
+        if 'forgot' in data:
+            print('以后不对这个文件夹了，两边的东西都还在。' if data['forgot'] else '本来就没有对过这个文件夹。')
+        elif not data['sync']:
+            print('还没有对过文件夹。先运行 mission doc sync <文件夹> --project <项目>。')
+        elif moves and not data['done']:
+            print(f'以上 {moves} 篇还没动。看过没问题就加 --yes。')
+    elif isinstance(data, dict) and 'docs' in data:
+        for doc in data['docs']:
+            print_doc(doc)
+        if not data['docs']:
+            print('没有资料。')
+    elif isinstance(data, dict) and 'doc' in data:
+        print_doc(data['doc'])
+        if data.get('saved'):
+            print(f"保存了。下次改带上 --rev {data['doc']['rev']}。")
+        elif data['doc'].get('latest', data['doc']['rev']) != data['doc']['rev']:
+            print(f"\n这是旧版，最新是第 {data['doc']['latest']} 版。")
+    elif isinstance(data, dict) and 'context' in data and 'task_title' in data:
+        print(f"#{data['task_id']}  {data['task_title']}")
+        for doc in (data['context']['task'], data['context']['big_task']):
+            if doc:
+                print_doc(doc)
+        if not data['context']['task']:
+            print('这个任务还没写上下文。')
+        for doc in data['context']['project_docs']:
+            print_doc(doc, body=False)
+    elif isinstance(data, dict) and 'ask' in data:
+        item = data['ask']
+        print(f"问题 {item['id']}：{item['question']}")
+        if item['state'] == 'done':
+            print('\n' + item['answer'])
+            print('\n出处：' + ('、'.join(f"{one['label']}「{one['name']}」" for one in item['sources']) or '没有标出处，别直接当真'))
+        else:
+            print({'failed': '图书管理员试了几次没答上来，换个问法，或者直接翻资料。'}.get(item['state'],
+                  '还在排队，答好后 mission inbox 会告诉你。' if data['online'] else '图书管理员现在不在，问题先排着，答好后 mission inbox 会告诉你。'))
+    elif isinstance(data, dict) and 'wrap' in data:
         for item in data['wrap']:
             print(f"#{item['task_id']}  {item['title']}  —— {item['why']}")
             print_commands(item['commands'])
@@ -635,6 +785,8 @@ def display(result, machine):
             print('  ' + line)
         if data['folded']:
             print(f'  ……（补充有 {len(lines)} 行，页面上只露前 3 行。手帳写结论和关键信息就够了）')
+        if data.get('reward'):
+            print_reward(data['reward'])
         if data['named']:
             print('提到：' + '、'.join(data['named']) + '（对方会收到提示）')
     elif isinstance(data, dict) and 'items' in data and 'before' in data:
@@ -665,11 +817,8 @@ def display(result, machine):
     elif isinstance(data, dict) and 'post' in data:
         print(f"已发在话题 #{data['topic_id']}，帖子 {data['post']['id']}")
     elif isinstance(data, dict) and 'title' in data and 'deadline' in data:
-        reward = data.get('reward')
-        if reward:
-            gain = f"+{reward['xp']} 经验，" if 'xp' in reward else ''
-            print(f"{gain}碎片齐了，拼成一枚「{reward['name']}」，去网页的「成就」收下。" if reward['medal'] else
-                  f"{gain}得到一块「{reward['name']}」碎片，{reward['have']}/{reward['size']}，再推进 {reward['left']} 次拼成一枚。")
+        if data.get('reward'):
+            print_reward(data['reward'])
         print(f"#{data['id']}  {data['title']}  [{data['status']}]")
         print('截止：' + data['deadline'])
         people = '、'.join(person['name'] for person in data.get('members') or [])
@@ -679,6 +828,13 @@ def display(result, machine):
             print('私密，只有这些人看得到：' + '、'.join(person['name'] for person in data.get('viewers') or []))
         print(data['description'])
         print('交付要求：' + data['requirements'])
+        context = data.get('context') or {}
+        for doc in (context.get('task'), context.get('big_task')):
+            if doc:
+                print('\n上下文：')
+                print_doc(doc)
+        if context.get('project_docs'):
+            print('\n这个项目的资料（mission doc show <编号>）：' + '；'.join(f"{doc['id']} {doc['title']}" for doc in context['project_docs'][:20]))
         for item in (data.get('deliveries') or [])[:5]:
             line = next((line for line in item['body'].splitlines() if line.strip()), '')[:80]
             mark = '全部做完' if item['final'] else '阶段成果'

@@ -17,8 +17,11 @@ INLINE = re.compile(
     r'|\[(?P<label>[^\]\n]+)\]\((?P<href>https?://[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)'
     r'|(?P<url>https?://[^\s<>"\'`|，。；：！？、（）「」【】]+)'
     r'|\*\*(?P<bold>[^*\n]+(?:\*[^*\n]+)*)\*\*'
+    r'|\[(?P<inner>[^\]\n]+)\]\(/library/(?P<page>\d{1,6})\)'
+    r'|[\[【](?P<from>资料|任务|手帳|寄合)[ \t]*#?(?P<doc>\d{1,6})[\]】]'
     r'|(?<![A-Za-z0-9_&#.\-])#(?P<task>\d{1,6})(?![A-Za-z0-9_])')
 CITED = re.compile(r'(?<![A-Za-z0-9])(?:PR|MR|issue|pull|commit)s?[ \t]*(?:#\d+[ \t]*[、,，/和及～~\-–]*[ \t]*)*$', re.I)
+WHERE = {'资料': ('library.show', 'doc_id'), '任务': ('detail', 'task_id'), '手帳': ('notes.go', 'note_id'), '寄合': ('talk.thread', 'topic_id')}
 FOLD_CHARS, FOLD_LINES = 420, 12
 POINT_CHARS = 56
 
@@ -53,6 +56,11 @@ def inline(text):
             out.append(_link(url, url if len(url) <= 64 else url[:63] + '…'))
         elif found['bold'] is not None:
             out.append(Markup('<strong>{}</strong>').format(inline(found['bold'])))
+        elif found['doc'] or found['page']:   # 资料里的双链，和图书管理员标的出处
+            end, key = WHERE[found['from'] or '资料']
+            words = found['inner'] or f"[{found['from']} {found['doc']}]"
+            out.append(Markup('<a class="tref" href="{}">{}</a>').format(url_for(end, **{key: int(found['doc'] or found['page'])}), words)
+                       if has_request_context() else escape(words))
         else:
             number, titles = int(found['task']), _titles()
             # 「PR #190」「issue #3」说的是代码仓库，不是这里的任务

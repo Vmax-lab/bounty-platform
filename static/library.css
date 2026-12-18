@@ -1,0 +1,127 @@
+/* 资料库：图书管理员、书架、单篇资料，以及任务页里的上下文。列表行、表单、提示沿用现有部件。 */
+.library{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;align-content:start;padding-top:28px;padding-bottom:80px}
+.library.one{max-width:860px}
+.library h2{font-size:18px;font-weight:900}
+.library .back{justify-self:start}
+.library section>h2{margin:10px 0 12px}
+.library.one .manage{margin-top:0}
+
+/* 图书管理员：在的时候灯亮着 */
+.lib-head{position:relative;min-height:220px;padding:34px;border-radius:28px;background:#0B6B62;color:#fff;overflow:hidden;isolation:isolate}
+.lib-art{position:absolute;right:34px;bottom:0;z-index:-1;width:300px;height:220px}
+.lib-art .lamp{fill:#fff;fill-opacity:.28}
+.lib-art .glow{fill:none}
+.awake .lamp{fill:var(--yellow);fill-opacity:1}
+.awake .glow{fill:var(--yellow);fill-opacity:.16}
+.lib-ask{display:grid;gap:6px;max-width:620px}
+.lib-ask h1{font-size:34px;line-height:1.25}
+.lib-ask p{font-size:14px;font-weight:700}
+.lib-line{display:flex;gap:8px;margin-top:14px}
+.lib-line input,.lib-again input[name=question]{flex:1;min-width:0;height:48px;padding:0 18px;border:0;border-radius:999px;background:#fff;color:var(--ink);font-size:15px}
+.lib-line .btn{height:48px;padding:0 26px}
+.lib-line input:focus-visible{outline:3px solid var(--yellow);outline-offset:2px}
+html:not([data-motion="off"]) .lib-art .stack rect{transform-box:fill-box;animation:lib-land 480ms var(--pop) both}
+html:not([data-motion="off"]) .lib-art .stack rect:nth-of-type(2){animation-delay:90ms}
+html:not([data-motion="off"]) .lib-art .stack rect:nth-of-type(3){animation-delay:180ms}
+@keyframes lib-land{from{transform:translateY(-46px);opacity:0}}
+
+.lib-asks{padding:6px 24px}
+.lib-asks li{display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--line)}
+.lib-asks li:last-child{border-bottom:0}
+.lib-asks a{flex:1;min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;padding:13px 0}
+.lib-asks a>:is(b,small){min-width:0}
+.lib-asks a>b:only-of-type:not(:has(+em)),.lib-asks small{grid-column:1/-1}
+.lib-asks :is(b,small){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lib-asks a:hover b,.shelf-docs li a:hover b{text-decoration:underline;text-underline-offset:3px}
+.lib-asks b+em{margin-left:8px;font:600 12px var(--sans);color:var(--faint)}
+.lib-asks small,.shelf-docs small{font-size:12.5px;color:var(--sub)}
+.library time{flex:none;font:600 12px var(--num);color:var(--sub);white-space:nowrap}
+
+.lib-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.lib-bar form{flex:1;min-width:200px}
+.lib-bar .search{width:100%}
+
+/* 书架：一本书是一篇，越厚越高字越多 */
+.shelf-box{display:grid;grid-template-columns:280px minmax(0,1fr);gap:30px;padding:20px 28px 20px 20px}
+.spines{position:relative;align-self:start;height:190px;border-radius:18px;background:var(--ground);overflow:hidden}
+.spines::before{content:"";position:absolute;right:26px;top:24px;width:92px;height:92px;border-radius:50%;background:var(--sun)}
+.spines::after{content:"";position:absolute;inset:auto 0 0;height:18px;background:var(--ink)}
+.spines div{position:absolute;inset:34px 22px 18px;display:flex;align-items:flex-end;gap:3px;overflow:hidden}
+.spines i{position:relative;flex:0 1 var(--w);min-width:8px;height:var(--h);border-radius:3px 3px 0 0;background:var(--c)}
+.spines i::after{content:"";position:absolute;left:50%;top:14px;width:8px;height:8px;margin-left:-4px;border-radius:50%;background:#fff;opacity:.9}
+.spines .s1::after{width:4px;height:34%;margin-left:-2px;border-radius:2px}
+.spines .s2::after{left:0;width:100%;height:10px;margin-left:0;border-radius:0}
+html:not([data-motion="off"]) .spines i{transform-origin:bottom;animation:lib-rise 420ms var(--pop) both;animation-delay:calc(var(--i)*28ms)}
+@keyframes lib-rise{from{transform:translateY(100%)}}
+.shelf-docs h2{display:flex;align-items:baseline;gap:8px;margin-bottom:6px}
+.shelf-docs h2 .num{font-size:14px;color:var(--sub)}
+.shelf-docs li{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line)}
+.shelf-docs li:last-child{border-bottom:0}
+.shelf-docs li>i{flex:none;width:6px;height:28px;border-radius:2px;background:var(--c)}
+.shelf-docs li>a{flex:1;min-width:0;display:grid;padding:10px 0}
+.shelf-docs li :is(b,small){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shelf-docs .ev-tag{margin-right:6px}
+.shelf-docs h3{display:flex;align-items:center;gap:6px;margin:18px 0 2px;font-size:13px;color:var(--sub)}
+.shelf-docs h3 svg{width:15px;height:15px}
+.shelf-docs>.btn{margin-top:14px}
+.lib-away{justify-self:start;display:inline-flex;align-items:center;gap:8px;min-height:44px;font-size:13px;font-weight:800;color:var(--sub)}
+.lib-away svg{width:16px;height:16px}
+
+.lib-doc{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;padding:32px 36px}
+.lib-doc h1{font-size:26px;line-height:1.4;overflow-wrap:anywhere}
+.lib-doc header p,.lib-by{font-size:12.5px;color:var(--sub)}
+.lib-doc header a,.lib-doc .state-note a{color:var(--blue-text);font-weight:700;text-decoration:underline;text-underline-offset:3px}
+.lib-doc .rt{font-size:15px}
+.lib-from{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-top:16px;border-top:1px solid var(--line);font-size:13px}
+.lib-from .chip svg{width:14px;height:14px}
+.lib-revs li{display:flex;align-items:center;gap:14px;min-height:40px;border-bottom:1px solid var(--line);font-size:13px}
+.lib-revs li>a{min-width:64px;font-weight:800;color:var(--blue-text)}
+.lib-revs a[aria-current]{color:var(--ink)}
+.lib-revs time{margin-left:auto}
+.lib-qa{display:grid;gap:14px;scroll-margin-top:calc(var(--top) + 16px)}
+.lib-qa+.lib-qa{padding-top:24px;border-top:1px solid var(--line)}
+.lib-qa h2{font-size:19px;line-height:1.5;overflow-wrap:anywhere}
+.lib-trail summary{display:inline-flex;align-items:center;gap:6px;min-height:36px;font-size:13px;font-weight:800;color:var(--sub);cursor:pointer;list-style:none}
+.lib-trail summary::-webkit-details-marker{display:none}
+.lib-trail summary svg{width:14px;height:14px;transition:transform 220ms var(--pop)}
+.lib-trail[open] summary svg{transform:rotate(180deg)}
+.lib-trail ol{display:grid;gap:4px;padding:6px 0 4px;font-size:13px;color:var(--sub)}
+.lib-acts{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px}
+.lib-again{display:flex;gap:8px;padding:10px}
+.lib-again input[name=question]{height:44px;background:var(--ground)}
+.library textarea[name=body]{min-height:320px;line-height:1.75}
+
+/* 等回答：三本书轮流抬起来 */
+.lib-wait{display:flex;align-items:center;gap:16px;padding:18px 0;font-size:15px;font-weight:800}
+.lib-wait span{display:flex;align-items:flex-end;gap:4px;height:44px}
+.lib-wait i{width:13px;height:32px;border-radius:2px;background:var(--red)}
+.lib-wait i:nth-child(2){height:40px;background:var(--yellow)}
+.lib-wait i:nth-child(3){height:26px;background:var(--blue)}
+html:not([data-motion="off"]) .lib-wait i{animation:lib-lift 1.2s var(--arrive) infinite}
+html:not([data-motion="off"]) .lib-wait i:nth-child(2){animation-delay:.15s}
+html:not([data-motion="off"]) .lib-wait i:nth-child(3){animation-delay:.3s}
+@keyframes lib-lift{0%,55%,100%{transform:none}25%{transform:translateY(-8px)}}
+
+/* 任务页里的上下文 */
+.ctx{padding-bottom:16px;margin-bottom:16px;border-bottom:1px solid var(--line)}
+.ctx:last-child{margin-bottom:0;border-bottom:0}
+.ctx-h{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin-bottom:8px;font-size:13px}
+.ctx-h small{color:var(--sub)}
+.ctx-h a{display:inline-flex;align-items:center;gap:4px;min-height:32px;font-weight:800;color:var(--blue-text)}
+.ctx-h svg{width:14px;height:14px}
+.ctx-docs li{display:grid;padding:8px 0}
+.ctx-docs a{font-weight:800;color:var(--blue-text)}
+.ctx-docs small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--sub)}
+
+@media(max-width:900px){.shelf-box{grid-template-columns:minmax(0,1fr);gap:16px;padding:16px 20px}.spines{height:140px}.spines div{top:26px}}
+@media(max-width:600px){
+  .lib-head{min-height:0;padding:24px 20px 140px;border-radius:22px}
+  .lib-art{right:50%;width:180px;height:132px;margin-right:-90px}
+  .lib-ask h1{font-size:26px}
+  .lib-line .btn{padding:0 20px}
+  .lib-asks{padding-inline:18px}
+  .shelf-box{padding:14px 16px}
+  .lib-asks time,.shelf-docs time{display:none}
+  .lib-doc{padding:24px 20px}
+}
+@media(prefers-reduced-motion:reduce){.lib-art .stack rect,.spines i,.lib-wait i{animation:none!important}}
