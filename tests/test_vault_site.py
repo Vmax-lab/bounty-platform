@@ -391,6 +391,59 @@ class AskTest(Site):
         with connect(self.path) as db:
             self.assertNotIn(CANARY, str([tuple(row) for row in db.execute('SELECT * FROM asks')]))
 
+    def test_table_choices_protect_the_answer_but_are_not_citations(self):
+        other = self.put(f'---\nstatus: {CANARY}\n---\n甲正文', '甲', closed=True, people=[3])
+        row = self.put('---\nstatus: 校对中\n---\n乙正文', '乙', closed=True, people=[3])
+
+        def start():
+            ask_id = librarian.ask(self.path, 3, f'资料 {row} 有哪些状态可选？', '仓库盘点')
+            self.assertEqual(librarian.next_ask(self.path)['id'], ask_id)
+            librarian.step(self.path, ask_id, [dict(say='列成表', refs=[['doc', row]]),
+                                               dict(say='', refs=[['doc', other]], context=True)])
+            return ask_id
+
+        first = start()
+        librarian.answer(self.path, first, f'可选 {CANARY}、校对中 [资料 {row}]')
+        second = start()
+        librarian.answer(self.path, second, f'猜测 [资料 {other}]')
+        with connect(self.path) as db:
+            invalid = librarian.one(db, second, 3)
+        self.assertIn('无法确认', invalid['answer'])
+        self.assertEqual(invalid['sources'], [])
+        pending = start()
+        library.share(self.path, 2, [row], False)
+        self.assertNotIn(first, self.asked(4))
+        library.share(self.path, 2, [other], True, [])
+        self.assertTrue(librarian.answer(self.path, pending, CANARY)['again'])
+        library.share(self.path, 2, [other], False)
+        self.assertIn(first, self.asked(4))
+
+    def test_previous_turn_only_protects_visibility(self):
+        first, second = self.put(title='甲'), self.put(title='乙')
+        old, _ = self.answered(3, ('doc', first), text=f'上次 [资料 {first}]')
+        skipped = librarian.ask(self.path, 3, '谁量的？', after=old)
+        self.assertEqual(librarian.next_ask(self.path)['id'], skipped)
+        librarian.answer(self.path, skipped, f'没有查就引用 [资料 {first}]')
+        new, _ = self.answered(3, ('doc', second), after=old, text=f'本次 [资料 {first}]')
+        with connect(self.path) as db:
+            for question in (skipped, new):
+                row = librarian.one(db, question, 3)
+                self.assertIn('无法确认', row['answer'])
+                self.assertEqual(row['sources'], [])
+
+    def test_attachment_hint_follows_its_own_task(self):
+        task = self.task(title='标定')
+        with connect(self.path, write=True) as db:
+            file_id = db.execute("INSERT INTO attachments (user_id,task_id,name,size,sent_at,created_at) VALUES (1,?,'图纸.pdf',9,'2026','2026')",
+                                 (task,)).lastrowid
+        ask_id = librarian.ask(self.path, 1, '有哪些附件？')
+        librarian.next_ask(self.path)
+        librarian.step(self.path, ask_id, [dict(say='', refs=[['file', file_id]], context=True)])
+        librarian.answer(self.path, ask_id, '请查看附件')
+        self.assertIn(ask_id, self.asked(4))
+        edit_task(self.path, task, 1, dict(private=True, viewers=[]))
+        self.assertNotIn(ask_id, self.asked(4))
+
     def test_what_the_machine_claims_gives_no_access(self):
         shut = self.put(CANARY, '藏着的', closed=True)
         ask_id = librarian.ask(self.path, 4, '多大')
@@ -479,6 +532,20 @@ class AskTest(Site):
         self.assertEqual(invalid['sources'], [])
         self.assertNotIn('猜测', invalid['answer'])
         self.assertIn('无法确认', invalid['answer'])
+
+    def test_citation_brackets_and_spaces_do_not_hide_wrong_numbers(self):
+        doc = self.put()
+        for citation in ('[资料 999 ]', '［资料 ９９９］', '【 资料 ＃９９９　】', '［　任务 999， 资料 888 ］'):
+            with self.subTest(citation=citation):
+                ask_id, _ = self.answered(2, ('doc', doc), text=f'七米 {citation}')
+                with connect(self.path) as db:
+                    row = librarian.one(db, ask_id, 2)
+                self.assertIn('无法确认', row['answer'])
+                self.assertNotIn('七米', row['answer'])
+                self.assertEqual(row['sources'], [])
+        ask_id, _ = self.answered(2, ('doc', doc), text=f'尺寸 ［　资料　＃ {doc}， 999 ］')
+        with connect(self.path) as db:
+            self.assertEqual(librarian.one(db, ask_id, 2)['answer'], f'尺寸 [资料 {doc}]（出处对不上）')
 
     def test_rounds_and_citations(self):
         doc = self.put()

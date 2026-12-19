@@ -156,11 +156,12 @@ class ToolsTest(Fixture):
         self.put('仓库盘点/没写.md', '正文')
         shelf = self.shelf()
         text, refs, say = self.use(shelf, 'table', where=['status:在做'], sort='due')
-        self.assertEqual((refs, say), ([('task', 3), ('task', 2)], '按属性列成表'))
+        self.assertEqual((refs.evidence, say), ([('task', 3), ('task', 2)], '按属性列成表'))
+        self.assertEqual(set(refs), {('task', 1), ('task', 2), ('task', 3), ('doc', 4)})
         self.assertIn('| 哪份 | status | due |', text)
         self.assertEqual(self.use(shelf, 'table', path='任务', sort='-due')[1], [('task', 1), ('task', 2), ('task', 3)])
-        self.assertEqual(self.use(shelf, 'table', path='仓库盘点', where='members：老周')[1], [('task', 2), ('task', 1)])
-        self.assertEqual(self.use(shelf, 'table', where={'tags': '乙'})[1], [('doc', 4)])
+        self.assertEqual(self.use(shelf, 'table', path='仓库盘点', where='members：老周')[1].evidence, [('task', 2), ('task', 1)])
+        self.assertEqual(self.use(shelf, 'table', where={'tags': '乙'})[1].evidence, [('doc', 4)])
         self.assertIn('没有符合的。这里能筛的有——status：在做、', self.use(shelf, 'table', where=['status:飞了'])[0])
         self.assertEqual(shelf.at['doc', 4]['props'], {'status': '定稿', '版本': '10', '备注': 'a, b: c', 'tags': ['甲', '乙']})
 
@@ -186,7 +187,8 @@ class ToolsTest(Fixture):
         self.assertIn('先给你这个项目现有的全部资料', text)
         self.assertIn('两公斤', text)
         self.assertIn('可能有关的项目：机械臂', text)
-        self.assertEqual(set(refs), {('doc', use), ('doc', arm)})
+        self.assertEqual(set(refs.evidence), {('doc', use), ('doc', arm)})
+        self.assertEqual(set(refs), {('doc', use), ('doc', arm), ('doc', back)})
 
     def test_odd_arguments_get_one_sentence(self):
         self.put('仓库盘点/尺寸.md', '托盘 42 厘米。')
@@ -243,6 +245,18 @@ class RetrievalTest(Fixture):
             self.assertEqual(mission_find.find(shelf, [query])[1], [])
             self.assertEqual(mission_find.read(shelf, f'资料 {num}')[1], [])
         self.assertEqual(mission_find.find(self.shelf(ALL, LEADS), ['资料 73'])[1], [('doc', 73)])
+
+    def test_rewrites_and_long_queries_do_not_change_the_number(self):
+        self.put('盘点/资料 730.md', '这份现在能读吗？', number=730)
+        self.put('盘点/前缀.md', '不相干的正文', number=12)
+        shelf = self.shelf()
+        with patch.object(mission_find, 'closest', return_value=[(.97, shelf.at['doc', 730], 0)]):
+            for queries in (['资料 73 现在能读吗', '资料 73 已上传吗'], ['资料 73', '现在能读吗'],
+                            ['背景说明。' * 39 + '资料 123'], ['背景说明。' * 41 + '资料 73']):
+                with self.subTest(queries=queries):
+                    self.assertEqual(self.use(shelf, 'find', queries=queries)[1], [])
+        self.put('盘点/目标.md', '实测 42 厘米', number=123)
+        self.assertEqual(self.use(self.shelf(), 'find', queries=['背景说明。' * 39 + '资料 123'])[1], [('doc', 123)])
 
     def test_read_and_search_agree_on_a_number(self):
         self.put('盘点/规格.md', '橙色标记', number=7)
@@ -349,6 +363,28 @@ class RetrievalTest(Fixture):
                 request.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
                 self.assertIsNone(model.of(['一号']))
 
+    def test_nested_embedding_response_falls_back_to_words(self):
+        model = mission_librarian.Meaning('http://localhost/embeddings', 'test')
+        with patch.object(mission_librarian.urllib.request, 'urlopen') as request:
+            request.return_value.__enter__.return_value.read.return_value = b'[' * 1100 + b']' * 1100
+            self.assertIsNone(model.of(['尺寸']))
+            # 不同 Python 版本的 JSON 递归上限不同。
+            with patch.object(mission_librarian.json, 'loads', side_effect=RecursionError):
+                self.assertIsNone(model.of(['尺寸']))
+                with self.assertRaises(mission_librarian.ModelError):
+                    model.codes(['尺寸'])
+
+    def test_table_tracks_every_contributor_even_when_nothing_matches(self):
+        for room in (ALL, LEADS):
+            self.put('盘点/甲.md', f'---\nstatus: {SECRET}\n---\n甲正文', room, number=1)
+            self.put('盘点/乙.md', '---\nstatus: 校对中\n---\n乙正文', room, number=2)
+            for value in ('校对中', '没有'):
+                with self.subTest(room=room, value=value):
+                    text, refs, _ = self.use(self.shelf(room), 'table', where=[f'status:{value}'])
+                    self.assertIn(SECRET, text)
+                    self.assertEqual(set(refs), {('doc', 1), ('doc', 2)})
+                    self.assertEqual(refs.evidence, [('doc', 2)] if value == '校对中' else [])
+
 
 class RoomsTest(Fixture):
     def setUp(self):
@@ -375,12 +411,15 @@ class RoomsTest(Fixture):
             text, refs, _ = self.use(shelf, name, **args)
             self.assertIn(hidden, refs, name)
         self.assertNotIn(('doc', self.named), refs)
-        self.assertEqual(self.use(self.shelf(ALL), 'ls')[1], [])
+        public = self.use(self.shelf(ALL), 'ls')[1]
+        self.assertEqual(public, [('doc', self.open)])
+        self.assertEqual(public.evidence, [])
         self.put('只有附件/附件/12-图.pdf', 'x', room=LEADS, kind='file', number=12)
         text, refs, _ = self.use(self.shelf(ALL, LEADS), 'ls', path='只有附件')
         self.assertIn('12-图.pdf', text)
-        self.assertEqual(refs, [hidden])                             # 附件不能当出处，拿同一间的一份记着
-        self.assertEqual(self.use(self.shelf(ALL, LEADS), 'read', ref='只有附件/附件/12-图.pdf')[1], [hidden])
+        self.assertEqual(refs, [('file', 12)])                       # 记录附件本身的权限，不拿同一间的资料代替
+        self.assertEqual(refs.evidence, [])
+        self.assertEqual(self.use(self.shelf(ALL, LEADS), 'read', ref='只有附件/附件/12-图.pdf')[1], [('file', 12)])
         self.put('仓库盘点/提到.md', '借过暗处项目的架子')             # 公开的字里有这个名字，但只有看得到的人才知道它是个项目
         self.assertEqual(mission_find.opening(self.shelf(ALL), '架子', '仓库盘点')[0].count('可能有关'), 0)
         text, refs = mission_find.opening(self.shelf(ALL, LEADS), '架子', '仓库盘点')
@@ -622,6 +661,78 @@ class Refused(Exception):
 
 def wants(*calls):
     return dict(content='', tool_calls=[dict(id=f'c{n}', type='function', function=dict(name=name, arguments=args if isinstance(args, str) else json.dumps(args))) for n, (name, args) in enumerate(calls)])
+
+
+class EvidenceTest(Fixture):
+    """在内存里走一遍查找、交给模型、报给网站，私有房间也能在没有 Landlock 的机器上测试。"""
+    def ask(self, question, project='', *calls, meaning=None, shelf=None):
+        shelf = shelf or self.shelf(ALL, LEADS)
+        steps = []
+
+        def post(method, path, data):
+            steps.extend(data['did'])
+            return dict(data=dict(more=True))
+
+        def lookup(**job):
+            return json.loads(json.dumps(mission_find.lookup(shelf, job)))
+
+        child = SimpleNamespace(open=lambda text, project: lookup(open=text, project=project),
+                                use=lambda name, arguments, meaning: lookup(name=name, arguments=arguments, meaning=meaning))
+        item = dict(id=1, turn=1, question=question, project=project)
+        replies = [('', wants(*calls)['tool_calls'])] if calls else []
+        replies.append(('七米 [资料 11]', []))
+        with patch.object(mission_librarian, 'complete', side_effect=replies):
+            text, _ = mission_librarian.converse(item, post, child, '', '', meaning=meaning)
+        return text, steps
+
+    def test_project_hint_and_directory_are_not_evidence(self):
+        self.put('甲项/甲文.md', '七米，参考 [[乙文]]', LEADS, number=11)
+        self.put('乙项/乙文.md', '乙正文', number=22)
+        for calls in ((), (('ls', {}),), (('ls', dict(path='甲项')),)):
+            text, steps = self.ask('资料 999', '甲项', *calls)
+            self.assertIn('不知道', text)
+            self.assertEqual({tuple(ref) for step in steps if step.get('context') for ref in step['refs']},
+                             {('doc', 11), ('doc', 22)})
+            self.assertFalse(any(step['refs'] for step in steps if not step.get('context')))
+        text, steps = self.ask('资料 999', '甲项', ('read', dict(ref='资料 11')))
+        self.assertIn('[资料 11]', text)
+        self.assertEqual([step['refs'] for step in steps if step['say']], [[['doc', 11]]])
+
+    def test_filtered_table_reports_choices_separately_from_rows(self):
+        self.put('盘点/甲.md', f'---\nstatus: {SECRET}\n---\n甲正文', LEADS, number=10)
+        self.put('盘点/乙.md', '---\nstatus: 校对中\n尺寸: 七米\n---\n乙正文', LEADS, number=11)
+        text, steps = self.ask('资料 999', '盘点', ('table', dict(where=['status:校对中'])))
+        self.assertIn('七米', text)
+        self.assertEqual([tuple(ref) for step in steps if step.get('context') for ref in step['refs']], [('doc', 10)])
+        self.assertEqual([tuple(ref) for step in steps if not step.get('context') for ref in step['refs']], [('doc', 11)])
+
+    def test_no_body_or_only_filter_choices_cannot_support_an_answer(self):
+        self.put('盘点/空白.md', '', LEADS, number=11)
+        self.put('盘点/资料.md', '---\nstatus: 校对中\n---\n正文', LEADS, number=12)
+        for call in (('read', dict(ref='资料 11')), ('table', dict(where=['status:没有']))):
+            text, steps = self.ask('资料 11', '盘点', call)
+            self.assertIn('不知道', text)
+            self.assertTrue(any(step.get('context') for step in steps))
+
+    def test_vector_retry_does_not_look_up_a_partial_number(self):
+        self.put('盘点/前缀.md', '无关', number=12)
+        model = Vectors()
+        text, steps = self.ask('背景说明。' * 39 + '资料 123', meaning=model)
+        self.assertIn('不知道', text)
+        self.assertFalse(any(step['refs'] for step in steps))
+        self.assertEqual(model.sent, [])
+        self.assertEqual(mission_find.vector_queries(['设备' * 120, '资料 12']), ['设备' * 100, '资料 12'])
+
+    def test_large_directory_is_reported_in_bounded_batches(self):
+        shelf = self.shelf()
+        shelf.items = [mission_find.Item(ref=('doc', n), project='盘点', room=ALL, path=f'盘点/{n}.md', text='正文')
+                       for n in range(1, 1003)]
+        text, steps = self.ask('资料 9999', '', ('ls', {}), shelf=shelf)
+        self.assertIn('不知道', text)
+        self.assertEqual(sum(bool(step['say']) for step in steps), 1)
+        self.assertTrue(all(len(step['refs']) <= 1000 for step in steps))
+        self.assertEqual({tuple(ref) for step in steps if step.get('context') for ref in step['refs']},
+                         {item['ref'] for item in shelf.items})
 
 
 class LibrarianTest(Fixture):

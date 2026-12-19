@@ -173,7 +173,9 @@ class LibraryTest(Fixture):
         self.assertIn('40 厘米', second.text)
         item = librarian.next_ask(self.path)
         self.assertEqual((item['project'], item['rooms'], item['before']), ('仓库', ['全员'], [dict(question='托盘多大', answer=f'40 厘米 [资料 {doc}]')]))
-        librarian.answer(self.path, item['id'], f'资料里没有写，上一问的还能引：[资料 {doc}]')
+        # 追问会带上文。重新核对同一份资料后，这一问也能标它为出处。
+        librarian.step(self.path, item['id'], [dict(say='再读', refs=[['doc', doc]])])
+        librarian.answer(self.path, item['id'], f'资料里没有写量的人。[资料 {doc}]')
         with connect(self.path) as db:
             self.assertEqual([(row['id'], row['more']) for row in librarian.recent(db, 1)], [(first, 1)])
             rows = librarian.thread(db, item['id'], 1)

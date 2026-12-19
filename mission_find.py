@@ -171,8 +171,8 @@ class Shelf:
                 elif kind in LABELS and item['ref'] not in self.at:
                     self.at[item['ref']] = item
                     self.items.append(item)
-        self.any = {item['room']: item['ref'] for item in reversed(self.items)}
-        self.files = [file for file in self.files if file['room'] in self.any]   # 附件不能当出处，要靠同一间的别的东西记着用到过
+        present = {item['room'] for item in self.items}
+        self.files = [file for file in self.files if file['room'] in present]
 
     def sheet(self, item):
         """任务的上下文：跟着任务走，不在哪个项目的文件夹里。"""
@@ -247,15 +247,32 @@ def headline(text, limit=50):
     return line if len(line) <= limit else line[:limit] + '…'
 
 
-def also(shelf, items):
-    """只给了数目、没一份份列出来的，也要算用到过：不是全员的房间里，每个项目记一份。不然别人从回答里会看到自己不该知道的项目。"""
-    return list({(item['project'], item['room']): shelf.any[item['room']] if item['ref'][0] == 'file' else item['ref'] for item in items if item['room'] != ALL}.values())
+class Refs(list):
+    """逐份记下回答的可见性依赖。同一房间的资料以后可以单独撤权。只有本轮给出原文或命中行的才可引用。"""
+    def __init__(self, refs, evidence=()):
+        super().__init__(dict.fromkeys(refs))
+        self.evidence = list(dict.fromkeys(evidence))
 
 
-def naming(shelf, names):
-    """只在不是全员的房间里才有的项目，光写出名字也算用到过。"""
-    known = {item['project'] for item in shelf.items if item['room'] == ALL}
-    return [item for item in shelf.items if item['project'] in names and item['project'] not in known]
+def _passages(shelf, refs, context=()):
+    return Refs([*refs, *context], (ref for ref in refs if shelf.at[ref]['text'].strip()))
+
+
+def _related_refs(shelf, ties):
+    """关系提示依赖于写下链接的资料和被链接的目标。只提及项目名时，还要保护目录给出的名字。"""
+    refs, names = [], set()
+    for name, out, back in ties:
+        refs.extend(item['ref'] for item in (*out, *back))
+        targets = [ref for item in out for ref in shelf.graph().get(item['ref'], ())
+                   if ref[0] == 'doc' and shelf.at[ref]['project'] == name]
+        refs.extend(targets)
+        if not targets and not back:
+            names.add(name)
+    if names:
+        public = {item['project'] for item in shelf.items if item['room'] == ALL}
+        refs.extend(item['ref'] for item in shelf.items if item['project'] in names
+                    and (item['room'] == ALL or item['project'] not in public))
+    return refs
 
 
 # ---------------- 按字找 ----------------
@@ -673,7 +690,7 @@ class Index:
 
 
 # ---------------- 五样工具，都返回 (给模型看的文字, 用到的几份) ----------------
-def find(shelf, queries, project='', limit=8, only_beyond=False, meaning=None):
+def find(shelf, queries, project='', limit=8, only_beyond=False, meaning=None, *, query_limit=None):
     """有意思编码时，按字对得上的和按意思最像的轮流排；只碰巧有一两个字一样的放最后，不然会把说法不同的真答案挤下去。
     写了项目就先列它的，别的项目里很相关的也带上几份：项目之间常有关系。"""
     items = shelf.items
@@ -682,8 +699,11 @@ def find(shelf, queries, project='', limit=8, only_beyond=False, meaning=None):
     wanted, rest = _query(queries)
     # 编号只查当前可见目录。不能用余下的“现在能看吗”或向量近邻替代缺失的指定对象。
     order = {ref: shelf.at[ref] for ref in wanted if ref in shelf.at}
-    if wanted and not order and len(queries) == 1:
+    if wanted and not order:
         return '没有搜到指定编号对应的可见内容。要找提及它的地方可以用 grep。', []
+    # 工具的关键词有长度上限。先从完整问题提取编号，避免把 123 截成 12。
+    if query_limit:
+        rest = [query[:query_limit] for query in rest]
     weights, ranked, models = _rank(items, rest)
     only_code = all(MODEL.fullmatch(query.strip()) or query.strip().isdecimal() for query in rest)
     felt = [] if only_code or (wanted and not weights) else [row for row in closest(shelf, meaning) if row[0] >= MIN_SIMILARITY]
@@ -730,7 +750,7 @@ def find(shelf, queries, project='', limit=8, only_beyond=False, meaning=None):
     show = lambda rows: '\n\n'.join(f'{head(item)}\n{quote(item)}' for item in rows)
     parts = [show(best) if best else '' if only_beyond else '这个项目里没有搜到。' if beyond else '没有搜到。换几个说法，或者用 ls 看看都有什么。',
              f'别的项目里相关的（注意看是哪个项目）：\n\n{show(beyond)}' if beyond else '']
-    return '\n\n'.join(part for part in parts if part), [item['ref'] for item in best + beyond]
+    return '\n\n'.join(part for part in parts if part), _passages(shelf, [item['ref'] for item in best + beyond])
 
 
 def related(shelf, project):
@@ -813,9 +833,10 @@ def read(shelf, ref, page=1):
         name = ref.strip('/').rsplit('/', 1)[-1].lower()
         files = [file for file in shelf.files if Path(file['path']).name.lower() == name]
         if files:
-            return f'「{ref[:80]}」是附件原件，这里读不了。用 find 搜它的名字，看整理出来的那篇。', also(shelf, files)
+            return f'「{ref[:80]}」是附件原件，这里读不了。用 find 搜它的名字，看整理出来的那篇。', Refs(file['ref'] for file in files)
         return '没有找到对应的可见内容。请照抄搜索结果行首的种类和编号。', []
     key, text, around = item['ref'], (item['front'] + item['text']).strip(), []
+    evidence = [key] if text else []
     if not text:
         text = '没有读到正文，不能据此确认。'
     out = shelf.graph().get(key, [])
@@ -833,7 +854,7 @@ def read(shelf, ref, page=1):
     pages = _pages(text)
     page = min(max(page, 1), len(pages))
     more = f'\n（第 {page} / {len(pages)} 页，后面的用 page={page + 1} 读）' if page < len(pages) else ''
-    return f"{head(item)}\n\n{pages[page - 1]}{more}" + ('\n\n' + '\n'.join(around) if around else ''), refs
+    return f"{head(item)}\n\n{pages[page - 1]}{more}" + ('\n\n' + '\n'.join(around) if around else ''), Refs(refs, evidence)
 
 
 def _missing(shelf, path):
@@ -851,7 +872,7 @@ def ls(shelf, path=''):
         for item in shelf.items:
             count.setdefault(item['project'] or '没归项目的', dict.fromkeys(LABELS, 0))[item['ref'][0]] += 1
         return ('现在有这些项目：\n' + '\n'.join(f'{name}：' + '，'.join(f'{LABELS[kind]} {n}' for kind, n in row.items() if n) for name, row in sorted(count.items()))
-                if count else '现在什么都没有。'), also(shelf, rows)
+                if count else '现在什么都没有。'), Refs(item['ref'] for item in rows)
     project = next((item['project'] for item in rows if item['project'].lower() == path.lower()), '')
     items = [item for item in rows if item['ref'][0] in ('doc', 'task')] if project else rows
     items = sorted(items, key=lambda item: (item['ref'][0], item['where'], '' if item['ref'][0] == 'doc' else item['at'], item['name']))
@@ -870,8 +891,8 @@ def ls(shelf, path=''):
              '\n'.join(line(item) for item in items[:LISTED]) + (f'\n（还有 {len(items) - LISTED} 份没列出，写上里面的文件夹再看，或者用 find 找）' if len(items) > LISTED else ''),
              f'附件原件 {len(files)} 个：' + '、'.join(Path(file['path']).name for file in files[:30]) + ('……' if len(files) > 30 else '') if files else '',
              '可能有关的项目：\n' + '\n'.join(ties) if ties else '']
-    refs = [item['ref'] for item in (*items[:LISTED], *(item for _, out, back in near for item in (*out[:4], *back[:4])))]
-    return '\n\n'.join(part for part in parts if part), refs + also(shelf, [*rows, *files, *naming(shelf, {name for name, _, _ in near}), *(item for _, out, back in near for item in (*out, *back))])
+    refs = [item['ref'] for item in (*rows, *files)]
+    return '\n\n'.join(part for part in parts if part), Refs(refs + _related_refs(shelf, near))
 
 
 def grep(shelf, words, path=''):
@@ -899,7 +920,7 @@ def grep(shelf, words, path=''):
                 lines.append(f"[{label(item['ref'])}] {item['path']}:{number}: " + ('…' if start else '') + line[start:start + 200] + ('…' if len(line) > start + 200 else ''))
                 used.append(item['ref'])
     more = f'\n（一共 {total} 行，在 {len(hits)} 份里；这里列了 {len(lines)} 行，写上文件夹可以缩小范围）' if total > len(lines) else f'\n（一共 {total} 行，在 {len(hits)} 份里）'
-    return '\n'.join(lines) + more, list(dict.fromkeys(used)) + also(shelf, [item for item, _ in hits])
+    return '\n'.join(lines) + more, Refs((item['ref'] for item, _ in hits), used)
 
 
 def table(shelf, path='', where=(), sort=''):
@@ -928,7 +949,7 @@ def table(shelf, path='', where=(), sort=''):
     shown = list(dict.fromkeys([*first, *(name for name, _ in columns.most_common())]))[:COLUMNS]
     said = '；'.join(f'{name}：' + '、'.join(str(one)[:30] for one, _ in choices[name].most_common(8)) for name in shown)
     if not rows:
-        return f'没有符合的。这里能筛的有——{said}', also(shelf, every)
+        return f'没有符合的。这里能筛的有——{said}', Refs(item['ref'] for item in every)
     rows = sorted(rows, key=lambda item: (item['at'], item['ref']), reverse=True)
     if key:
         worth = lambda item: '、'.join(value(item, key)) or (item['at'] if key == 'updated' else '')
@@ -938,7 +959,9 @@ def table(shelf, path='', where=(), sort=''):
     lines = ['| 哪份 | ' + ' | '.join(cell(name) for name in shown) + ' |', '|' + ' --- |' * (len(shown) + 1)]
     lines += [f"| [{label(item['ref'])}] {cell(item['title'])} | " + ' | '.join(cell('、'.join(value(item, name))) for name in shown) + ' |' for item in rows[:ROWS]]
     more = f'（一共 {len(rows)} 行' + (f'，这里列了 {ROWS} 行，加 where 缩小范围' if len(rows) > ROWS else '') + f'）\n能筛的：{said}'
-    return '\n'.join(lines) + '\n' + more, [item['ref'] for item in rows[:ROWS]] + also(shelf, every)
+    # 筛选项来自筛选前的全部资料，只有表里实际列出的行给了可引用的编号和字段。
+    used = [item['ref'] for item in rows[:ROWS]]
+    return '\n'.join(lines) + '\n' + more, Refs([*used, *(item['ref'] for item in every)], used)
 
 
 def opening(shelf, question, project=''):
@@ -960,7 +983,7 @@ def opening(shelf, question, project=''):
         seed = f'先按问题的原话搜了一遍：\n\n{seed}'
     ties = related(shelf, project) if project else []
     seed += f"\n\n从内容看，可能有关的项目：{'、'.join(name for name, _, _ in ties)}。" if ties else ''
-    return seed, refs + also(shelf, [*naming(shelf, {name for name, _, _ in ties}), *(item for _, out, back in ties for item in (*out, *back))])
+    return seed, _passages(shelf, refs, _related_refs(shelf, ties))
 
 
 def _word(args, *names, limit=200):
@@ -969,12 +992,12 @@ def _word(args, *names, limit=200):
     return str(value).strip()[:limit] if isinstance(value, (str, int)) and not isinstance(value, bool) else ''
 
 
-def _words(args, *names):
+def _words(args, *names, limit=200):
     value = next((args[name] for name in names if args.get(name)), [])
     if isinstance(value, dict):
         value = [f'{key}:{one}' for key, one in value.items()]
     value = [value] if isinstance(value, str) else value if isinstance(value, list) else []
-    return [str(one).strip()[:200] for one in value if isinstance(one, (str, int)) and str(one).strip()][:4]
+    return [str(one).strip()[:limit] for one in value if isinstance(one, (str, int)) and str(one).strip()][:4]
 
 
 def parse(raw):
@@ -989,7 +1012,12 @@ def parse(raw):
 
 
 def asked(args):
-    return _words(args, 'queries', 'query', 'words')
+    return _words(args, 'queries', 'query', 'words', limit=None)
+
+
+def vector_queries(queries):
+    """截短改变了指定编号时，只用完整问题的按字结果，不能让错号参与向量检索。"""
+    return [q[:200] for q in queries if len(q) <= 200 or _query([q])[0] == _query([q[:200]])[0]]
 
 
 def use(shelf, name, raw, meaning=None):
@@ -1003,11 +1031,11 @@ def use(shelf, name, raw, meaning=None):
         queries = asked(args)
         if not queries:
             return 'queries 要写几个关键词。', [], ''
-        return *find(shelf, queries, _word(args, 'project', 'path').strip('/'), meaning=meaning), f"搜「{'、'.join(queries)[:60]}」"
+        return *find(shelf, queries, _word(args, 'project', 'path').strip('/'), meaning=meaning, query_limit=200), f"搜「{'、'.join(queries)[:60]}」"
     if name == 'read':
         page = _word(args, 'page')
         text, refs = read(shelf, _word(args, 'ref', 'path', 'id'), int(page) if re.fullmatch('[0-9]{1,6}', page) else 1)
-        return text, refs, f'读 [{label(refs[0])}]' if refs else ''
+        return text, refs, f'读 [{label(refs[0])}]' if refs and refs[0][0] in LABELS else ''
     if name == 'ls':
         return *ls(shelf, path), f'翻「{path[:40]}」的目录' if path else '看都有哪些项目'
     if name == 'grep':
@@ -1070,6 +1098,15 @@ def plain(root, room):
     return True
 
 
+def lookup(shelf, job):
+    """给主进程同时报全部权限依赖和本轮可引用的子集，空结果没有依据。"""
+    if job.get('open'):
+        (text, refs), say = opening(shelf, job['open'], job.get('project') or ''), ''
+    else:
+        text, refs, say = use(shelf, job.get('name'), job.get('arguments'), job.get('meaning'))
+    return dict(text=text, refs=refs, evidence=getattr(refs, 'evidence', []), say=say)
+
+
 def work():
     """子进程：头一行是库和房间，锁好再答应；以后一行一样活。任何内容都在锁好以后才读。"""
     out = os.fdopen(os.dup(1), 'wb')
@@ -1088,13 +1125,10 @@ def work():
         try:
             job = json.loads(line)
             shelf = shelf or Shelf(root, opened)
-            if job.get('open'):
-                (text, refs), say = opening(shelf, job['open'], job.get('project') or ''), ''
-            else:
-                text, refs, say = use(shelf, job.get('name'), job.get('arguments'), job.get('meaning'))
+            result = lookup(shelf, job)
         except Exception as error:   # 什么意外都只回一句，不让这一问停下
-            text, refs, say = f'这一样没查成（{type(error).__name__}），换个写法再试。', [], ''
-        reply(text=text, refs=list(dict.fromkeys(refs)), say=say)
+            result = dict(text=f'这一样没查成（{type(error).__name__}），换个写法再试。', refs=[], evidence=[], say='')
+        reply(**result)
 
 
 class Child:
@@ -1138,9 +1172,9 @@ class Child:
         found = self._send(data)
         if found is None:
             self.close()   # 下一样重新起一个
-            return dict(text='查得太久，停下来了。缩小范围，或者换个写法再试。', refs=[], say='')
+            return dict(text='查得太久，停下来了。缩小范围，或者换个写法再试。', refs=[], evidence=[], say='')
         whole = lambda text: text.encode('utf-8', 'ignore').decode('utf-8')   # 半个字发不出去
-        return dict(text=whole(found['text']), refs=found['refs'], say=whole(found['say']))
+        return dict(found, text=whole(found['text']), say=whole(found['say']))
 
     def open(self, question, project=''):
         """第一遍：先按原话替它搜，资料少就全给。"""
