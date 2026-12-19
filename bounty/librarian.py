@@ -23,8 +23,10 @@ LEASE, TRIES = 10, 3        # 取走后几分钟没动静就放回去，最多�
 EARLIER = 4                 # 接着问时带上前几问
 KINDS = {'资料': 'doc', '任务': 'task', '手帳': 'note', '寄合': 'talk'}
 LABELS = {kind: label for label, kind in KINDS.items()}
-EACH = re.compile(r'(资料|任务|手帳|手帐|寄合)?[ \t]*#?(\d{1,9})')
-CITED = re.compile(rf'[\[【]((?:资料|任务|手帳|手帐|寄合)[ \t]*#?\d{{1,9}}(?:[ \t]*[,，、;；和][ \t]*{EACH.pattern})*)[\]】]')   # 也认 [资料 7, 8]
+KIND = r'资料|任务|手帳|手帐|寄合'
+NUMBER = r'\s*(?:[#＃]\s*)?(\d+)'   # 先读完整数字，超过九位也要标错，不能漏过或截短。
+EACH = re.compile(rf'(?:\s*({KIND}))?{NUMBER}')
+CITED = re.compile(rf'[\[［【]\s*((?:{KIND}){NUMBER}(?:\s*[,，、;；和]{EACH.pattern})*)\s*[\]］】]')   # 也认 [资料 7, 8]
 KEY = 'librarian.'   # 钥匙的开头
 OLD = '这台机器上的 mission 太旧，请先更新：运行 mission update，再重新启动图书管理员。'
 
@@ -190,7 +192,8 @@ def next_ask(path):
         if not row:
             return None
         before, refs = _before(db, row)
-        db.execute('UPDATE asks SET taken_at=?,tries=tries+1,rounds=0,trail=? WHERE id=?', (now(), json.dumps([dict(say='', refs=sorted(refs))] if refs else []), row['id']))
+        history = [dict(say='', refs=sorted(refs), context=True)] if refs else []
+        db.execute('UPDATE asks SET taken_at=?,tries=tries+1,rounds=0,trail=? WHERE id=?', (now(), json.dumps(history), row['id']))
         rooms = vault.rooms(db, row['user_id'])
     return dict(id=row['id'], turn=row['tries'] + 1, question=row['question'], project=row['project'], rooms=rooms, before=before, today=now()[:10])
 
@@ -211,7 +214,13 @@ def step(path, ask_id, did, turn=None):
     """记下查了什么、用到了哪几份；返回还能不能再查。say 是空的只记用到了什么，不算一轮。"""
     if not isinstance(did, list) or not 0 < len(did) <= STEPS or not all(isinstance(item, dict) and isinstance(item.get('say', ''), str) for item in did):
         raise InvalidAction(f'did 要写成 [{{say, refs}}, …]，一次最多 {STEPS} 样。')
-    trail = [dict(say=' '.join(item.get('say', '').split())[:200], refs=[ref for ref in vault.tidy(item.get('refs', []), 1000) if ref[0] in LABELS]) for item in did]
+    # 目录、筛选提示和附件名也影响谁能看回答。旧机器只报 refs，仍按原来的出处处理。
+    trail = []
+    for item in did:
+        refs = vault.tidy(item.get('refs', []), 1000)
+        context = item.get('context') is True
+        trail.append(dict(say=' '.join(item.get('say', '').split())[:200], context=context,
+                          refs=refs if context else [ref for ref in refs if ref[0] in LABELS]))
     with connect(path, write=True) as db:
         row = _taken(db, ask_id, turn)
         _here(db)
@@ -237,17 +246,25 @@ def answer(path, ask_id, text, model='', turn=None):
         if not refs <= vault.seen(db, row['user_id'], refs):
             db.execute("UPDATE asks SET taken_at=NULL,rounds=0,trail='[]' WHERE id=?", (ask_id,))
             return dict(id=ask_id, answered=False, again=True)
+        # 上文和提示只参与权限复查。后来真正读到同一份时，本轮仍可引用它。
+        citable = {tuple(ref) for step in json.loads(row['trail']) if not step.get('context') for ref in step['refs']}
         used = []
 
         def check(found):
             shown, kind = [], ''
             for part in EACH.finditer(found[1]):
                 kind = (part[1] or kind).replace('帐', '帳')
-                ref = (KINDS[kind], int(part[2]))
-                used.extend([ref] * (ref in refs))
-                shown.append(f'[{label(ref)}]' if ref in refs else '（出处对不上）')
+                ref = (KINDS[kind], int(part[2])) if len(part[2]) <= 9 else None
+                if ref in citable:
+                    used.append(ref)
+                    shown.append(f'[{label(ref)}]')
+                else:
+                    shown.append('（出处对不上）')
             return ''.join(dict.fromkeys(shown))
-        text = CITED.sub(check, text)
+        text, cited = CITED.subn(check, text)
+        if cited and not used:   # 所有出处都对不上，不能留下像是已证实的结论。
+            partial = '这次只查了全员能看的内容。'
+            text = '没有能核对的出处，我无法确认。（出处对不上）' + ('\n\n' + partial if text.endswith(partial) else '')
         db.execute('UPDATE asks SET answer=?,sources=?,model=?,answered_at=? WHERE id=?',
                    (text[:ANSWER_LIMIT], json.dumps(list(dict.fromkeys(used))), str(model)[:80], now(), ask_id))
         return dict(id=ask_id, answered=True)

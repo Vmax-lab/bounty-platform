@@ -10,11 +10,11 @@ from flask import Flask, abort, flash, g, redirect, render_template, request, se
 from werkzeug.exceptions import NotFound
 from werkzeug.security import check_password_hash, generate_password_hash
 from bounty import alerts, archive, art, attach, blocks, cleanup, discover, extend, games, home, library, library_pages, notes, private, progress, projects, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks, work, wrapup
-from bounty.db import connect, initialize
+from bounty.db import connect, initialize, roster
 from bounty.honors import COLD_DAYS, EFFORT, IMPORTANCE, URGENCY, MEDALS, award_xp, cold_bonus, medal_key, piece_xp, task_xp
 from bounty.service import (CATEGORIES, STATUSES, KINDS, MAX_INTERESTS, MAX_TEAM, PLACES, TEAM_TZ, InvalidAction, act, can_step_in, clap,
                             create_task, crumb, dismiss, is_cold, now, on_own, plain_title, required, set_interests, short_title,
-                            waited_days, zone)
+                            parent_allows_join, waited_days, zone)
 
 PAGE_SIZE = 12
 FILTERS = ('q', 'tag', 'category', 'project', 'status', 'effort', 'place', 'medal', 'unlock', 'scope')   # 带了这些就是在找任务
@@ -432,7 +432,7 @@ def create_app(config=None):
             attached = attach.unbound(db, g.user['id'], request.form.getlist('attachments'))
             team_tags = tags.listing(db, g.user['id'])
             projects = stages.projects(db, g.user['id'])
-            people = db.execute('SELECT id,name FROM users WHERE id<>? ORDER BY name', (g.user['id'],)).fetchall()
+            people = roster(db, exclude=g.user['id'])
             closed, viewers = request.form.get('private') == '1', request.form.getlist('viewers')
             if request.method == 'GET' and request.args.get('from_note', '').isdigit():
                 # 私密任务上遇到的问题发成新任务：默认还是给那几个人看
@@ -512,7 +512,7 @@ def create_app(config=None):
             stats = discover.person_stats(db, g.user['id'])
             levels = progress.everyone_levels(db)
             team = []
-            for user in db.execute('SELECT id,name FROM users ORDER BY id').fetchall():
+            for user in roster(db):
                 shown = [row['medal_key'] for row in db.execute(
                     'SELECT medal_key FROM featured_honors WHERE user_id=? ORDER BY slot', (user['id'],))]
                 kinds = [row['medal_key'] for row in db.execute(
@@ -1001,7 +1001,8 @@ def create_app(config=None):
             feedback = None
         member = any(person['id'] == g.user['id'] for person in members)
         in_time = task['deadline'] > now() or (big and big['status'] in ('open', 'active') and big['deadline'] > now())
-        seat_open = not trashed and task['status'] in ('open', 'active') and in_time and \
+        parent_open = not task['parent_id'] or parent_allows_join(big, g.user['id'], [p['id'] for p in big['members']] if big else [])
+        seat_open = not trashed and parent_open and task['status'] in ('open', 'active') and in_time and \
             (not task['team_size'] or len(members) < task['team_size'])
         return render_template('detail.html', task=task, events=events, award=award, feedback=feedback, tags=tags, big=big, siblings=siblings,
                                claps=claps, new_kind=medal_key(task) not in earned, why=why[:3], newcomers=newcomers,

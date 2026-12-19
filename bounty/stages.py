@@ -16,7 +16,7 @@ import re
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, session, url_for
 
 from . import library, private
-from .db import connect
+from .db import connect, roster
 from .honors import MEDALS, PIECES, medal_key, piece_xp
 from .service import LONG_TALK, WORK_LOG, InvalidAction, act, edit_task, finish, insert_task, join_to_hand, members_of, now, on_own, parse_deadline, plain_title
 
@@ -458,7 +458,7 @@ def install(app):
             picked = [row[0] for row in db.execute('SELECT tag FROM task_tags WHERE task_id=? ORDER BY rowid', (task_id,))]
             known = projects(db, g.user['id'])
             chosen = private.people(db, task_id) or []
-            members = db.execute('SELECT id,name FROM users WHERE id<>? ORDER BY name', (task['owner_id'],)).fetchall()
+            members = roster(db, exclude=task['owner_id'])
         viewers, closed = [str(person['id']) for person in chosen], bool(task['private'])
         values = {key: task[key] or '' for key in ('title', 'brief', 'place', 'description', 'requirements', 'project')}
         if request.method == 'POST':

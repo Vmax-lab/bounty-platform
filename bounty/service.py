@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from . import private as privacy
-from .db import connect
+from .db import connect, roster
 from .honors import COLD_DAYS, IMPORTANCE, URGENCY, cold_bonus, medal_key
 
 # Suggested starter tags only: teams add their own tags and projects freely, nothing is limited to this list.
@@ -151,13 +151,16 @@ def list_tags(db, user_id, tags):
 
 def pick_people(db, picked):
     """一串成员编号 → 这些人，去掉重复的。"""
+    if not picked:
+        return []
+    current = {row['id']: row for row in roster(db)}
     people = {}
     for raw in picked:
         try:
             uid = int(raw)
         except (TypeError, ValueError):
             raise InvalidAction('选的人不存在。')
-        person = db.execute('SELECT id,name FROM users WHERE id=?', (uid,)).fetchone() if 0 < uid < 2 ** 63 else None
+        person = current.get(uid)
         if not person:
             raise InvalidAction('选的人不存在。')
         people[uid] = person
@@ -199,9 +202,7 @@ def create_task(path, user_id, data, tz=None):
         picked = list(data.get('members') or [])
         if kind == 'solo' and data.get('assignee'):
             picked.append(data['assignee'])
-        people = pick_people(db, picked)
-        if any(person['id'] == user_id for person in people):
-            raise InvalidAction('不能指定自己，想一起做就勾「我也一起做」。')
+        people = assignment(db, user_id, picked)
         if team_size and len(people) + bool(data.get('join_self')) > team_size:
             raise InvalidAction('指定的人比想要的人数还多。')
         task_id = insert_task(db, user_id, title, description, requirements, tags, project, importance, urgency, deadline,
@@ -210,18 +211,32 @@ def create_task(path, user_id, data, tz=None):
             _join(db, db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone(), user_id)
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                        (task_id, user_id, 'join', '我也一起做。', now()))
-        if people:
-            for person in people:
-                _join(db, db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone(), person['id'])
-            if kind == 'solo' and len(people) == 1:
-                body = f'指定 {people[0]["name"]} 来做。'
-            else:
-                body = '指定 ' + '、'.join(person['name'] for person in people) + ' 一起做。'
-            db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                       (task_id, user_id, 'assign', body, now()))
+        assign_new(db, task_id, user_id, people)
         if private:
             privacy.choose(db, task_id, True, [person['id'] for person in pick_people(db, data.get('viewers') or [])])
         return task_id
+
+
+def assignment(db, user_id, picked):
+    people = pick_people(db, picked)
+    if any(person['id'] == user_id for person in people):
+        raise InvalidAction('不能指定自己，想一起做请加入任务。')
+    return people
+
+
+def assign_new(db, task_id, user_id, people):
+    """发布或拆分时指定做的人，加入任务并沿用指定提醒。"""
+    if not people:
+        return
+    task = db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
+    for person in people:
+        _join(db, task, person['id'])
+    if task['kind'] == 'solo' and len(people) == 1:
+        body = f'指定 {people[0]["name"]} 来做。'
+    else:
+        body = '指定 ' + '、'.join(person['name'] for person in people) + ' 一起做。'
+    db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+               (task_id, user_id, 'assign', body, now()))
 
 
 def members_of(db, task_id):
@@ -235,24 +250,43 @@ def _join(db, task, user_id):
         db.execute("UPDATE tasks SET status='active', cold=? WHERE id=?", (int(waited_days(task) >= COLD_DAYS), task['id']))
 
 
+def parent_allows_join(parent, user_id, crew):
+    """An existing member needs no extra seat to take a share."""
+    if not parent or parent['deleted_at'] or parent['status'] not in ('open', 'active'):
+        return False
+    return user_id in crew or (parent['deadline'] > now() and
+                               (not parent['team_size'] or len(crew) < parent['team_size']))
+
+
+def _join_parent(db, parent, user_id):
+    crew = members_of(db, parent['id']) if parent else []
+    if not parent_allows_join(parent, user_id, crew):
+        raise InvalidAction('大任务已满、已截止或已交验，不能再通过分工加入。')
+    if user_id not in crew:
+        _join(db, parent, user_id)
+        # 父任务的事件顺序也要能区分发布时被指定和同一秒里后来加入。
+        db.execute("INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,'join',?,?)",
+                   (parent['id'], user_id, '接下分工，加入了大任务。', now()))
+
+
 def can_step_in(db, task, user_id, members):
     """不用先点加入就能直接交成果：发布者，所属大任务的发布者和一起做大任务的人。人满了、大任务已经完成的照旧不行。"""
     if user_id in members or task['status'] not in ('open', 'active') or task['team_size'] and len(members) >= task['team_size']:
         return False
-    root = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task['parent_id'],)).fetchone() if task['parent_id'] else None
-    if root and root['status'] == 'done':
-        return False
-    return user_id == task['owner_id'] or bool(root) and (user_id == root['owner_id'] or user_id in members_of(db, root['id']))
+    if not task['parent_id']:
+        return user_id == task['owner_id']
+    root = db.execute('SELECT * FROM tasks WHERE id=?', (task['parent_id'],)).fetchone()
+    crew = members_of(db, task['parent_id'])
+    return parent_allows_join(root, user_id, crew) and (user_id in (task['owner_id'], root['owner_id']) or user_id in crew)
 
 
 def join_to_hand(db, task, user_id, members):
     """直接动手做了的人（can_step_in）交成果时自动算加入。返回最新的任务和一起做的人。"""
     if not can_step_in(db, task, user_id, members):
         return task, members
+    if task['parent_id']:
+        _join_parent(db, db.execute('SELECT * FROM tasks WHERE id=?', (task['parent_id'],)).fetchone(), user_id)
     _join(db, task, user_id)
-    root = db.execute("SELECT * FROM tasks WHERE id=? AND status IN ('open','active')", (task['parent_id'],)).fetchone() if task['parent_id'] else None
-    if root:   # 和点「加入」一样：接了分工也就加入了大任务
-        _join(db, root, user_id)
     db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                (task['id'], user_id, 'join', '加入了，一起做。' if members else '接下了，开始做。', now()))
     return db.execute('SELECT * FROM tasks WHERE id=?', (task['id'],)).fetchone(), members_of(db, task['id'])
@@ -323,9 +357,9 @@ def act(path, task_id, user_id, action, body='', credit=None, people=(), via='we
             if task['team_size'] and len(members) >= task['team_size']:
                 raise InvalidAction('人已经够了。')
             # 第一个人加入那一刻就定下是不是冷门，之后再怎么退回都不变
+            if task['parent_id']:
+                _join_parent(db, parent, user_id)
             _join(db, task, user_id)
-            if parent and parent['status'] in ('open', 'active'):   # 接了大任务的一份分工，也就加入了这个大任务
-                _join(db, parent, user_id)
             body = '加入了，一起做。' if members else '接下了，开始做。'
         elif action == 'leave':
             if user_id not in members or status != 'active':
@@ -359,6 +393,8 @@ def act(path, task_id, user_id, action, body='', credit=None, people=(), via='we
             if action == 'return' and not body:
                 raise InvalidAction('请填写退回原因。')
             if action == 'accept':
+                if db.execute("SELECT 1 FROM tasks WHERE parent_id=? AND deleted_at IS NULL AND status IN ('active','review')", (task_id,)).fetchone():
+                    raise InvalidAction('还有分工在做或等验收，请先处理这些分工。')
                 return finish(db, task, user_id, body, credit)
             db.execute("UPDATE tasks SET status='active' WHERE id=?", (task_id,))
         elif action == 'comment':
