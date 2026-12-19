@@ -9,7 +9,7 @@ import zlib
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 from . import agenda, archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, stages, tags, talk, teams, vault, work, wrapup
-from .db import connect
+from .db import connect, roster
 from .service import InvalidAction, TEAM_TZ, act, clap, create_task, edit_task, now, STATUSES
 
 api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
@@ -121,11 +121,13 @@ def deadline(data, optional=False):
 
 
 def task(db, task_id):
-    row = db.execute('''SELECT t.*,o.name owner_name FROM tasks t JOIN users o ON o.id=t.owner_id
+    row = db.execute('''SELECT t.*,o.name owner_name,r.project root_project FROM tasks t JOIN users o ON o.id=t.owner_id
+        JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
         WHERE t.id=? AND t.deleted_at IS NULL''', (task_id,)).fetchone()
     if not row:
         abort(404, description='任务不存在，或者没有开放给你。')
     result = dict(row)
+    result['project'] = result.pop('root_project')
     result['tags'] = discover.tags_by_task(db, [task_id])[task_id]
     result['members'] = teams.members_by_task(db, [task_id])[task_id]
     result['archived'] = archive.is_expired(row)
@@ -167,7 +169,7 @@ def logout():
 @api.get('/members')
 def members():
     with connect(database()) as db:
-        return ok([dict(r) for r in db.execute('SELECT id,name FROM users ORDER BY name,id')])
+        return ok(roster(db))
 
 
 @api.get('/tags')
@@ -269,12 +271,12 @@ def task_filters(at, *, calendar=False):
         clauses.append('t.id IN (SELECT task_id FROM task_members WHERE user_id=?)')
         values.append(integer(request.args['assignee_id'], 'assignee_id'))
     if request.args.get('project'):
-        clauses.append('r.project=?' if calendar else 't.project=?')
+        clauses.append('r.project=?')
         values.append(request.args['project'])
     if request.args.get('tag'):
         clauses.append('t.id IN (SELECT task_id FROM task_tags WHERE tag=?)'); values.append(request.args['tag'])
     if request.args.get('q'):
-        clauses.append('(t.title LIKE ? OR t.description LIKE ?)'); values.extend(['%' + request.args['q'] + '%'] * 2)
+        clauses.append('(t.title LIKE ? OR t.brief LIKE ? OR t.description LIKE ?)'); values.extend(['%' + request.args['q'] + '%'] * 3)
     return clauses, values, limit, offset
 
 
@@ -297,9 +299,10 @@ def task_calendar():
 def task_list():
     clauses, values, limit, offset = task_filters(now())
     with connect(database()) as db:
-        where = ' WHERE ' + ' AND '.join([*clauses, private.see(db, g.user['id'])])
-        total = db.execute('SELECT COUNT(*) FROM tasks t' + where, values).fetchone()[0]
-        ids = [r[0] for r in db.execute('SELECT t.id FROM tasks t' + where + ' ORDER BY t.id DESC LIMIT ? OFFSET ?',
+        source = ' FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id) WHERE '
+        source += ' AND '.join([*clauses, 'r.deleted_at IS NULL', private.see(db, g.user['id'])])
+        total = db.execute('SELECT COUNT(*)' + source, values).fetchone()[0]
+        ids = [r[0] for r in db.execute('SELECT t.id' + source + ' ORDER BY t.id DESC LIMIT ? OFFSET ?',
                                       [*values, limit, offset])]
         items = [task(db, task_id) for task_id in ids]
     return ok(dict(items=items, total=total, limit=limit, offset=offset,

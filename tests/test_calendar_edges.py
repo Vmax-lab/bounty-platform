@@ -1,9 +1,13 @@
 """任务日历按本地日期归日，委派、退出和结项沿用原任务规则。"""
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 from itertools import chain, repeat
 from unittest.mock import patch
 
+from bounty.db import connect
 from bounty.service import edit_task, now
+from mission_cli import display
 from tests.test_api_cli import Fixture
 
 
@@ -26,6 +30,10 @@ class CalendarEdges(Fixture):
             (last, '2026-11-01T23:59:59-08:00', False),
         ])
         self.assertEqual((day['total'], day['days'][0]['overdue']), (3, 1))
+        with redirect_stdout(StringIO()) as out:
+            display(dict(ok=True, data=day), False)
+        self.assertIn('01:30 UTC-07:00', out.getvalue())
+        self.assertIn('01:30 UTC-08:00', out.getvalue())
 
     def test_archive_filter_and_counts_agree_when_the_clock_crosses_a_deadline(self):
         _, later = self.historical_tasks('2026-11-01T09:00:00', '2026-11-01T09:00:01')
@@ -59,6 +67,9 @@ class CalendarEdges(Fixture):
         week = self.call(path + '&view=week&date=2009-11-01')
         self.assertEqual([i['id'] for i in week['items']], [before, first, back, second])
         self.assertEqual([day['total'] for day in week['days'][-2:]], [2, 2])
+        with redirect_stdout(StringIO()) as out:
+            display(dict(ok=True, data=week), False)
+        self.assertEqual(out.getvalue().count('  2 件'), 2)
         for view in ('day', 'month'):
             for date, expected in [('2009-10-31', [before, back]), ('2009-11-01', [first, second])]:
                 with self.subTest(view=view, date=date):
@@ -78,6 +89,55 @@ class CalendarDelegation(Fixture):
     def piece(self, root, uid=1, status=201, **options):
         data = dict(title='核对例题', tag='讲解', kind='standard-normal')
         return self.call(f'/tasks/{root}/pieces', uid=uid, data={**data, **options}, status=status)
+
+    def test_share_cannot_bypass_full_team_or_expired_parent(self):
+        root = self.team(team_size=2)
+        piece = self.piece(root)['id']
+        for action in ('join', 'submit'):
+            self.call(f'/tasks/{piece}/actions', data=dict(action=action, body='成果'), status=400)
+        self.assertEqual(self.call(f'/tasks/{piece}')['members'], [])
+        self.assertEqual(len(self.call(f'/tasks/{root}')['members']), 2)
+        self.call(f'/tasks/{piece}/actions', uid=2, data=dict(action='join'))
+        root = self.team(members=[2])
+        piece = self.piece(root)['id']
+        with connect(self.path, write=True) as db:
+            db.execute('UPDATE tasks SET deadline=? WHERE id=?', ('2001-01-01T00:00:00+00:00', root))
+        self.call(f'/tasks/{piece}/actions', uid=3, data=dict(action='join'), status=400)
+        self.call(f'/tasks/{piece}/actions', uid=2, data=dict(action='join'))
+        self.assertEqual([p['id'] for p in self.call(f'/tasks/{root}')['members']], [2])
+
+    def test_parent_in_review_cannot_gain_an_active_share(self):
+        root = self.team(members=[2])
+        piece = self.piece(root)['id']
+        self.call(f'/tasks/{root}/actions', uid=2, data=dict(action='submit', body='报告'))
+        for uid in (2, 3):
+            self.call(f'/tasks/{piece}/actions', uid=uid, data=dict(action='join'), status=400)
+        self.call(f'/tasks/{piece}/actions', data=dict(action='submit', body='补交'), status=400)
+        # A legacy active share must be resolved before its parent is accepted.
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE tasks SET status='active' WHERE id=?", (piece,))
+        self.call(f'/tasks/{root}/actions', data=dict(action='accept'), status=400)
+        self.assertEqual(self.call(f'/tasks/{root}')['status'], 'review')
+
+    def test_automatic_parent_join_does_not_steal_assignment_notice(self):
+        cursor = self.call('/news', uid=3)['cursor']
+        with patch('bounty.service.now', return_value=now()):
+            root = self.team(members=[2])
+            piece = self.piece(root, members=[2])['id']
+            self.call(f'/tasks/{piece}/actions', uid=3, data=dict(action='join'))
+        for uid, expected in ((2, [root, piece]), (3, [])):
+            feed = self.call('/news?after=' + cursor, uid=uid)
+            self.assertCountEqual([n['task_id'] for n in feed['notices'] if n['kind'] == 'assign'], expected)
+
+    def test_project_move_and_brief_search_match_in_calendar_list_and_detail(self):
+        root = self.team(project='Alpha')
+        piece = self.piece(root, brief='Delta')['id']
+        edit_task(self.path, root, 1, dict(project='Beta'))
+        self.assertEqual(self.call(f'/tasks/{piece}')['project'], 'Beta')
+        for prefix in ('/tasks?', self.calendar + '&'):
+            query = prefix + f'parent_id={root}&q=Delta&project='
+            self.assertEqual(self.call(query + 'Alpha')['total'], 0)
+            self.assertEqual([(i['id'],i['project']) for i in self.call(query + 'Beta')['items']], [(piece, 'Beta')])
 
     def test_only_approved_extension_moves_a_piece_across_local_new_year(self):
         # UTC 日期不变，上海时间从 23:59:59 到次年 00:00:00。

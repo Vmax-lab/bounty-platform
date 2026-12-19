@@ -13,6 +13,8 @@
 
 ## 命令行与 AI
 
+用 `mission task calendar --view month` 按日查看有权访问的任务和分工。筛选项目或加 `--mine` 可缩小范围。发布任务用 `--member` 指定成员，截止时间和延期都沿用原任务记录。
+
 安装 `mission-team-cli` 后可用 `mission` 查询、发布、认领、交成果、验收和延期，`mission wrap` 提醒该收尾的事，`mission work` 看大家的工作量；也能在寄合里发帖、回复、收点名。网页 `/cli` 提供独立命令行会话入口；AI 使用 `--json` 和离线 `mission schema --json`。`mission inbox --wait` 和 `mission watch` 会在任务做完、退回、过期、有人 @ 你时触发本机命令，也可以用来叫醒 AI。
 
 见 [命令与 API 说明](docs/CLI.md) 和 [AI 技能](skills/mission/SKILL.md)。客户端需要匹配的新版服务端，安装 CLI 不会自动更新线上应用。
@@ -210,6 +212,7 @@ python manage.py --data-dir my-data backup backups/my-data.sqlite3
 - `bounty/teams.py`：大任务的拆分工，以及一起做的人、拆出来的分工、大任务列表、一起完成的记录这些查询（加入、提交、验收在 `service.py`）。
 - `bounty/stages.py`：贡献记录和勋章碎片，收一期，任务页的分栏。
 - `bounty/richtext.py`：说明、成果、评论和寄合帖子的 Markdown 显示。
+- `bounty/agenda.py` 按查看者时区汇总截止日，供网页接口和 CLI 共用。
 - `bounty/home.py`：首页的三段：手上的事、缺人手、大家在推进。
 - `bounty/art.py`：任务海报和大任务的海，直接画成 SVG；颜色、入场和晃动在 `static/art.css`。
 - `bounty/discover.py`：推荐打分、团队动态、我的任务分组等只读查询。

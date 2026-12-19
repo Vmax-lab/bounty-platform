@@ -298,7 +298,7 @@ def build_parser():
     login.add_argument('--token-stdin', action='store_true', help='从标准输入读取访问凭据，避免出现在命令参数中')
     login.add_argument('--no-browser', action='store_true', help='只显示授权页地址，不自动打开浏览器')
     for name, help_text in [('logout', '撤销当前命令行会话'), ('me', '当前身份和成长信息'),
-                            ('mine', '按轮到谁处理分组列出我的任务'), ('members', '列出已进入 Mission 的成员编号'),
+                            ('mine', '按轮到谁处理分组列出我的任务'), ('members', '列出当前有 Mission 权限的成员编号'),
                             ('tags', '列出团队标签'), ('schema', '输出供 AI 使用的命令和输入说明，无需登录')]:
         root.add_parser(name, help=help_text)
     task = root.add_parser('task', help='查询和处理任务').add_subparsers(dest='operation', required=True)
@@ -1070,15 +1070,18 @@ def display(result, machine):
     if isinstance(data, dict) and 'days' in data and 'items' in data and 'view' in data:
         days = {day['date']: day['total'] for day in data['days']}
         print(f"{data['start']} 至 {data['days'][-1]['date']}  {data['tz']}  共 {data['total']} 件截止")
-        previous = None
+        previous, printed = None, set()
         for item in data['items']:
             if item['date'] != previous:
                 previous = item['date']
-                print(f"\n{previous}  {days[previous]} 件" + ('  今天' if previous == data['today'] else ''))
+                count = '续' if previous in printed else f'{days[previous]} 件'
+                print(f"\n{previous}  {count}" + ('  今天' if previous == data['today'] else ''))
+                printed.add(previous)
             members = '、'.join(person['name'] for person in item['members']) or '未指定'
             state = {'open': '待认领', 'active': '进行中', 'review': '待验收', 'done': '已完成'}.get(item['status'], item['status'])
             parent = f"（#{item['parent_id']} 分工）" if item['parent_id'] else ''
-            print(f"  {item['local_deadline'][11:16]} 截止  #{item['id']} {item['title']}{parent}  "
+            local = item['local_deadline']
+            print(f"  {local[11:16]} UTC{local[-6:]} 截止  #{item['id']} {item['title']}{parent}  "
                   f"{item['project'] or '未归入项目'}  {members}  {state}" + (' · 已过期' if item['archived'] else ''))
         if data['next_offset'] is not None:
             print(f"还有任务，继续查询加 --offset {data['next_offset']}。")
