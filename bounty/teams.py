@@ -8,7 +8,7 @@ from . import art
 from .db import connect
 from .honors import MEDALS
 from .private import see
-from .service import InvalidAction, insert_task, now, parse_brief, parse_deadline, parse_place
+from .service import InvalidAction, assign_new, assignment, insert_task, members_of, now, parse_brief, parse_deadline, parse_place
 
 SQL_NOW = "strftime('%Y-%m-%dT%H:%M:%S+00:00','now')"
 # 「发现」里还能接手的任务（表别名 t）：未删除、未过截止时间、没人做的，或者在做且人还没满的（小任务不限人数，大任务可能限）。
@@ -69,10 +69,17 @@ def split_many(path, task_id, user_id, titles, row, tz=None):
             deadline = task['deadline']
         else:
             raise InvalidAction('大任务已经过了截止时间，给这份分工定一个新的截止时间。')
+        people = assignment(db, user_id, row.get('members') or [])
+        if people:
+            # 分工发布者可能只是参与者，不能借分工拉新人进入私密大任务或超过人数上限。
+            crew = set(members_of(db, task_id))
+            if any(person['id'] not in crew for person in people):
+                raise InvalidAction('只能指定已经加入这个大任务的成员。请先让对方加入。')
         pieces = []
         for title in titles:
             pieces.append(insert_task(db, user_id, title, note, '', [tag], task['project'], importance, urgency, deadline,
                                       parent_id=task_id, brief=brief, place=place, private=task['private']))
+            assign_new(db, pieces[-1], user_id, people)
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                        (task_id, user_id, 'split', title, now()))
             from .stages import record

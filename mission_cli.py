@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.7.0'
+VERSION = '0.8.0'
 READS = ('/docs/read', '/vault/list', '/vault/read')   # 用 POST 问、其实只是读的：断了可以再问一次
 
 
@@ -303,10 +303,17 @@ def build_parser():
         root.add_parser(name, help=help_text)
     task = root.add_parser('task', help='查询和处理任务').add_subparsers(dest='operation', required=True)
     listing = task.add_parser('list', help='分页查询任务')
-    for name in ('status', 'kind', 'project', 'tag', 'q'):
-        listing.add_argument('--' + name)
-    for name in ('owner-id', 'assignee-id', 'parent-id', 'limit', 'offset'):
-        listing.add_argument('--' + name, type=int)
+    calendar = task.add_parser('calendar', help='跨项目按截止日查看任务与分工')
+    calendar.add_argument('--view', choices=['day', 'week', 'month'], default='week', help='默认周一到周日')
+    calendar.add_argument('--date', help='所选日期 YYYY-MM-DD，默认今天')
+    calendar.add_argument('--tz', help='IANA 时区名，如 Asia/Shanghai，默认团队时区')
+    calendar.add_argument('--mine', action='store_const', const=1, help='只看我发布、参与或待我验收的任务')
+    for sub in (listing, calendar):
+        for name in ('status', 'kind', 'project', 'tag', 'q'):
+            sub.add_argument('--' + name)
+        for name in ('owner-id', 'assignee-id', 'parent-id', 'limit', 'offset'):
+            sub.add_argument('--' + name, type=int)
+        sub.add_argument('--archived', choices=['0', '1', 'all'], help='隐藏归档、只看归档或全部。日历默认全部，列表默认隐藏')
     for name in ('show', 'events'):
         sub = task.add_parser(name, help='任务详情' if name == 'show' else '分页读取操作和交付历史')
         sub.add_argument('id', type=int)
@@ -364,7 +371,8 @@ def build_parser():
     for name in ('title', 'tag', 'kind'):
         split.add_argument('--' + name, required=True, help='kind 示例 standard-normal' if name == 'kind' else None)
     plain_flags(split)
-    split.add_argument('--deadline')
+    split.add_argument('--deadline', help='包含时区，默认沿用大任务截止时间')
+    split.add_argument('--member', '--assignee', dest='members', type=int, action='append', help='指定已加入大任务的成员编号，可重复')
     attach_flag(split)
     body_flags(split)
     extension = task.add_parser('extend', help='申请、审批或直接延期').add_subparsers(dest='move', required=True)
@@ -756,10 +764,14 @@ def perform(args, global_args, parser):
             return client.call('POST', '/talk', data)
         return client.call('POST', f'/talk/{args.id}/posts', data)
     operation = args.operation
-    if operation == 'list':
-        fields = ('status', 'kind', 'project', 'tag', 'q', 'owner_id', 'assignee_id', 'parent_id', 'limit', 'offset')
+    if operation in ('list', 'calendar'):
+        fields = ('status', 'kind', 'project', 'tag', 'q', 'owner_id', 'assignee_id', 'parent_id', 'limit', 'offset', 'archived')
+        path = '/tasks'
+        if operation == 'calendar':
+            path += '/calendar'
+            fields += ('view', 'date', 'tz', 'mine')
         query = urllib.parse.urlencode({k: getattr(args, k) for k in fields if getattr(args, k) is not None})
-        return client.call('GET', '/tasks?' + query)
+        return client.call('GET', path + '?' + query)
     if operation == 'create':
         data = json_input(args.input)
         fields = ('title', 'description', 'requirements', 'tags', 'project', 'deadline', 'kind', 'importance',
@@ -767,6 +779,8 @@ def perform(args, global_args, parser):
         data.update({k: getattr(args, k) for k in fields if getattr(args, k) is not None})
         for key, value in dict(kind='solo', importance='standard', urgency='normal').items():
             data.setdefault(key, value)
+        if data.get('assignee') is not None and isinstance(data.get('members', []), list):
+            data['members'] = [*data.get('members', []), data.pop('assignee')]
         if args.attach:
             data['attachments'] = [*(data.get('attachments') or []), *upload(client, check_files(client, args.attach))]
         return client.call('POST', '/tasks', data)
@@ -784,7 +798,12 @@ def perform(args, global_args, parser):
         data = dict(title=args.title, tag=args.tag, kind=args.kind, note=body_value(args), deadline=args.deadline or '', brief=args.brief or '', place=args.place or '')
         if args.attach:
             data['attachments'] = upload(client, check_files(client, args.attach))
-        return client.call('POST', path + '/pieces', data)
+        if args.members:
+            data['members'] = args.members
+        result = client.call('POST', path + '/pieces', data)
+        if args.members and set(args.members) - {u['id'] for u in result['data']['members']}:
+            raise CLIError(f"已拆出分工 #{result['data']['id']}，但指定的成员未全部加入。请核对服务端版本，不要重复拆分。", 'assignment_missing', 4)
+        return result
     if operation == 'clap':
         return client.call('POST', path + '/clap', {})
     if operation == 'deliver':
@@ -1048,7 +1067,24 @@ def display(result, machine):
         print(json.dumps(result, ensure_ascii=False))
         return
     data = result['data']
-    if isinstance(data, dict) and 'sync' in data:
+    if isinstance(data, dict) and 'days' in data and 'items' in data and 'view' in data:
+        days = {day['date']: day['total'] for day in data['days']}
+        print(f"{data['start']} 至 {data['days'][-1]['date']}  {data['tz']}  共 {data['total']} 件截止")
+        previous = None
+        for item in data['items']:
+            if item['date'] != previous:
+                previous = item['date']
+                print(f"\n{previous}  {days[previous]} 件" + ('  今天' if previous == data['today'] else ''))
+            members = '、'.join(person['name'] for person in item['members']) or '未指定'
+            state = {'open': '待认领', 'active': '进行中', 'review': '待验收', 'done': '已完成'}.get(item['status'], item['status'])
+            parent = f"（#{item['parent_id']} 分工）" if item['parent_id'] else ''
+            print(f"  {item['local_deadline'][11:16]} 截止  #{item['id']} {item['title']}{parent}  "
+                  f"{item['project'] or '未归入项目'}  {members}  {state}" + (' · 已过期' if item['archived'] else ''))
+        if data['next_offset'] is not None:
+            print(f"还有任务，继续查询加 --offset {data['next_offset']}。")
+        elif data['total'] and not data['items']:
+            print('这一页没有任务，请减小 --offset。')
+    elif isinstance(data, dict) and 'sync' in data:
         print_sync(data)
     elif isinstance(data, dict) and 'folders' in data:
         for place in data['folders']:

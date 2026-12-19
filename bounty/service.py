@@ -199,9 +199,7 @@ def create_task(path, user_id, data, tz=None):
         picked = list(data.get('members') or [])
         if kind == 'solo' and data.get('assignee'):
             picked.append(data['assignee'])
-        people = pick_people(db, picked)
-        if any(person['id'] == user_id for person in people):
-            raise InvalidAction('不能指定自己，想一起做就勾「我也一起做」。')
+        people = assignment(db, user_id, picked)
         if team_size and len(people) + bool(data.get('join_self')) > team_size:
             raise InvalidAction('指定的人比想要的人数还多。')
         task_id = insert_task(db, user_id, title, description, requirements, tags, project, importance, urgency, deadline,
@@ -210,18 +208,32 @@ def create_task(path, user_id, data, tz=None):
             _join(db, db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone(), user_id)
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                        (task_id, user_id, 'join', '我也一起做。', now()))
-        if people:
-            for person in people:
-                _join(db, db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone(), person['id'])
-            if kind == 'solo' and len(people) == 1:
-                body = f'指定 {people[0]["name"]} 来做。'
-            else:
-                body = '指定 ' + '、'.join(person['name'] for person in people) + ' 一起做。'
-            db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                       (task_id, user_id, 'assign', body, now()))
+        assign_new(db, task_id, user_id, people)
         if private:
             privacy.choose(db, task_id, True, [person['id'] for person in pick_people(db, data.get('viewers') or [])])
         return task_id
+
+
+def assignment(db, user_id, picked):
+    people = pick_people(db, picked)
+    if any(person['id'] == user_id for person in people):
+        raise InvalidAction('不能指定自己，想一起做请加入任务。')
+    return people
+
+
+def assign_new(db, task_id, user_id, people):
+    """发布或拆分时指定做的人，加入任务并沿用指定提醒。"""
+    if not people:
+        return
+    task = db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
+    for person in people:
+        _join(db, task, person['id'])
+    if task['kind'] == 'solo' and len(people) == 1:
+        body = f'指定 {people[0]["name"]} 来做。'
+    else:
+        body = '指定 ' + '、'.join(person['name'] for person in people) + ' 一起做。'
+    db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+               (task_id, user_id, 'assign', body, now()))
 
 
 def members_of(db, task_id):

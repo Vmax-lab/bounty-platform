@@ -8,9 +8,9 @@ import zlib
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, stages, tags, talk, teams, vault, work, wrapup
+from . import agenda, archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, stages, tags, talk, teams, vault, work, wrapup
 from .db import connect
-from .service import InvalidAction, act, clap, create_task, edit_task, now, STATUSES
+from .service import InvalidAction, TEAM_TZ, act, clap, create_task, edit_task, now, STATUSES
 
 api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
 SHORT_TITLE = 30   # 标题不超过这么多字，就当它本身是一句人话
@@ -243,16 +243,17 @@ def activity():
                    next_offset=offset+limit if len(rows)>limit else None))
 
 
-@api.get('/tasks')
-def task_list():
+def task_filters(at, *, calendar=False):
     limit = integer(request.args.get('limit', '50'), 'limit', maximum=100)
     offset = integer(request.args.get('offset', '0'), 'offset', minimum=0)
     clauses, values = ['t.deleted_at IS NULL'], []
-    archived = request.args.get('archived', '')
+    archived = request.args.get('archived', 'all' if calendar else '')
     if archived in ('1', 'true'):
-        clauses.extend(["t.status<>'done'", 't.deadline<=?']); values.append(now())
-    elif archived not in ('all',):
-        clauses.append("(t.status='done' OR t.deadline>?)"); values.append(now())
+        clauses.extend(["t.status<>'done'", 't.deadline<=?']); values.append(at)
+    elif archived in ('0', 'false', ''):
+        clauses.append("(t.status='done' OR t.deadline>?)"); values.append(at)
+    elif archived != 'all':
+        raise InvalidAction('archived 请选择 1、0 或 all。')
     for key, allowed in [('status', STATUSES), ('kind', ('solo', 'team'))]:
         value = request.args.get(key)
         if value:
@@ -262,18 +263,39 @@ def task_list():
     for key in ('owner_id', 'parent_id'):
         if request.args.get(key):
             clauses.append(f't.{key}=?'); values.append(integer(request.args[key], key))
-    if not any(request.args.get(key) for key in ('parent_id', 'owner_id', 'assignee_id')):
+    if not calendar and not any(request.args.get(key) for key in ('parent_id', 'owner_id', 'assignee_id')):
         clauses.append('t.parent_id IS NULL')   # 浏览时不列大任务拆出来的分工；按大任务或按人查时照常列
     if request.args.get('assignee_id'):   # 谁在做（加入了的）
         clauses.append('t.id IN (SELECT task_id FROM task_members WHERE user_id=?)')
         values.append(integer(request.args['assignee_id'], 'assignee_id'))
-    for key in ('project',):
-        if request.args.get(key):
-            clauses.append(f't.{key}=?'); values.append(request.args[key])
+    if request.args.get('project'):
+        clauses.append('r.project=?' if calendar else 't.project=?')
+        values.append(request.args['project'])
     if request.args.get('tag'):
         clauses.append('t.id IN (SELECT task_id FROM task_tags WHERE tag=?)'); values.append(request.args['tag'])
     if request.args.get('q'):
         clauses.append('(t.title LIKE ? OR t.description LIKE ?)'); values.extend(['%' + request.args['q'] + '%'] * 2)
+    return clauses, values, limit, offset
+
+
+@api.get('/tasks/calendar')
+def task_calendar():
+    # 网页使用本站会话和浏览器时区。/api/v1 仍只接受 CLI 凭据，不受浏览器 cookie 影响。
+    if not g.user:
+        return failure('unauthorized', '请先登录再看任务日历。', 401)
+    tz = TEAM_TZ if request.blueprint == api.name else g.tz
+    try:
+        with connect(database()) as db:
+            at = agenda.now()
+            filters = task_filters(at, calendar=True)
+            return ok(agenda.calendar(db, g.user['id'], request.args, filters, default_tz=tz, at=at))
+    except InvalidAction as error:
+        return invalid(error)
+
+
+@api.get('/tasks')
+def task_list():
+    clauses, values, limit, offset = task_filters(now())
     with connect(database()) as db:
         where = ' WHERE ' + ' AND '.join([*clauses, private.see(db, g.user['id'])])
         total = db.execute('SELECT COUNT(*) FROM tasks t' + where, values).fetchone()[0]
@@ -310,6 +332,16 @@ def tag_text(data):
     return raw
 
 
+def assignees(data):
+    selected = data.get('members', [])
+    if not isinstance(selected, list):
+        raise InvalidAction('members 需要是成员编号数组。')
+    ids = [integer(uid, 'members') for uid in selected]
+    if data.get('assignee') is not None:
+        ids.append(integer(data['assignee'], 'assignee'))
+    return ids
+
+
 @api.post('/tasks')
 def publish():
     data = payload()
@@ -318,13 +350,9 @@ def publish():
     for key, value in dict(kind='solo', importance='standard', urgency='normal').items():
         values.setdefault(key, value)
     values.update(tags=tag_text(data), deadline=deadline(data))
-    for key in ('assignee', 'team_size'):
-        if data.get(key) is not None:
-            values[key] = str(integer(data[key], key))
-    selected = data.get('members', [])
-    if not isinstance(selected, list):
-        raise InvalidAction('members 需要是成员编号数组。')
-    values['members'] = [integer(uid, 'members') for uid in selected]
+    if data.get('team_size') is not None:
+        values['team_size'] = str(integer(data['team_size'], 'team_size'))
+    values['members'] = assignees(data)
     if 'join_self' in data and not isinstance(data['join_self'], bool):
         raise InvalidAction('join_self 需要是 true 或 false。')
     values['join_self'] = '1' if data.get('join_self') else ''
@@ -443,6 +471,7 @@ def split(task_id):
     values = {key: text(data, key) for key in ('title', 'brief', 'place', 'note', 'tag', 'kind')}
     say_it_plainly(values['title'], values['brief'])
     values['deadline'] = deadline(data, optional=True)
+    values['members'] = assignees(data)
     files = attach.numbers(data.get('attachments', []))
     attach.ready(database(), g.user['id'], files, big=task_id)
     piece_id = teams.split(database(), task_id, g.user['id'], values, timezone.utc)
@@ -958,3 +987,4 @@ def todo_update(todo_id):
 def install(app):
     cli_auth.install(app)
     app.register_blueprint(api)
+    app.add_url_rule('/tasks/calendar', view_func=task_calendar, methods=['GET'])
