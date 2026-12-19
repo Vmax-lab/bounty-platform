@@ -13,6 +13,7 @@ import html
 import http.client
 import io
 import json
+import math
 import posixpath
 import re
 import shutil
@@ -110,10 +111,12 @@ class Meaning:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 rows = sorted(json.loads(response.read())['data'], key=lambda row: row['index'])
             vectors = [[float(x) for x in row['embedding'][:1024]] for row in rows]
-        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, http.client.HTTPException) as error:
             raise ModelError(f'向量模型没有正常回答：{type(error).__name__}') from error
         if len(vectors) != len(texts) or any(len(vector) < 128 for vector in vectors):
             raise ModelError('向量模型返回的数目不对。')
+        if any(not all(map(math.isfinite, vector)) for vector in vectors):
+            raise ModelError('向量模型返回了无效数值。')
         pack = lambda vector, top: bytes(round(x / top * 127) & 255 for x in vector)
         return [base64.b64encode(pack(vector, max(map(abs, vector)) or 1)).decode('ascii') for vector in vectors]
 
@@ -141,8 +144,12 @@ def converse(item, call, child, url, model, think=False, budget=90000, meaning=N
     """一个问题从头到尾；返回 (回答, 查了几轮)。child 是只看得见提问的人那几个房间的子进程。"""
     question, project, rounds, tools = item['question'], item.get('project') or '', 0, mission_find.TOOLS
 
+    has_source = False  # 上一问只提供背景，首问和追问都要在本轮查到来源。
+
     def report(found):
         """查了什么、用到了哪几份，马上报给网站；返回还能不能再查。"""
+        nonlocal has_source
+        has_source = has_source or any(one['refs'] for one in found)
         return call('POST', f'/asks/{item["id"]}/step', dict(turn=item['turn'], did=[dict(say=one['say'], refs=one['refs']) for one in found]))['data']['more']
 
     first = [child.open(question, project)]
@@ -155,10 +162,14 @@ def converse(item, call, child, url, model, think=False, budget=90000, meaning=N
     for old in item.get('before') or []:
         messages += [dict(role='user', content=old['question']), dict(role='assistant', content=old['answer'])]
     scope = f'（问的是项目「{project}」）' if project else ''
+    if item.get('before'):
+        scope += '（前面的回答是历史记录，涉及现状请重查本轮可见的原文。）'
     messages.append(dict(role='user', content=f'{question}{scope}\n\n---\n{seed}'))
     while True:
         text, calls = complete(url, model, fit(messages, budget), tools, think)
         if not calls:
+            if not has_source:
+                return '在这次能查到的内容里没有找到依据，我不知道。', rounds
             return text, rounds
         if not tools:
             raise ModelError('模型不停地要查东西，没有给出回答。')

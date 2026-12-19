@@ -453,6 +453,33 @@ class AskTest(Site):
         self.assertGreater(self.task(title='再来一个'), secret)
         self.assertEqual((self.asked(2), self.asked(4)), (asks[::-1], []))
 
+    def test_all_citations_fail_without_promoting_a_guess(self):
+        doc = self.put()
+        other = self.put(title='另一份')
+        note = '这次只查了全员能看的内容。'
+        invalid = f'已验收 [任务 {doc}]【资料 {other}】\n\n{note}'
+        ask_id, _ = self.answered(2, ('doc', doc), text=invalid)
+        with connect(self.path) as db:
+            row = librarian.one(db, ask_id, 2)
+        self.assertEqual(row['sources'], [])
+        self.assertNotIn('已验收', row['answer'])
+        self.assertIn('出处对不上', row['answer'])
+        self.assertIn('无法确认', row['answer'])
+        self.assertTrue(row['answer'].endswith(note))
+
+    def test_mixed_width_citations_still_require_the_exact_source(self):
+        doc = self.put()
+        wide = str(doc).translate(str.maketrans('0123456789', '０１２３４５６７８９'))
+        good, _ = self.answered(2, ('doc', doc), text=f'已读【资料 ＃ {wide}】')
+        bad, _ = self.answered(2, ('doc', doc), text='猜测 [资料 1234567890]')
+        with connect(self.path) as db:
+            valid, invalid = (librarian.one(db, ask_id, 2) for ask_id in (good, bad))
+        self.assertEqual(valid['answer'], f'已读[资料 {doc}]')
+        self.assertEqual([one['label'] for one in valid['sources']], [f'资料 {doc}'])
+        self.assertEqual(invalid['sources'], [])
+        self.assertNotIn('猜测', invalid['answer'])
+        self.assertIn('无法确认', invalid['answer'])
+
     def test_rounds_and_citations(self):
         doc = self.put()
         ask_id = librarian.ask(self.path, 2, '多大')

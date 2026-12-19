@@ -23,8 +23,9 @@ LEASE, TRIES = 10, 3        # 取走后几分钟没动静就放回去，最多�
 EARLIER = 4                 # 接着问时带上前几问
 KINDS = {'资料': 'doc', '任务': 'task', '手帳': 'note', '寄合': 'talk'}
 LABELS = {kind: label for label, kind in KINDS.items()}
-EACH = re.compile(r'(资料|任务|手帳|手帐|寄合)?[ \t]*#?(\d{1,9})')
-CITED = re.compile(rf'[\[【]((?:资料|任务|手帳|手帐|寄合)[ \t]*#?\d{{1,9}}(?:[ \t]*[,，、;；和][ \t]*{EACH.pattern})*)[\]】]')   # 也认 [资料 7, 8]
+NUMBER = r'[ \t]*(?:[#＃][ \t]*)?(\d+)'   # 先读完整数字，超过九位也要标错，不能漏过或截短。
+EACH = re.compile(rf'(?:[ \t]*(资料|任务|手帳|手帐|寄合))?{NUMBER}')
+CITED = re.compile(rf'[\[【]((?:资料|任务|手帳|手帐|寄合){NUMBER}(?:[ \t]*[,，、;；和]{EACH.pattern})*)[\]】]')   # 也认 [资料 7, 8]
 KEY = 'librarian.'   # 钥匙的开头
 OLD = '这台机器上的 mission 太旧，请先更新：运行 mission update，再重新启动图书管理员。'
 
@@ -243,11 +244,14 @@ def answer(path, ask_id, text, model='', turn=None):
             shown, kind = [], ''
             for part in EACH.finditer(found[1]):
                 kind = (part[1] or kind).replace('帐', '帳')
-                ref = (KINDS[kind], int(part[2]))
+                ref = (KINDS[kind], int(part[2])) if len(part[2]) <= 9 else None
                 used.extend([ref] * (ref in refs))
                 shown.append(f'[{label(ref)}]' if ref in refs else '（出处对不上）')
             return ''.join(dict.fromkeys(shown))
-        text = CITED.sub(check, text)
+        text, cited = CITED.subn(check, text)
+        if cited and not used:   # 所有出处都对不上，不能留下像是已证实的结论。
+            partial = '这次只查了全员能看的内容。'
+            text = '没有能核对的出处，我无法确认。（出处对不上）' + ('\n\n' + partial if text.endswith(partial) else '')
         db.execute('UPDATE asks SET answer=?,sources=?,model=?,answered_at=? WHERE id=?',
                    (text[:ANSWER_LIMIT], json.dumps(list(dict.fromkeys(used))), str(model)[:80], now(), ask_id))
         return dict(id=ask_id, answered=True)
