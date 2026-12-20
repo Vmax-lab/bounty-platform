@@ -75,7 +75,8 @@ def calendar(db, viewer, args, filters, *, default_tz, at):
         people = teams.members_by_task(db, list(page))
         tags = discover.tags_by_task(db, list(page))
         for row in db.execute(f"""SELECT t.id,t.title,t.brief,t.kind,t.parent_id,t.status,t.deadline,t.place,
-                t.importance,t.urgency,t.owner_id,u.name owner_name,r.project,r.private
+                t.importance,t.urgency,t.owner_id,u.name owner_name,r.project,r.private,
+                CASE WHEN t.parent_id IS NOT NULL THEN r.title END big_title
             FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id) JOIN users u ON u.id=t.owner_id
             WHERE t.id IN ({','.join('?' * len(page))})""", list(page)):
             tid = row['id']

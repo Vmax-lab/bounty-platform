@@ -90,6 +90,31 @@ class CalendarDelegation(Fixture):
         data = dict(title='核对例题', tag='讲解', kind='standard-normal')
         return self.call(f'/tasks/{root}/pieces', uid=uid, data={**data, **options}, status=status)
 
+    def test_place_importance_and_big_title(self):
+        root = self.team(title='联合讲解', place='desk', importance='major', private=True, members=[2])
+        pid = self.piece(root, place='onsite', kind='light-normal')['id']
+        solo = self.call('/tasks', data=dict(self.data, place='desk', importance='light',
+                                             deadline='2099-01-01T12:00:00Z'), status=201)['id']
+        self.assertEqual(self.call('/tasks?place=onsite')['total'], 0)
+        self.assertEqual(self.call('/tasks?importance=major')['total'], 1)
+        self.assertEqual(self.call(f'/tasks?parent_id={root}&place=onsite&importance=light')['total'], 1)
+        day = self.call(self.calendar, uid=2)
+        self.assertEqual({t['id']: t['big_title'] for t in day['items']},
+                         {root: None, pid: '联合讲解', solo: None})
+        query = self.calendar + '&place=onsite&importance=light'
+        for user, count in ((2, 1), (3, 0)):
+            day = self.call(query, uid=user)
+            self.assertEqual((len(day['items']), day['total'], day['days'][0]['total']), (count, count, count))
+        with self.browser.session_transaction() as session:
+            session['user_id'] = 2
+        self.assertEqual(self.browser.get(query).json['data']['items'][0]['big_title'], '联合讲解')
+
+    def test_invalid_place_and_importance(self):
+        for param in ('place', 'importance'):
+            for url in ('/tasks?', self.calendar + '&'):
+                with self.subTest(param=param, url=url):
+                    self.assertIn(param, self.call(url + param + '=bad', status=400)['message'])
+
     def test_share_cannot_bypass_full_team_or_expired_parent(self):
         root = self.team(team_size=2)
         piece = self.piece(root)['id']

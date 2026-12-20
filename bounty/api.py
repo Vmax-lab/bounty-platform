@@ -10,7 +10,8 @@ from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 from . import agenda, archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, stages, tags, talk, teams, vault, work, wrapup
 from .db import connect, roster
-from .service import InvalidAction, TEAM_TZ, act, clap, create_task, edit_task, now, STATUSES
+from .honors import IMPORTANCE
+from .service import InvalidAction, PLACES, TEAM_TZ, act, clap, create_task, edit_task, now, STATUSES
 
 api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
 SHORT_TITLE = 30   # 标题不超过这么多字，就当它本身是一句人话
@@ -256,7 +257,7 @@ def task_filters(at, *, calendar=False):
         clauses.append("(t.status='done' OR t.deadline>?)"); values.append(at)
     elif archived != 'all':
         raise InvalidAction('archived 请选择 1、0 或 all。')
-    for key, allowed in [('status', STATUSES), ('kind', ('solo', 'team'))]:
+    for key, allowed in [('status', STATUSES), ('kind', ('solo', 'team')), ('place', PLACES), ('importance', IMPORTANCE)]:
         value = request.args.get(key)
         if value:
             if value not in allowed:
