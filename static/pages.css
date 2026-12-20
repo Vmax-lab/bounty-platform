@@ -119,6 +119,8 @@ a.m-act:hover,button.m-act:hover,.manage .add-piece summary:hover{background:var
 
 /* ---------- 找任务、大任务列表 ---------- */
 .find-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;margin:8px 0 20px}
+.find-head .layout-switch{margin-right:auto}
+.layout-switch svg{width:16px;height:16px}
 .find-tags{margin-bottom:20px}
 .find-tags .medal{width:18px;height:18px}
 .pager{display:flex;align-items:center;justify-content:center;gap:16px;margin-top:26px;font-weight:800}
@@ -182,6 +184,7 @@ a.m-act:hover,button.m-act:hover,.manage .add-piece summary:hover{background:var
   .split-row{grid-template-columns:minmax(0,1fr)}
   .m-act,.manage .add-piece summary{min-height:44px}
   .find-head .timeseg{width:100%;overflow-x:auto}
+  .find-head .layout-switch{width:auto;margin:0 0 0 auto}
   .find-tags{flex-wrap:nowrap;overflow-x:auto;margin-left:calc(var(--gutter) * -1);margin-right:calc(var(--gutter) * -1);padding:0 var(--gutter);scrollbar-width:none}
   .find-tags>*{flex:none}
   .page-bigs .key{margin-bottom:14px}

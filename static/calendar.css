@@ -1,0 +1,189 @@
+/* 找任务 · 日历。一天一格，格里的浪就是当天截止的任务，画法和大任务的海一样；今天有太阳，做完的越多升得越高。 */
+.find-note{align-self:center;flex:none;font-size:12.5px;color:var(--sub)}
+.cal{--tone:var(--blue);display:grid;gap:14px}
+.cal-bar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px 18px;margin-top:8px}
+.m .cal-bar h2{display:flex;align-items:baseline;gap:7px;margin:0;min-height:48px;font-size:20px;font-weight:800;line-height:1}
+.cal-bar h2 b{font-size:46px;font-weight:700;letter-spacing:-.03em}
+.cal:not([data-cal=month]) .cal-bar h2 b{font-size:34px}
+.cal-bar h2 small{margin-left:5px;font-size:15px;font-weight:700;color:var(--sub)}
+.cal-step{display:flex;align-items:center;gap:6px}
+.cal-step .btn{gap:0}
+.cal-step .btn:disabled{opacity:.45;cursor:default}
+.cal-views a{min-width:46px;justify-content:center}
+.cal-body{position:relative;min-height:420px;transition:opacity 160ms}
+.cal-body[aria-busy]:not(:empty){opacity:.5;transition-delay:140ms}
+.cal-key{--wave:var(--tone);display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:14px;font-size:12.5px;color:var(--sub)}
+.cal-key span{display:inline-flex;align-items:center;gap:6px}
+.cal-key .cal-late{--wave:var(--red)}
+.cal>.cal-key{display:none}
+
+/* ---------- 月 ---------- */
+.cal[data-cal=month] .cal-body{display:grid;grid-template-columns:minmax(0,1fr) 392px;align-items:start;gap:18px}
+.cal-body>.cal-none{grid-column:1/-1}
+.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
+.cal-wd{padding-bottom:2px;text-align:center;font-size:12.5px;font-weight:700;color:var(--sub)}
+.cal-cell{--c:var(--paper);--wave:var(--tone);position:relative;min-width:0;height:112px;padding:0;border:0;border-radius:16px;overflow:hidden;isolation:isolate;background:var(--c);color:var(--ink);text-align:left;cursor:pointer;transition:transform 220ms var(--pop),background 160ms,color 160ms}
+.cal-cell:hover{transform:translateY(-3px)}
+.cal-cell:active{transform:scale(.97)}
+.cal-cell:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.cal-cell[aria-pressed=true]{--c:var(--tone);--wave:#fff;color:#fff}
+.cal-date{position:absolute;top:9px;left:10px;font-size:17px;font-weight:700;line-height:24px}
+.today .cal-date{min-width:26px;margin:-1px 0 0 -3px;padding:0 5px;border-radius:13px;background:var(--ink);color:#fff;text-align:center;line-height:26px}
+.cal-count{position:absolute;top:9px;right:11px;font-size:13px;font-weight:700;line-height:24px;color:var(--sub)}
+.cal-count i{font-style:normal;font-size:12px}
+[aria-pressed=true]>.cal-count{color:#fff}
+.cal-over{position:absolute;top:31px;right:11px;font-size:11.5px;font-weight:800;line-height:16px;color:var(--red-text)}
+[aria-pressed=true]>.cal-over{color:#fff}
+.tide{position:absolute;z-index:-1;left:4%;bottom:0;width:92%;height:60%;overflow:hidden}
+.cal-sun{position:absolute;z-index:-2;left:50%;bottom:calc(6px + var(--up)*26px);width:44px;height:44px;margin-left:-22px;border-radius:50%;background:var(--yellow)}
+.cal .w .b{fill:var(--c);stroke:var(--c)}
+.cal .w :is(.r,.o){stroke:var(--wave)}
+.cal .w.open .r{opacity:.28}
+.cal .w.done .b{fill:var(--wave)}
+.cal .w.done .r{stroke:var(--c)}
+.cal .w.review .b{fill:var(--yellow)}
+.cal .w.review :is(.r,.o){stroke:var(--ink)}
+.late:not([aria-pressed=true]) .w:not(.done) :is(.r,.o){stroke:var(--red)}
+.enter .tide{animation:sea-in 620ms var(--arrive) calc(var(--k)*34ms) both}
+.enter .cal-sun{animation:cal-rise 900ms var(--arrive) 220ms both}
+@keyframes cal-rise{from{transform:translateY(64px)}}
+
+/* ---------- 一天的明细 ---------- */
+.cal-day{min-width:0;padding:18px 20px 10px;border-radius:22px;background:var(--paper)}
+.cal-body>.cal-day{position:sticky;top:calc(var(--top) + 16px);max-height:calc(100vh - var(--top) - 40px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.cal-day>header{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:6px}
+.cal-day h3{font-size:19px;font-weight:800}
+.cal-day h3 small{font-size:13px;font-weight:700;color:var(--sub)}
+.cal-day>header>span{flex:none;font-size:13px;font-weight:700;color:var(--sub)}
+.cal-at h4{margin:12px 0 2px;font-size:12.5px;font-weight:700;color:var(--sub)}
+.cal-at h4 b{font-size:15px;color:var(--ink)}
+.cal-item{display:grid;grid-template:"m t s" "m w w"/34px minmax(0,1fr) auto;align-items:start;gap:4px 12px;padding:12px 0;border-top:1px solid var(--line)}
+.cal-item>.medal{grid-area:m;width:34px;height:34px;margin-top:2px;transition:transform 360ms var(--pop)}
+.cal-item:hover>.medal{transform:rotate(-14deg) scale(1.1)}
+.cal-item:hover b{color:var(--blue-text)}
+.cal-text{grid-area:t;display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.cal-text b{font-size:15px;line-height:1.5}
+.cal-text b .private-tag{margin-left:8px;padding:0 8px 0 5px;font-size:11px;line-height:20px;vertical-align:2px}
+.cal-text small{font-size:12.5px;color:var(--sub)}
+.cal-who{grid-area:w;display:flex;align-items:center;gap:8px;min-width:0;font-size:12.5px;font-weight:700;color:var(--ink-2)}
+.cal-who .ava{width:22px;height:22px;font-size:10.5px}
+.cal-names{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.cal-state{grid-area:s;display:inline-flex;align-items:center;gap:6px;margin-top:3px;font-size:12.5px;font-weight:700;color:var(--sub);white-space:nowrap}
+.cal-item.late .cal-state{--wave:var(--red);color:var(--red-text)}
+.cal-none{display:grid;justify-items:center;gap:12px;padding:34px 16px 38px;text-align:center}
+.cal-none b{font-size:15px}
+
+/* ---------- 周 ---------- */
+.cal-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:start;gap:10px}
+.cal-col{min-width:0;padding:6px 6px 8px;border-radius:20px;background:var(--paper)}
+.cal-col-head{position:relative;display:grid;grid-template-columns:auto 1fr;align-items:baseline;gap:0 8px;width:100%;padding:10px 10px 8px;border:0;border-radius:14px;overflow:hidden;isolation:isolate;background:none;text-align:left;cursor:pointer}
+.cal-col-head:hover{background:var(--ground)}
+.cal-col-head span{grid-column:1/-1;font-size:12.5px;font-weight:700;color:var(--sub)}
+.cal-col-head b{grid-row:2;font-size:27px;line-height:1.15}
+.cal-col-head small{grid-row:2;font-size:12.5px;font-weight:700;color:var(--sub)}
+.cal-col.today .cal-col-head{background:var(--ink);color:#fff}
+.cal-col.today .cal-col-head :is(span,small){color:#fff}
+.cal-col .cal-sun{left:auto;right:10px;bottom:calc(-20px + var(--up)*34px)}
+.cal-col.empty-day{background:color-mix(in srgb,var(--paper) 55%,var(--ground))}
+.cal-col .cal-at h4{padding:0 10px}
+.cal-col .cal-item{grid-template:"m t" "m w" "m s"/22px minmax(0,1fr);gap:4px 8px;padding:10px;border:0;border-radius:12px}
+.cal-col .cal-item:hover{background:var(--ground)}
+.cal-col .cal-item>.medal{width:22px;height:22px;margin-top:0}
+.cal-col .cal-text b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;font-size:13.5px}
+.cal-col .cal-text small{font-size:12px}
+.cal-col .cal-state{margin:0;font-size:12px}
+.cal-col .cal-who{font-size:12px}
+.cal-rest{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:40px;padding:0 10px;border:0;border-radius:12px;background:var(--ground);font-size:13px;font-weight:700;cursor:pointer}
+.cal-rest svg{width:16px;height:16px}
+.enter .cal-col{animation:branch-in 300ms var(--arrive) both}
+
+/* ---------- 日 ---------- */
+.cal-sheet{padding:10px 28px 18px}
+.cal-sheet .cal-at{display:grid;grid-template-columns:108px minmax(0,1fr);gap:0 18px}
+.cal-sheet .cal-at+.cal-at{border-top:1px solid var(--line-2)}
+.cal-sheet .cal-at h4{margin:0;padding-top:15px}
+.cal-sheet .cal-at h4 b{font-size:24px}
+.cal-sheet .cal-item{grid-template:"m t w s"/40px minmax(0,1fr) 200px 108px;align-items:center;gap:4px 16px;padding:13px 0}
+.cal-sheet .cal-item>.medal,.cal-sheet .cal-state{margin-top:0}
+.cal-sheet .cal-item:first-child{border-top:0}
+.cal-sheet .cal-item>.medal{width:40px;height:40px}
+.cal-sheet .cal-text b{font-size:16px}
+
+@media(min-width:981px){
+  .cal-col .faces{display:none}
+}
+@media(max-width:1180px){
+  .cal[data-cal=month] .cal-body{grid-template-columns:minmax(0,1fr) 340px}
+}
+@media(max-width:980px){
+  .cal[data-cal=month] .cal-body{grid-template-columns:minmax(0,1fr)}
+  .cal-grid .cal-day{grid-column:1/-1;margin:2px 0 6px}
+  .cal-week{grid-template-columns:minmax(0,1fr)}
+  .cal-col{padding:6px 10px 8px}
+  .cal-col.empty-day{padding-block:0}
+  .cal-col-head{grid-template-columns:auto auto 1fr;align-items:center;gap:10px}
+  .cal-col-head b{grid-row:1;grid-column:1;font-size:24px}
+  .cal-col-head span{grid-row:1;grid-column:2}
+  .cal-col-head small{grid-row:1;grid-column:3;justify-self:end}
+  .cal-col .cal-sun{right:74px}
+  .cal-col .cal-item{grid-template:"m t s" "m w w"/30px minmax(0,1fr) auto}
+  .cal-col .cal-item>.medal{width:30px;height:30px}
+  .cal-col .cal-text b{font-size:15px}
+  .cal-sheet .cal-item{grid-template:"m t s" "m w w"/40px minmax(0,1fr) auto;align-items:start}
+}
+@media(max-width:760px){
+  .page-cal .find-head{gap:10px;margin-bottom:12px}
+  .page-cal .frow{flex-wrap:nowrap;overflow-x:auto;margin:0 calc(var(--gutter)*-1) 10px;padding:2px var(--gutter);scrollbar-width:none}
+  .page-cal .frow>*{flex:none}
+  .page-cal .frow .search{flex:none;width:190px;min-width:0}
+  .page-cal .find-tags{margin-bottom:12px}
+  .cal-bar{grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;margin-top:2px}
+  .cal-bar h2{grid-column:1;grid-row:1}
+  .cal-views{grid-column:2;grid-row:1}
+  .cal-step{grid-column:1/-1;display:grid;grid-template-columns:44px 1fr 44px}
+  .cal-step :is(.icon-btn,.btn){height:44px}
+  .cal-step .icon-btn{width:44px}
+  .cal-views a{min-width:44px;height:40px;padding:0 6px}
+  .cal-bar h2 b{font-size:40px}
+  .cal:not([data-cal=month]) .cal-bar h2 b{font-size:27px}
+  .cal-bar h2 .this-year{display:none}
+  .cal-grid{gap:4px}
+  .cal-cell{height:66px;border-radius:11px}
+  .cal-cell:hover{transform:none}
+  .cal-date{top:4px;left:6px;font-size:14px;line-height:20px}
+  .today .cal-date{min-width:22px;padding:0 4px;line-height:21px}
+  .cal-count{top:4px;right:5px;font-size:11.5px;line-height:20px}
+  .cal-count i,.cal-over{display:none}
+  .tide{left:3%;width:94%;height:58%}
+  .cal-sun{width:28px;height:28px;margin-left:-14px;bottom:calc(4px + var(--up)*14px)}
+  .cal-col .cal-sun{width:34px;height:34px}
+  .cal-day{padding:14px 14px 6px;border-radius:17px}
+  .cal-sheet{padding:8px 16px 12px}
+  .cal-sheet .cal-at{grid-template-columns:minmax(0,1fr)}
+  .cal-sheet .cal-at h4{padding-top:14px}
+  .cal-sheet .cal-item{grid-template-columns:34px minmax(0,1fr) auto;gap:4px 12px}
+  .cal-sheet .cal-item>.medal{width:34px;height:34px}
+}
+@media(max-width:400px){
+  :is(.cal-day,.cal-sheet,.cal-col) .cal-item{grid-template:"m t t" "m w s"/30px minmax(0,1fr) auto;gap:4px 10px}
+  :is(.cal-day,.cal-sheet,.cal-col) .cal-item.alone{grid-template:"m t s"/30px minmax(0,1fr) auto}
+  :is(.cal-day,.cal-sheet,.cal-col) .cal-item>.medal{width:30px;height:30px}
+  :is(.cal-day,.cal-sheet,.cal-col) .cal-state{margin:0}
+}
+/* 手机上月份、翻页和日周月排一行，日历往上提 */
+@media(min-width:361px) and (max-width:760px){
+  .cal[data-cal=month] .cal-bar{grid-template-columns:minmax(0,1fr) auto auto;gap:6px}
+  .cal[data-cal=month] .cal-step{grid-column:2;grid-row:1;display:flex;gap:3px}
+  .cal[data-cal=month] .cal-views{grid-column:3}
+  .cal[data-cal=month] .cal-step .icon-btn{width:38px;border-color:transparent;background:none}
+  .cal[data-cal=month] .cal-step .btn{padding:0 10px}
+  .cal[data-cal=month] .cal-step .btn>span{display:none}
+  .cal[data-cal=month] .cal-views a{min-width:36px;padding:0}
+}
+@media(max-width:360px){
+  .cal:not([data-cal=month]) .cal-bar h2 b{font-size:22px}
+  .cal:not([data-cal=month]) .cal-views a{min-width:38px;padding:0}
+  .cal-cell .cal-date{left:5px;font-size:13px}
+  .cal-cell .cal-count{right:4px;font-size:10.5px;letter-spacing:-.03em}
+  .today .cal-date{min-width:20px;margin-left:-2px;padding:0 3px}
+}

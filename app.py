@@ -19,7 +19,8 @@ from bounty.service import (CATEGORIES, STATUSES, KINDS, MAX_INTERESTS, MAX_TEAM
                             parent_allows_join, waited_days, zone)
 
 PAGE_SIZE = 12
-FILTERS = ('q', 'tag', 'category', 'project', 'status', 'effort', 'place', 'medal', 'unlock', 'scope')   # 带了这些就是在找任务
+FILTERS = ('q', 'tag', 'category', 'project', 'status', 'effort', 'place', 'medal', 'unlock', 'scope', 'cal')   # 带了这些就是在找任务
+CALENDAR = {'day': '日', 'week': '周', 'month': '月'}
 
 
 def due_label(deadline):
@@ -300,7 +301,9 @@ def create_app(config=None):
         scope = request.args.get('scope', 'all')
         tag = request.args.get('tag') or request.args.get('category', '')
         project, query, effort, place, medal = (request.args.get(k, '') for k in ('project', 'q', 'effort', 'place', 'medal'))
-        status = request.args.get('status', 'open')
+        cal = request.args.get('cal', '')   # 同一批筛选，换成按截止日看；明细由页面自己向 /tasks/calendar 要
+        cal = cal if cal in CALENDAR else 'month' if cal else ''
+        status = request.args.get('status', 'all' if cal else 'open')
         unlock = request.args.get('unlock') == '1'
         page = int(request.args['page']) if request.args.get('page', '').isdecimal() else 1
         ts = now()
@@ -337,7 +340,7 @@ def create_app(config=None):
         with database() as db:
             seen = private.see(db, g.user['id'])
             clauses.append(seen)
-            tasks = db.execute('SELECT t.*,u.name owner_name,b.title big_title,b.project root_project,'
+            tasks = [] if cal else db.execute('SELECT t.*,u.name owner_name,b.title big_title,b.project root_project,'
                                '(SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people,'
                                f'NOT {teams.NOT_IN} member, {available} available, b.status root_status, '
                                f"t.status<>'done' AND t.deadline<={teams.SQL_NOW} overdue "
@@ -358,7 +361,12 @@ def create_app(config=None):
                 WHERE {seen} AND parent_id IS NULL AND project IS NOT NULL AND deleted_at IS NULL GROUP BY project ORDER BY latest DESC''')]
             archived_count = archive.archived_count(db, g.user['id'])
             results, page, pages = projects.search_page(tasks, page, PAGE_SIZE)
-        return render_template('find.html', results=results, page=page, pages=pages,
+        mine = request.args.get('mine') == '1'
+        asked = dict(project=project, tag=tag, q=query, status=status if status in STATUSES else '',
+                     place=place if place in PLACES else '', importance=effort if effort in IMPORTANCE else '', mine='1' if mine else '',
+                     owner_id=g.user['id'] if scope == 'published' else '', assignee_id=g.user['id'] if scope == 'claimed' else '')
+        return render_template('find.html', results=results, page=page, pages=pages, cal=cal, calendars=CALENDAR, mine=mine,
+                               cal_date=request.args.get('date', ''), cal_query={key: value for key, value in asked.items() if value},
                                status=status, tag=tag, project=project, query=query, effort=effort, place=place,
                                medal_filter=medal if medal in MEDALS else '', unlock=unlock, counts=counts, top_tags=top_tags,
                                projects=project_names, archived_count=archived_count)
