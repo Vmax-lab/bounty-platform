@@ -1,13 +1,11 @@
-/* 找任务 · 日历：同一批任务按截止日看。日期格只认接口给的每日计数，明细按 next_offset 读完。
-   月：点一天，旁边（窄屏在那一周下面）列出当天每件任务；周：七天并排；日：一天从早到晚。 */
+/* 找任务 · 日历：同一批任务按截止日看。
+   月：以那天为圆心，一件任务一道弧；周：七天并排；日：一天从早到晚。周和日只认接口给的每日计数，明细按 next_offset 读完。 */
 (() => {
   const box = document.querySelector('[data-cal]');
   if (!box) return;
   const feel = window.bounty || {play() { return null; }, sfx() {}, motionOn: () => false, A: 'ease', C: 'ease'};
   const body = box.querySelector('[data-body]');
   const title = box.querySelector('[data-title]');
-  const key = box.querySelector('[data-key]');
-  key.remove();
   const parts = box.querySelector('[data-parts]').content;
   const query = JSON.parse(box.dataset.query);
   const tz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ''; } })();
@@ -15,7 +13,6 @@
   const WEEK = ['一', '二', '三', '四', '五', '六', '日'];
   const SAY = {open: '缺人', active: '在做', review: '等验收', done: '做完'};
   const STEP = {day: ['前一天', '后一天'], week: ['上一周', '下一周'], month: ['上个月', '下个月']};
-  const NOUN = {day: '这天', week: '这周', month: '这个月'};
   const PER_DAY = 5;   // 周视图一天先摆几件，其余点进那一天看
 
   /* ---------- 日期只当「哪一天」用，不带时刻，免得夏令时把它挪走 ---------- */
@@ -23,6 +20,7 @@
   const stamp = date => isNaN(date) ? '' : date.toISOString().slice(0, 10);
   const day = text => new Date(text + 'T00:00:00Z');
   const plus = (text, n) => stamp(new Date(day(text).getTime() + n * 864e5));
+  const gap = (from, to) => Math.round((day(to) - day(from)) / 864e5);
   const weekday = text => (day(text).getUTCDay() + 6) % 7;   // 周一是 0
   const otherMonth = (text, n) => stamp(new Date(Date.UTC(day(text).getUTCFullYear(), day(text).getUTCMonth() + n, 1)));
   const md = text => `${+text.slice(5, 7)} 月 ${+text.slice(8)} 日`;
@@ -42,66 +40,44 @@
   };
   const plain = task => task.brief && task.kind !== 'team' ? task.brief : short(task.title);
 
-  /* ---------- 一天的浪：一件任务一道，做完的垫底，缺人的浮在最上面 ---------- */
-  const ORDER = ['done', 'review', 'active', 'open'];
   const SVG = 'http://www.w3.org/2000/svg';
   const shape = (name, attrs) => {
     const node = document.createElementNS(SVG, name);
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
     return node;
   };
-  function tide(count) {
-    const W = 120, H = 74, MOST = 24, LIFT = .62;
-    const scale = Math.min(1, MOST / count.total);
-    const waves = ORDER.flatMap(key => Array(count[key] && Math.max(1, Math.round(count[key] * scale))).fill(key));
-    let best = {rows: 1, wide: waves.length, r: 0};
-    for (let rows = 1; rows <= Math.min(waves.length, 6); rows++) {
-      const wide = Math.ceil((waves.length + rows * (rows - 1) / 2) / rows);
-      if (wide < rows) break;
-      const r = Math.min(25, W / (2 * wide), H / (1 + LIFT * (rows - 1)));
-      if (r > best.r) best = {rows, wide, r};
-    }
-    const {rows, wide, r} = best, line = Math.max(1.4, r * .09);
-    const art = shape('svg', {class: 'tide', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'xMidYMax meet', 'stroke-width': line.toFixed(1), fill: 'none', 'aria-hidden': 'true'});
-    const layers = [];
-    let at = 0;
-    for (let k = 0; k < rows; k++) {
-      const layer = shape('g', {});
-      for (let i = 0; i < wide - k && at < waves.length; i++, at++) {
-        const x = (W - 2 * wide * r) / 2 + r + 2 * r * i + r * k, y = H - r * LIFT * k;
-        const wave = shape('g', {class: `w ${waves[at]}`});
-        wave.append(shape('circle', {class: 'b', cx: x, cy: y, r}));
-        for (const ring of r > 9 ? [.72, .46, .2] : [.55]) wave.append(shape('circle', {class: 'r', cx: x, cy: y, r: r * ring}));
-        wave.append(shape('circle', {class: 'o', cx: x, cy: y, r: r - line / 2, ...(waves[at] === 'open' ? {'stroke-dasharray': `${line * 2.2} ${line * 1.8}`} : {})}));
-        layer.append(wave);
-      }
-      layers.unshift(layer);
-    }
-    art.append(...layers);
-    return art;
-  }
 
   /* ---------- 向接口要数据 ---------- */
   const kept = new Map();
-  async function load(view, date, whole) {
-    const name = [view, date, whole].join();
+  async function ask(url, want) {
+    const response = await fetch(`${url}?${want}`, {headers: {Accept: 'application/json'}});
+    const page = await response.json().catch(() => null);
+    if (!response.ok || !page?.ok) throw Object.assign(new Error(page?.error?.message || ''), {status: response.status});
+    return page.data;
+  }
+  async function load(view, date) {
+    const name = [view, date].join();
     const old = kept.get(name);
     if (old && Date.now() - old.at < 60000) return old.data;
-    const want = new URLSearchParams({...query, view, limit: whole ? 100 : 1});
+    const want = new URLSearchParams(query);
     if (tz) want.set('tz', tz);
     if (date) want.set('date', date);
-    const items = new Map();
-    let data = null, offset = 0;
-    do {
-      want.set('offset', offset);
-      const response = await fetch(`${box.dataset.api}?${want}`, {headers: {Accept: 'application/json'}});
-      const page = await response.json().catch(() => null);
-      if (!response.ok || !page?.ok) throw Object.assign(new Error(page?.error?.message || ''), {status: response.status});
-      data ||= page.data;
-      page.data.items.forEach(task => items.set(task.id, task));
-      offset = page.data.next_offset;
-    } while (whole && offset != null);
-    data = {...data, items: [...items.values()]};
+    let data = null;
+    if (view === 'month') data = await ask(box.dataset.flow, want);
+    else {
+      const items = new Map();
+      let offset = 0;
+      want.set('view', view);
+      want.set('limit', 100);
+      do {
+        want.set('offset', offset);
+        const page = await ask(box.dataset.api, want);
+        data ||= page;
+        page.items.forEach(task => items.set(task.id, task));
+        offset = page.next_offset;
+      } while (offset != null);
+      data = {...data, items: [...items.values()]};
+    }
     kept.set(name, {at: Date.now(), data});
     return data;
   }
@@ -141,6 +117,7 @@
 
   /* ---------- 现在看的是哪一段 ---------- */
   const state = {view: box.dataset.cal, date: valid(box.dataset.date) ? box.dataset.date : ''};
+  const here = () => { const now = new Date(); return stamp(new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()))); };
   let today = '', ticket = 0;
 
   function heading() {
@@ -152,7 +129,7 @@
         : view === 'week' ? [el('b', {class: 'num'}, `${+start.slice(5, 7)}/${+start.slice(8)}`), '–', el('b', {class: 'num'}, `${+end.slice(5, 7)}/${+end.slice(8)}`), year(end)]
           : [el('b', {class: 'num'}, `${+date.slice(5, 7)}/${+date.slice(8)}`), `周${WEEK[weekday(date)]}`, date === today ? el('small', {}, '今天') : year(date)]));
     box.querySelectorAll('[data-step]').forEach(button => button.setAttribute('aria-label', STEP[view][button.dataset.step > 0 ? 1 : 0]));
-    box.querySelector('[data-today]').disabled = date === today;
+    box.querySelector('[data-today]').disabled = date === today;   // 月视图里，这个月就是从今天看
     box.dataset.cal = view;
     box.querySelectorAll('[data-view]').forEach(link => link.dataset.view === view ? link.setAttribute('aria-current', 'true') : link.removeAttribute('aria-current'));
   }
@@ -169,84 +146,319 @@
     }
   }
 
-  function nothing(text, next) {
+  function nothing(text) {
     return el('div', {class: 'cal-none'}, el('b', {}, text),
-      next && el('button', {type: 'button', class: 'btn btn-line btn-sm', 'data-pick': next.date}, `下一件在 ${+next.date.slice(5, 7)}/${+next.date.slice(8)}`),
-      !next && Object.keys(query).length > 0 && el('a', {class: 'btn btn-line btn-sm', href: `${location.pathname}?cal=${state.view}&date=${state.date}`}, '清除筛选'));
+      Object.keys(query).length > 0 && el('a', {class: 'btn btn-line btn-sm', href: `${location.pathname}?cal=${state.view}&date=${state.date}`}, '清除筛选'));
   }
 
-  /* ---------- 月 ---------- */
-  const panel = el('section', {class: 'cal-day', 'aria-label': '这一天的任务'});
-  let days = [];
-  function cell(count) {
-    const picked = count.date === state.date, now = count.date === today;
-    const all = count.total - count.done;
-    const words = ORDER.slice().reverse().filter(key => count[key]).map(key => `${SAY[key]} ${count[key]}`).join('，');
-    return el('button', {type: 'button', class: `cal-cell${now ? ' today' : ''}${all && count.overdue === all ? ' late' : ''}`, 'data-pick': count.date, style: `--k:${weekday(count.date)}`,
-      'aria-pressed': String(picked), 'aria-current': now ? 'date' : null, tabindex: picked ? 0 : -1,
-      'aria-label': `${md(count.date)}，周${WEEK[weekday(count.date)]}${now ? '，今天' : ''}，${count.total ? `${count.total} 件截止，${words}${count.overdue ? `，过期 ${count.overdue}` : ''}` : '没有截止'}`},
-    now && el('i', {class: 'cal-sun', style: `--up:${count.total ? count.done / count.total : 0}`}),
-    count.total > 0 && tide(count),
-    el('span', {class: 'cal-date num'}, String(+count.date.slice(8))),
-    count.total > 0 && el('span', {class: 'cal-count num'}, String(count.total), el('i', {}, ' 件')),
-    count.overdue > 0 && el('span', {class: 'cal-over'}, `过期 ${count.overdue}`));
+  /* ---------- 月：以那天为圆心，一件任务一道弧 ----------
+     左边是过去，线从发布那天直着走来；穿过圆心那条竖线，转弯落到截止日。离圆心越近越急，隔得越久空得越开。 */
+  const INK = '#1B1D2A', RED = '#E54465', GROUND = [242, 243, 245];
+  const HUES = [RED, '#F39800', '#2866B1', '#00A27A', '#00AEE0', INK, '#A9AEBD'];   // 黄色只留给今天
+  const PALE = new Set(['#F39800', '#00AEE0', '#A9AEBD']);   // 这几种底色上用墨色的点
+  const hues = new Map();
+  let drawnMonth = null, picked = 0;
+
+  // 项目还用它自己的颜色；撞色的、用了黄色的，换成还没用过的。一旦定了，翻月也不变
+  function paint(tasks) {
+    const sizes = new Map();
+    tasks.forEach(task => sizes.set(task.project, (sizes.get(task.project) || 0) + 1));
+    [...sizes].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))).forEach(([project]) => {
+      if (hues.has(project)) return;
+      const own = tasks.find(task => task.project === project).hue, used = new Set(hues.values());
+      hues.set(project, HUES.includes(own) && !used.has(own) ? own : HUES.find(hue => !used.has(hue)) || (HUES.includes(own) ? own : INK));
+    });
   }
-  function seat() {   // 宽屏放在旁边，窄屏放在选中那一周的下面
-    const grid = body.querySelector('.cal-grid');
-    if (!grid) return;
-    if (!narrow.matches) { grid.parentElement.after(panel); return; }
-    const cells = [...grid.querySelectorAll('.cal-cell')], at = cells.findIndex(one => one.dataset.pick === state.date);
-    cells[Math.min(cells.length - 1, at + 6 - weekday(state.date))].after(panel);
+  const hueOf = task => hues.get(task.project) || (HUES.includes(task.hue) ? task.hue : INK);
+  const faint = hue => `rgb(${[1, 3, 5].map((at, i) => Math.round(parseInt(hue.slice(at, at + 2), 16) * .42 + GROUND[i] * .58))})`;
+  function left(task) {
+    if (task.status === 'done') return '做完了';
+    const far = gap(today, task.end);
+    return task.overdue ? (far ? `过期 ${-far} 天` : '今天过期') : far === 0 ? '今天' : far === 1 ? '明天' : `${far} 天`;
   }
-  async function showDay() {
-    const mark = ++ticket, date = state.date, count = days.find(one => one.date === date);
-    const head = el('header', {}, el('h3', {}, md(date), el('small', {}, ` 周${WEEK[weekday(date)]}${date === today ? ' · 今天' : ''}`)), count.total > 0 && el('span', {}, `${count.total} 件截止`));
-    if (!count.total) {
-      const any = days.some(one => one.total);
-      panel.replaceChildren(head, nothing(any ? '这天没有任务截止' : Object.keys(query).length ? '这个月没有符合条件的任务' : '这个月没有任务截止', days.find(one => one.date > date && one.total)));
-      return;
+  const hurry = task => task.overdue || task.status !== 'done' && gap(today, task.end) < 2;
+  const label = task => { const name = short(task.title), line = plain(task); return line.length < name.length ? line : name; };   // 线头边上地方小，取短的那个
+  const link = task => box.dataset.task.replace(/0$/, task.id);
+  const locked = task => task.private && el('span', {class: 'arc-lock', title: '私密，只有选中的人看得到'}, part('lock'));
+
+  /* 时间换成距离。过去一天一样宽；将来有截止的那天按弧的道数留宽，空的日子越远越窄，但总占着地方 */
+  function plan(data) {
+    const small = narrow.matches, edge = small ? body.getBoundingClientRect().left : 0, from = data.date;
+    const width = small ? document.documentElement.clientWidth : body.clientWidth;
+    const past = small ? 46 : 152, back = small ? 14 : 21, ox = small ? past : 274 + past, oy = small ? 44 : 84, r0 = small ? 46 : 96;
+    const room = Math.min(width - ox - 14, small ? 560 : 900) - r0;
+    const tasks = data.tasks.slice(0, Math.max(1, Math.min(24, Math.floor(room * .7 / (small ? 7 : 17.5)))));
+    const last = Math.max(13, gap(from, plus(otherMonth(from, 1), -1)), ...tasks.map(task => gap(from, task.end)));
+    const count = Array(last + 1).fill(0);
+    tasks.forEach(task => count[gap(from, task.end)]++);
+    const pitch = Math.min(small ? 10.4 : 26, room * .68 / Math.max(1, tasks.length));
+    const weight = g => g < 60 ? .3 + .7 * Math.exp(-g / 14) : 18 / g;
+    const blank = count.reduce((sum, n, g) => sum + (n ? 0 : weight(g)), 0);
+    const unit = Math.min(small ? 10 : 22, (room - tasks.length * pitch) / blank);
+    const ring = [r0];
+    count.forEach((n, g) => ring.push(ring[g] + (n ? n * pitch : weight(g) * unit)));
+    const seats = new Map(), taken = {};
+    tasks.forEach(task => { const g = gap(from, task.end), k = taken[g] = (taken[g] ?? -1) + 1; seats.set(task.id, ring[g] + pitch * (k + .5)); });
+    const mid = g => (ring[g] + ring[g + 1]) / 2, R = ring[last + 1];
+    return {small, edge, from, width, past, back, ox, oy, r0, tasks, last, count, pitch, ring, seats, mid, R, per: past / back,
+      high: oy + R + 4, wide: pitch * .74, thin: pitch * .34, x0: task => Math.max(0, Math.min(past, past + gap(from, task.start) * past / back))};
+  }
+
+  const canvas = (cls, w, h) => shape('svg', {class: cls, viewBox: `0 0 ${w} ${h}`, width: w, height: h, 'aria-hidden': 'true'});
+  const quarter = r => `M0 ${r}A${r} ${r} 0 0 0 ${r} 0`;
+
+  // 底下的年轮：一个月一块，深浅交替；每逢周一一圈细线
+  function rings(p) {
+    const art = canvas('arc-rings', p.R, p.R);
+    let start = 0, odd = true;
+    for (let g = 1; g <= p.last + 1; g++) {
+      if (g <= p.last && !plus(p.from, g).endsWith('-01')) continue;
+      const a = start ? p.ring[start] : 0, b = p.ring[g];
+      art.append(shape('path', {d: `M${a} 0H${b}A${b} ${b} 0 0 1 0 ${b}V${a}${a ? `A${a} ${a} 0 0 0 ${a} 0` : ''}Z`, fill: odd ? '#fff' : '#E7EAF0'}));
+      odd = !odd;
+      start = g;
     }
-    panel.replaceChildren(head);
-    panel.setAttribute('aria-busy', 'true');
-    try {
-      const data = await load('day', date, true);
-      if (mark !== ticket) return;
-      const rows = byTime(data.items);
-      panel.append(...rows);
-      rows.forEach((row, i) => feel.play(row, [{opacity: 0, transform: 'translateY(10px)'}, {opacity: 1, transform: 'none'}], {duration: 260, delay: Math.min(i, 5) * 40, easing: feel.C, fill: 'backwards'}));
-    } catch (error) {
-      if (mark === ticket) panel.append(sorry(error, showDay));
-    } finally {
-      if (mark === ticket) panel.removeAttribute('aria-busy');
+    for (let g = 1; g <= p.last; g++) if (weekday(plus(p.from, g)) === 0) art.append(shape('path', {d: quarter(p.ring[g]), fill: 'none', stroke: INK, 'stroke-opacity': .13}));
+    return art;
+  }
+  function ruler(p) {
+    const art = canvas('arc-ruler', p.width, p.oy), short = p.small ? 7 : 9;
+    const line = (x, from, to, more) => art.append(shape('path', {d: `M${x} ${p.oy - from}V${p.oy - to}`, stroke: INK, 'stroke-width': 1.4, ...more}));
+    let flag = -99;
+    for (let g = -p.back; g <= p.last; g++) {
+      const date = plus(p.from, g), monday = weekday(date) === 0, x = g < 0 ? p.past + g * p.per : p.mid(g), at = (p.ox - p.past) + (g < 0 ? x : p.past + x);
+      if (g === 0) continue;
+      const wide = g < 0 ? p.per : p.ring[g + 1] - p.ring[g];
+      if (!(g > 0 && p.count[g]) && (monday || !p.small && wide > 4)) line(at, 4, monday ? short + 4 : short, {'stroke-opacity': monday ? .7 : .28});
+      if (g < 0 && monday && !p.small) art.append(words('arc-day', at, p.oy - 20, +date.slice(8)));
+      if (g > 0 && date.endsWith('-01')) {
+        const edge = p.ox + p.ring[g], text = `${+date.slice(5, 7)}${p.small ? '' : ' '}月`, size = p.small ? 25 : 40, to = Math.max(edge, flag + size);
+        if (to + size > p.width) continue;
+        flag = to;
+        if (p.small) art.append(words('arc-month', to, p.oy - 30, text));
+        else { line(edge, 4, 66, {}); art.append(shape('rect', {x: to, y: p.oy - 78, width: 36, height: 18, rx: 9, fill: INK}), words('arc-flag', to + 18, p.oy - 64.8, text)); }
+      }
     }
+    return art;
   }
-  function pick(date, focus) {
-    const cells = [...body.querySelectorAll('.cal-cell')], chosen = cells.find(one => one.dataset.pick === date);
-    if (!chosen) { go({date}, {push: true, focus}); return; }
-    const before = chosen.getBoundingClientRect().top;
-    state.date = date;
-    cells.forEach(one => { one.setAttribute('aria-pressed', String(one === chosen)); one.tabIndex = one === chosen ? 0 : -1; });
-    if (focus) chosen.focus({preventScroll: true});
-    seat();
-    showDay();
-    const moved = chosen.getBoundingClientRect().top - before;   // 上面的明细收走了，点的那一格留在手指下面
-    if (Math.abs(moved) > 1) scrollBy({top: moved, behavior: 'instant'});
-    // 明细在选中那一周的下面：露不出来时，把这一周挪到屏幕上方
-    if (narrow.matches && panel.getBoundingClientRect().top > innerHeight * .6) scrollBy({top: chosen.getBoundingClientRect().top - 76, behavior: feel.motionOn() ? 'smooth' : 'instant'});
-    feel.play(chosen.querySelector('.tide'), [{transform: 'translateY(16%)'}, {transform: 'none'}], {duration: 420, easing: feel.B || feel.A});
-    heading();
-    remember(false);
+  function words(cls, x, y, text) {
+    const node = shape('text', {class: cls, x, y, 'text-anchor': cls === 'arc-month' ? 'start' : 'middle'});
+    node.textContent = text;
+    return node;
   }
+
+  // 一道弧上的分工：竖着对得上日子；挤在一起就依次往圆心那头挪，不叠。放不下时先略掉做完的
+  function dots(p, task, r) {
+    const spot = [], step = r * 2.7, q = p.seats.get(task.id), turn = step / q;
+    const days = new Map();
+    task.shares.forEach(share => { const at = share.date > task.end ? task.end : share.date; days.set(at, [...days.get(at) || [], share]); });
+    const late = share => share.overdue ? 2 : share.status === 'done' ? 0 : 1;
+    let room = Math.PI / 2 - (r + p.pitch * .2) / q;
+    [...days].filter(([date]) => date >= p.from).sort((a, b) => a[0] < b[0] ? 1 : -1).forEach(([date, shares]) => {
+      const g = gap(p.from, date), want = date === task.end ? room : Math.asin(Math.min(1, (g ? p.mid(g) : p.r0 / 2) / q)) + (shares.length - 1) / 2 * turn;
+      let a = Math.min(room, want);
+      shares.sort((x, y) => late(y) - late(x)).forEach(share => { spot.push({a, share}); a -= turn; });
+      room = a - turn * .5;
+    });
+    let floor = r * 2.4 / q;
+    spot.slice().reverse().forEach(one => { one.a = Math.max(one.a, floor); floor = one.a + turn; });
+    const coming = spot.filter(one => one.a < Math.PI / 2).map(({a, share}) => ({x: q * Math.sin(a), y: q * Math.cos(a), share}));
+    const start = p.x0(task), gone = [...days].filter(([date]) => date < p.from && p.past + gap(p.from, date) * p.per > 4).sort((a, b) => a[0] < b[0] ? 1 : -1)
+      .map(([date, shares]) => ({date, share: shares.find(share => share.overdue) || shares.find(share => share.status !== 'done') || shares[0]}));
+    const lay = () => { let right = p.past - r * 2; return gone.map(one => { const x = Math.min(right, Math.max(start + r * 2, p.past + gap(p.from, one.date) * p.per)); right = x - step; return {x, share: one.share}; }); };
+    let passed = lay();
+    while (passed.length && passed.at(-1).x < start + r) {
+      const drop = gone.findLastIndex(one => one.share.status === 'done');
+      gone.splice(drop < 0 ? gone.length - 1 : drop, 1);
+      passed = lay();
+    }
+    return {coming, passed};
+  }
+  function dot(x, y, r, share, on) {
+    const done = share.status === 'done';
+    return shape('circle', {cx: x, cy: y, ...(share.overdue ? {r, fill: '#fff', stroke: RED, 'stroke-width': r * .55} : done ? {r, fill: on} : {r: r * .8, fill: 'none', stroke: on, 'stroke-width': r * .42}),
+      ...(share.match ? {} : {opacity: .28})});
+  }
+  // 将来的四分之一圆，和过去的一段直线，各是一张图，各自从一头展开
+  function lines(p) {
+    const ahead = canvas('arc-ahead', p.R, p.R), before = canvas('arc-before', p.past, p.R), r = Math.min(p.pitch * .18, 5.4);
+    p.tasks.forEach(task => {
+      const q = p.seats.get(task.id), hue = hueOf(task), on = PALE.has(hue) ? INK : '#fff', w = task.shares.length ? p.wide : p.thin, {coming, passed} = dots(p, task, r);
+      const arc = shape('g', {'data-arc': task.id}), run = shape('g', {'data-arc': task.id});
+      const born = gap(p.from, task.start), turn = born > 0 ? Math.min(Math.asin(Math.min(1, p.mid(born) / q)), Math.PI / 2 - 16 / q) : 0, x = q * Math.sin(turn), y = q * Math.cos(turn);
+      if (turn) arc.append(shape('path', {d: `M0 ${q}A${q} ${q} 0 0 0 ${x} ${y}`, fill: 'none', stroke: faint(hue), 'stroke-width': 1.5}));   // 那时还没发布，只牵一根细线到名字
+      arc.append(shape('path', {d: `M${x} ${y}A${q} ${q} 0 0 0 ${q} 0`, fill: 'none', stroke: hue, 'stroke-width': w}));
+      coming.forEach(one => arc.append(dot(one.x, one.y, r, one.share, on)));
+      if (task.overdue) arc.append(shape('circle', {cx: q, cy: r * 1.9, r: r * 1.2, fill: '#fff', stroke: RED, 'stroke-width': r * .7}));
+      if (born < 0) run.append(shape('path', {d: `M${p.x0(task)} ${q}H${p.past}`, stroke: faint(hue), 'stroke-width': w}));
+      if (!p.small) passed.forEach(one => run.append(dot(one.x, q, r, one.share, INK)));
+      ahead.append(arc);
+      before.append(run);
+    });
+    return [el('div', {class: 'arc-run', style: `left:${p.ox - p.past}px;top:${p.oy}px;width:${p.past}px;height:${p.R}px`}, el('div', {}, before)),
+      el('div', {class: 'arc-fan', style: `left:${p.ox}px;top:${p.oy}px;width:${p.R}px;height:${p.R}px`}, el('div', {}, ahead))];
+  }
+  // 圆心和上面的日期。点日期就看那一天
+  function dates(p) {
+    const size = p.small ? 10.5 : Math.min(22, p.pitch * .9), now = p.from === today, nodes = [];
+    let edge = -99;
+    p.count.forEach((n, g) => {
+      if (!n) return;
+      const date = plus(p.from, g), x = p.ox + p.mid(g), half = size * (date.slice(8) < '10' ? .3 : .58), room = x - half > edge + 2.5;
+      if (room) edge = x + half;
+      nodes.push(el(p.small ? 'span' : 'button', {class: 'arc-date', type: p.small ? null : 'button', 'data-open': p.small ? null : date, 'aria-hidden': p.small ? 'true' : null,
+        'aria-label': p.small ? null : `${md(date)}，周${WEEK[weekday(date)]}，看这一天`, style: `left:${x}px;top:${p.oy}px;--w:${Math.max(n * p.pitch * .74, 5)}px;--s:${size}px`},
+      room && el('b', {class: 'num'}, String(+date.slice(8))), room && !p.small && el('small', {}, date === today ? '今天' : p.pitch < 22 && n < 2 ? WEEK[weekday(date)] : `周${WEEK[weekday(date)]}`)));
+    });
+    return [...nodes, el('div', {class: `arc-sun${now ? '' : ' other'}`, 'aria-hidden': 'true', style: `left:${p.ox}px;top:${p.oy}px;--r:${p.r0 - 6}px;height:${p.R}px`},
+      el('i', {}), el('b', {class: 'num'}, String(now ? +today.slice(8) : +p.from.slice(5, 7))), !p.small && el('small', {}, now ? '今天' : '月'))];
+  }
+
+  // 过期没关的：一件一个圈，落在各自的截止日；做完的：一件一个实心点
+  function lateMark(p, data) {
+    if (!data.late_total || p.small) return null;
+    const art = canvas('arc-late-dots', p.past, p.r0 - 4), stack = {};
+    data.late.forEach(task => {
+      const days = Math.max(1 - p.back, Math.min(-1, gap(p.from, task.end))), k = stack[days] = (stack[days] ?? -1) + 1;
+      if (k < 8) art.append(shape('circle', {cx: p.past + (days + .25) * p.per, cy: 10 + k * 10, r: 2.7, fill: 'none', stroke: RED, 'stroke-width': 1.9}));
+    });
+    return el('button', {type: 'button', class: 'arc-late', 'data-pile': 'late', 'aria-expanded': 'false', style: `top:${p.oy}px;right:${p.width - p.ox}px`},
+      el('span', {}, el('b', {class: 'num'}, String(data.late_total)), ' 件过期没关'), art);
+  }
+  function doneMark(p, data) {
+    if (!data.done_total) return null;
+    const m = p.small ? 12 : 18, space = p.small ? 5 : 8, shown = data.done.slice(0, p.small ? 15 : 24), rows = Math.ceil(shown.length / 3), w = m * 3 + space * 2, art = canvas('', w, rows * (m + space) - space);
+    shown.forEach((task, i) => art.append(shape('circle', {cx: w - (i % 3) * (m + space) - m / 2, cy: Math.floor(i / 3) * (m + space) + m / 2, r: m / 2, fill: hueOf(task)})));
+    return el('button', {type: 'button', class: 'arc-done', 'data-pile': 'done', 'aria-expanded': 'false', style: `right:${p.small ? p.edge : 0}px`}, el('span', {}, el('b', {class: 'num'}, String(data.done_total)), ' 件做完了'), art);
+  }
+
+  /* ---------- 点开一件 ---------- */
+  const shut = () => el('button', {type: 'button', class: 'icon-btn arc-shut', 'data-shut': true, 'aria-label': '收起'}, part('close'));
+  function card(task) {
+    const done = task.shares.filter(share => share.status === 'done').length, after = share => share.status === 'done' ? 1 : 0;
+    const shares = task.shares.slice().sort((a, b) => after(a) - after(b)), shown = shares.slice(0, shares.length > 9 ? 8 : 9);
+    return el('section', {class: 'arc-card', 'aria-label': plain(task), style: `--c:${hueOf(task)}`}, shut(),
+      el('a', {class: 'arc-title', href: link(task)}, part(`${task.importance}-${task.urgency}`), el('b', {}, plain(task), locked(task))),
+      el('p', {}, el('b', {class: hurry(task) ? 'hot' : null}, left(task).replace(/^\d/, '还有 $&')), ` · ${md(task.end)} ${task.local_deadline.slice(11, 16)} 截止 · ${task.project || '未归入项目'}`),
+      people(task),
+      task.shares.length > 0 && el('div', {class: 'arc-shares'}, el('h4', {}, '分工', el('span', {class: 'num'}, `${done}/${task.shares.length}`)),
+        el('ul', {}, shown.map(share => el('li', {}, el('a', {href: link(share)},
+          el('span', {class: 'num'}, `${+share.date.slice(5, 7)}/${+share.date.slice(8)}`), el('b', {}, plain(share)), el('small', {class: share.overdue ? 'hot' : null}, share.overdue ? '过期' : SAY[share.status])))), shares.length > shown.length && el('li', {}, el('a', {href: link(task)}, el('span', {}), el('b', {}, `还有 ${shares.length - shown.length} 份`))))),
+      el('a', {class: 'btn btn-sm', href: link(task)}, '去看看', part('arrow')));
+  }
+  function pile(kind) {
+    const {data} = drawnMonth, late = kind === 'late', rows = data[kind], total = data[`${kind}_total`];
+    return el('section', {class: `arc-card pile ${kind}`, 'aria-label': late ? '过期没关的任务' : '做完的任务'}, shut(),
+      el('h3', {}, el('b', {class: 'num'}, String(total)), late ? ' 件过期没关' : ' 件做完了'),
+      el('ul', {}, rows.map(task => el('li', {}, el('a', {href: link(task)}, el('span', {class: 'num'}, (day => `${+day.slice(5, 7)}/${+day.slice(8)}`)(late ? task.end : task.done)),
+        el('b', {}, plain(task), locked(task)), el('small', {}, task.project || ''))))),
+      total > rows.length && el('p', {}, `只列最近 ${rows.length} 件`));
+  }
+  function light(id) {   // 亮一道，别的淡下去；0 是都亮
+    const {figure} = drawnMonth;
+    figure.classList.toggle('dim', Boolean(id));
+    figure.querySelectorAll('[data-arc]').forEach(node => node.classList.toggle('on', Number(node.dataset.arc) === id));
+  }
+  function close() {
+    if (!drawnMonth) return;
+    const {figure} = drawnMonth;
+    body.querySelector('.arc-card')?.remove();
+    figure.querySelectorAll('[aria-expanded=true]').forEach(node => node.setAttribute('aria-expanded', 'false'));
+    figure.querySelectorAll('.arc-guide').forEach(node => node.remove());
+    figure.classList.remove('held');
+    picked = 0;
+    light(0);
+  }
+  function putAway() {   // 收起，焦点回到打开它的地方
+    const from = drawnMonth.figure.querySelector('[aria-expanded=true]');
+    close();
+    from?.focus({preventScroll: true});
+  }
+  function open(id) {
+    if (id === picked) { close(); return; }
+    close();
+    const {p, figure} = drawnMonth, task = p.tasks.find(one => one.id === id), q = p.seats.get(id), sheet = card(task), r = q + p.wide / 2 + 12;
+    picked = id;
+    light(id);
+    figure.classList.add('held');
+    // 分工各自落在哪天：从上面引一条虚线下来
+    const art = figure.querySelector('.arc-ahead');
+    new Set(task.shares.map(share => share.date).filter(date => date > p.from && date < task.end)).forEach(date => {
+      const x = p.mid(gap(p.from, date));
+      art.append(shape('path', {class: 'arc-guide', d: `M${x} 0V${Math.sqrt(Math.max(0, q * q - x * x)) - p.wide / 2}`, stroke: INK, 'stroke-width': 1.4, 'stroke-dasharray': '2 4'}));
+    });
+    const name = figure.querySelector(`.arc-name[data-arc="${id}"]`);
+    name?.setAttribute('aria-expanded', 'true');
+    if (p.small) figure.after(sheet);
+    else {   // 放在弧的外面；外面放不下就放里面，尽量不压住它自己
+      const out = r / Math.SQRT2, outside = out + 320 <= p.R + 10, inside = r > 560, at = outside ? out : inside ? 26 : Math.max(26, p.R - 320);
+      const top = outside ? out : inside ? p.r0 + 20 : Math.max(26, p.R - 360);
+      sheet.style.cssText += `;left:${p.ox + at}px;top:${p.oy + top}px;max-height:${Math.max(260, Math.min(420, p.R - top + 30))}px`;
+      name.after(sheet);
+    }
+    appear(sheet);
+  }
+  function openPile(button) {
+    const kind = button.dataset.pile, opened = button.getAttribute('aria-expanded') === 'true';
+    close();
+    if (opened) return;
+    const {p, figure} = drawnMonth, sheet = pile(kind);
+    button.setAttribute('aria-expanded', 'true');
+    if (p.small) figure.after(sheet);
+    else {
+      sheet.style.cssText += kind === 'late' ? `;left:${p.ox - p.past - 150}px;top:${p.oy + p.r0 + 4}px` : `;right:0;bottom:${button.offsetHeight + 14}px`;
+      button.after(sheet);
+    }
+    appear(sheet);
+  }
+  function unfold(button) {   // 手机上「过期没关」就地展开
+    const opened = button.getAttribute('aria-expanded') === 'true';
+    button.setAttribute('aria-expanded', String(!opened));
+    if (opened) { button.nextElementSibling.remove(); return; }
+    const sheet = pile('late');
+    sheet.querySelector('.arc-shut').remove();
+    sheet.querySelector('h3').remove();
+    button.after(sheet);
+    appear(sheet);
+  }
+  function appear(sheet) {
+    feel.play(sheet, [{opacity: 0, transform: 'translateY(8px)'}, {opacity: 1, transform: 'none'}], {duration: 200, easing: feel.C});
+    sheet.scrollIntoView({block: 'nearest', behavior: feel.motionOn() ? 'smooth' : 'instant'});
+  }
+  // 弧很细，不用点得准：离指针最近的那道就是
+  function nearest(event) {
+    const {p, figure} = drawnMonth, box = figure.getBoundingClientRect(), x = event.clientX - box.left - p.ox, y = event.clientY - box.top - p.oy;
+    if (y < 0 || event.target.closest('button,a,.arc-card')) return 0;
+    const at = x >= 0 ? Math.hypot(x, y) : y, reach = p.small ? Math.max(p.pitch, 14) : p.pitch * .55;
+    const near = p.tasks.map(task => ({task, off: Math.abs(p.seats.get(task.id) - at)})).sort((a, b) => a.off - b.off)[0];
+    return near && near.off <= reach && (x >= 0 || x >= p.x0(near.task) - p.past) ? near.task.id : 0;
+  }
+
   function drawMonth(data) {
-    days = data.days;
-    const grid = el('div', {class: 'cal-grid', role: 'group', 'aria-label': '用方向键换日期，回车选中'},
-      WEEK.map(name => el('span', {class: 'cal-wd', 'aria-hidden': 'true'}, name)),
-      el('span', {class: 'cal-gap', style: `grid-column:span ${weekday(days[0].date)}`, hidden: !weekday(days[0].date)}),
-      days.map(cell));
-    body.replaceChildren(el('div', {class: 'cal-main'}, grid, key));
-    seat();
-    showDay();
-    return grid;
+    paint(data.tasks);
+    const p = plan(data), tags = task => [task.status === 'open' && el('i', {class: 'arc-need'}, '缺人'), el('small', {class: hurry(task) ? 'hot' : null}, left(task))];
+    const names = !p.small && el('ol', {class: 'arc-names', 'aria-label': '按截止日排，越靠上越急'}, p.tasks.map(task => el('li', {},
+      el('button', {type: 'button', class: 'arc-name', 'data-arc': task.id, 'aria-expanded': 'false', title: task.title, style: `top:${p.oy + p.seats.get(task.id)}px;right:${p.width - (p.ox - p.past + p.x0(task)) + 11}px;max-width:${p.ox - p.past + p.x0(task) - 11}px`},
+        locked(task), el('span', {}, label(task)), tags(task)))));
+    const figure = el('div', {class: `arc-fig${p.small ? ' small' : ''}`, style: `height:${p.high}px;width:${p.width}px;margin-left:${-p.edge}px`},
+      rings(p), ruler(p), lines(p), lateMark(p, data), dates(p), names, doneMark(p, data));
+    figure.querySelector('.arc-rings').style.cssText = `left:${p.ox}px;top:${p.oy}px`;
+    const rest = data.tasks_total - (p.small ? data.tasks : p.tasks).length, filtered = Object.keys(query).length > 0, past = p.from < today;
+    const list = p.small && data.tasks.length > 0 && el('div', {class: 'arc-list'}, data.tasks.map(task => el('a', {href: link(task)}, el('i', {style: `--c:${hueOf(task)}`, class: task.shares.length ? 'thick' : null}),
+      el('b', {}, locked(task), el('span', {}, label(task))), el('span', {}, tags(task), task.shares.length > 0 && el('small', {class: 'num'}, `${task.shares.filter(share => share.status === 'done').length}/${task.shares.length}`)))));
+    const late = p.small && data.late_total > 0 && el('button', {type: 'button', class: 'arc-band', 'data-band': true, 'aria-expanded': 'false'}, el('b', {}, el('span', {class: 'num'}, String(data.late_total)), ' 件过期没关'),
+      el('span', {'aria-hidden': 'true'}, data.late.slice(0, 40).map(() => el('i', {}))));
+    const projects = [...new Set(p.tasks.map(task => task.project))];
+    const keys = data.tasks.length > 0 && el('div', {class: 'arc-keys'}, el('p', {}, projects.map(name => el('span', {}, el('i', {style: `--c:${hues.get(name)}`}), name || '未归入项目'))),
+      p.tasks.some(task => task.shares.length) && el('p', {}, el('span', {}, el('i', {class: 'thick'}), '有分工'), el('span', {}, el('em', {class: 'on'}), '做完的分工'), el('span', {}, el('em', {}), '没做完的')));
+    body.replaceChildren(...[figure, keys, rest > 0 && el('p', {class: 'arc-rest'}, `还有 ${rest} 件更晚的，`, el('a', {href: document.querySelector('.layout-switch a').href}, '到列表里看')), list, late,
+      !data.tasks.length && nothing(filtered ? '没有符合条件的任务' : past ? '这个月没有任务' : '往后没有任务截止')].filter(Boolean));
+    drawnMonth = {p, figure, data};
+    picked = 0;
+    figure.addEventListener('pointermove', event => { if (!picked && event.pointerType === 'mouse') { const id = nearest(event) || Number(event.target.closest('.arc-name')?.dataset.arc || 0); light(id); figure.classList.toggle('aim', id > 0); } });
+    figure.addEventListener('pointerleave', () => picked || light(0));
+    figure.addEventListener('focusin', event => picked || light(Number(event.target.closest('.arc-name:focus-visible')?.dataset.arc || 0)));
+    return figure;
   }
 
   /* ---------- 周、日 ---------- */
@@ -278,30 +490,31 @@
   }
 
   /* ---------- 换一段 ---------- */
-  async function go(next = {}, {push = false, focus = false, from = 0, land = false} = {}) {
+  async function go(next = {}, {push = false, from = 0, quiet = false} = {}) {
     Object.assign(state, next);
+    // 月视图的圆心：这个月是今天，别的月是 1 号
+    if (state.view === 'month' && state.date) state.date = state.date.slice(0, 7) === (today || here()).slice(0, 7) ? today || here() : state.date.slice(0, 7) + '-01';
     const mark = ++ticket;
     body.setAttribute('aria-busy', 'true');
     let data;
-    try { data = await load(state.view, state.date, state.view !== 'month'); } catch (error) {
+    try { data = await load(state.view, state.date); } catch (error) {
       if (mark !== ticket) return;
       body.removeAttribute('aria-busy');
-      body.replaceChildren(sorry(error, () => go({}, {push, focus, land})));
+      body.replaceChildren(sorry(error, () => go({}, {push})));
       if (state.date) heading();
       return;
     }
     if (mark !== ticket) return;   // 连点时只认最后一次
     today = data.today;
     state.date = data.date;
-    if (land && state.view === 'month') {   // 翻到别的月：落在今天，或者第一个有事的日子
-      state.date = data.days.some(one => one.date === today) ? today : (data.days.find(one => one.total) || data.days[0]).date;
-    }
     body.removeAttribute('aria-busy');
+    const held = quiet && picked;
+    drawnMonth = null;
     const drawn = {month: drawMonth, week: drawWeek, day: drawDay}[state.view](data);
     heading();
     remember(push);
-    if (focus) body.querySelector(`.cal-cell[data-pick="${state.date}"]`)?.focus({preventScroll: true});
-    if (feel.motionOn()) {
+    if (held && drawnMonth?.p.seats.has(held)) open(held);
+    if (feel.motionOn() && !quiet) {
       drawn.classList.add('enter');
       setTimeout(() => drawn.classList.remove('enter'), 1600);
       if (from) feel.play(drawn, [{opacity: 0, transform: `translateX(${from * 28}px)`}, {opacity: 1, transform: 'none'}], {duration: 280, easing: feel.C});
@@ -311,7 +524,7 @@
     const {view, date} = state;
     if (!date) return;
     feel.sfx('tap');
-    go({date: view === 'month' ? otherMonth(date, way) : plus(date, way * (view === 'week' ? 7 : 1))}, {push: true, from: way, land: true});
+    go({date: view === 'month' ? otherMonth(date, way) : plus(date, way * (view === 'week' ? 7 : 1))}, {push: true, from: way});
   }
 
   box.addEventListener('click', event => {
@@ -325,33 +538,53 @@
     const button = event.target.closest('button');
     if (!button) return;
     if (button.dataset.step) step(Number(button.dataset.step));
-    else if ('today' in button.dataset) { feel.sfx('tap'); state.view === 'month' && today ? pick(today) : go({date: today}, {push: true}); }
-    else if (button.dataset.pick) { feel.sfx('tap'); pick(button.dataset.pick); }
+    else if ('today' in button.dataset) { feel.sfx('tap'); go({date: today}, {push: true}); }
+    else if (button.dataset.arc) { feel.sfx('tap'); open(Number(button.dataset.arc)); }
+    else if (button.dataset.pile) { feel.sfx('tap'); openPile(button); }
+    else if ('band' in button.dataset) { feel.sfx('tap'); unfold(button); }
+    else if ('shut' in button.dataset) putAway();
     else if (button.dataset.open) { feel.sfx('tap'); go({view: 'day', date: button.dataset.open}, {push: true}); }
   });
-  // 方向键只移动焦点，回车才选中；走出这个月就翻过去
+  // 点弧：离得最近的那道打开，点空处收起
+  body.addEventListener('click', event => {
+    if (!drawnMonth || !event.target.closest('.arc-fig') || event.target.closest('button,a,.arc-card')) return;
+    const id = nearest(event);
+    if (id) { feel.sfx('tap'); open(id); } else close();
+  });
+  // 用鼠标点开的，焦点不在日历里，所以 Esc 在整页上听
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && drawnMonth && body.querySelector('.arc-fig .arc-card, .arc-fig ~ .arc-card')) putAway();
+  });
   box.addEventListener('keydown', event => {
-    const here = event.target.closest('.cal-cell')?.dataset.pick;
-    if (!here || event.altKey || event.ctrlKey || event.metaKey) return;
-    const to = {ArrowLeft: () => plus(here, -1), ArrowRight: () => plus(here, 1), ArrowUp: () => plus(here, -7), ArrowDown: () => plus(here, 7),
-      Home: () => plus(here, -weekday(here)), End: () => plus(here, 6 - weekday(here)), PageUp: () => otherMonth(here, -1), PageDown: () => otherMonth(here, 1)}[event.key]?.();
-    if (!to) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || !drawnMonth) return;
+    const at = event.target.closest('.arc-name'), way = {ArrowUp: -1, ArrowDown: 1}[event.key];
+    if (!at || !way) return;
     event.preventDefault();
-    const target = body.querySelector(`.cal-cell[data-pick="${to}"]`);
-    if (!target) { go({date: to}, {push: true, focus: true, from: to < here ? -1 : 1}); return; }
-    body.querySelectorAll('.cal-cell').forEach(one => { one.tabIndex = one === target ? 0 : -1; });
-    target.focus();
+    const names = [...body.querySelectorAll('.arc-name')];
+    names[names.indexOf(at) + way]?.focus();
   });
   addEventListener('popstate', () => {
     const now = new URLSearchParams(location.search);
     if (!now.get('cal')) return;
     go({view: STEP[now.get('cal')] ? now.get('cal') : 'month', date: valid(now.get('date')) ? now.get('date') : ''});
   });
-  narrow.addEventListener('change', () => state.view === 'month' && seat());
+  // 窗口宽窄变了就按新的宽度重画，不再播一遍入场
+  let wide = innerWidth, again = 0;
+  addEventListener('resize', () => {
+    if (innerWidth === wide) return;
+    wide = innerWidth;
+    cancelAnimationFrame(again);
+    again = requestAnimationFrame(() => {
+      if (!drawnMonth) return;
+      const {data} = drawnMonth, id = picked;
+      drawMonth(data);
+      if (id && drawnMonth.p.seats.has(id)) open(id);
+    });
+  });
   // 放着一会儿再回来，重新拿一次，免得看着旧的
   document.addEventListener('visibilitychange', () => {
     const last = Math.max(0, ...[...kept.values()].map(one => one.at));
-    if (!document.hidden && Date.now() - last > 300000) go();
+    if (!document.hidden && Date.now() - last > 300000) go({}, {quiet: true});
   });
   go();
 })();

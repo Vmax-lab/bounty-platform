@@ -32,6 +32,7 @@ class CalendarPage(Fixture):
         for value in ('month', 'year', '1'):
             html = self.page(f'/?cal={value}')
             self.assertIn('data-cal="month"', html)
+            self.assertIn('data-flow="/tasks/calendar/flow"', html)     # 月视图走自己的接口
             self.assertNotIn('status', {k: v for k, v in self.query(html).items() if v not in ('', 'all')})
         self.assertNotIn('data-cal=', self.page('/?status=open'))
         self.assertNotIn('calendar.js', self.page('/?status=open'))
