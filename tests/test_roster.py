@@ -102,6 +102,31 @@ class RosterTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM tasks').fetchone()[0], 1)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM users').fetchone()[0], 6)
 
+    def test_private_project_revoke_edit_and_regrant(self):
+        uid = next(r['id'] for r in self.members() if r['name'] == '同名' and r['id'] != 3)
+        body = dict(title='区域资料整理', requirements='报告', tags=['实验'], kind='team',
+                    project='区域资料', private=True, viewers=[uid],
+                    deadline=(datetime.now(timezone.utc) + timedelta(days=2)).isoformat())
+        made = self.client.post('/api/v1/tasks', headers=self.headers, json=body)
+        self.assertEqual(made.status_code, 201, made.text)
+        tid = made.json['data']['id']
+        def ids():
+            res = self.client.get('/api/v1/project?name=区域资料&brief=1', headers=self.headers)
+            self.assertEqual(res.status_code, 200, res.text)
+            return {row['id'] for row in res.json['data']['project']['people']}
+        self.assertIn(uid, ids())
+        with sqlite3.connect(self.accounts) as db:
+            db.execute("UPDATE identity_access SET allowed=0 WHERE user_id='new'")
+        self.assertNotIn(uid, ids())
+        self.assertNotIn(f'name="viewers" value="{uid}"', self.browser.get('/project?name=区域资料').text)
+        self.assertEqual(self.client.post('/api/v1/project', headers=self.headers, json=dict(
+            name='区域资料', private=True, viewers=[uid])).status_code, 400)
+        self.assertEqual(self.client.patch(f'/api/v1/tasks/{tid}', headers=self.headers, json=dict(
+            title='改过的标题', private=True)).status_code, 200)
+        with sqlite3.connect(self.accounts) as db:
+            db.execute("UPDATE identity_access SET allowed=1 WHERE user_id='new'")
+        self.assertIn(uid, ids())
+
     def test_stale_directory_never_falls_back_to_old_names(self):
         self.members()
         with sqlite3.connect(self.accounts) as db:

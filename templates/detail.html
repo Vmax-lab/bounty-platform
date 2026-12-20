@@ -6,7 +6,7 @@
 {% from 'components/notes.html' import entry %}
 {% from 'components/shame.html' import shame_stage %}
 {% from 'components/work.html' import rich_body, piece_row, result_item %}
-{% from 'components/plain.html' import faces, lock %}
+{% from 'components/plain.html' import faces, lock, purge_menu %}
 {% from 'components/art.html' import wave, big_sea, flow %}
 {% from 'components/files.html' import picker, file_row %}
 {% block title %}{{ plain_title(task) }} · 結 YUI{% endblock %}
@@ -38,8 +38,8 @@
 {% macro share_row(piece) -%}
 {% set doing = piece_crews[piece.id] %}
 <li class="ln {{ piece.status }}">{% if piece.status != 'open' %}{{ faces(doing, 3) }}{% endif %}<a href="{{ url_for('detail', task_id=piece.id) }}">{{ plain_title(piece) }}</a>
-  <em>{% if piece.status == 'open' %}{% if piece.place %}{{ places[piece.place] }} · {% endif %}{{ effort_labels[piece.importance] }}{% elif piece.status == 'review' %}{{ piece.handed_at|md }} 交的{% elif piece.status == 'active' %}{% set due = due_label(piece.deadline) %}<span class="{{ 'soon' if due[1] }}">{{ '过期了' if due[0] == '已截止' else due[0] }}</span>{% endif %}</em>
-  {% if piece.status == 'open' and running %}<form method="post" action="{{ url_for('task_action', task_id=piece.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-line btn-sm">我来</button></form>
+  <em>{% if piece.status == 'open' %}{% if piece.overdue and running %}<span class="soon">已过期</span> · {% endif %}{% if piece.place %}{{ places[piece.place] }} · {% endif %}{{ effort_labels[piece.importance] }}{% elif piece.status == 'review' %}{{ piece.handed_at|md }} 交的{% elif piece.status == 'active' %}{% set due = due_label(piece.deadline) %}<span class="{{ 'soon' if due[1] }}">{{ '已过期' if piece.overdue else due[0] }}</span>{% endif %}</em>
+  {% if piece.status == 'open' and running and piece.available %}<form method="post" action="{{ url_for('task_action', task_id=piece.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-line btn-sm">我来</button></form>
   {% elif piece.status == 'review' and (piece.owner_id == g.user.id or owner) %}<a class="btn btn-sm" href="{{ url_for('detail', task_id=piece.id) }}">去验收</a>{% endif %}</li>
 {%- endmacro %}
 {% macro column(status, title, limit=8) -%}
@@ -84,7 +84,7 @@
     </div>
     <div class="trash-ops">
       <form method="post" action="{{ url_for('archive.restore_task', task_id=task.id) }}">{{ csrf() }}<button class="btn btn-line btn-sm">{{ icon('undo') }}恢复任务</button></form>
-      <form method="post" action="{{ url_for('archive.purge_task', task_id=task.id) }}">{{ csrf() }}<button class="btn btn-danger btn-sm">{{ icon('trash') }}彻底删除</button></form>
+      {{ purge_menu(task) }}
     </div>
   </section>
   {% endif %}
@@ -180,7 +180,7 @@
     <span>{% if team and by.open %}接下上面任何一份，也就加入了。{% elif not owner and not me.total %}这会是你的第一个任务，第一枚勋章背面会多刻一个「初」字。{% elif owner %}只有你自己做的话，做完直接完成，勋章照拿。{% else %}做完得「{{ medals[key].name }}」，中途每推进一步得一块碎片。{% endif %}{% if why %}<small>{{ why[0][1] }}</small>{% endif %}</span>
   </form>
   {% elif running and not member %}
-  <p class="state-note">{% if owner and members %}{{ '大家在做' if many else members[0].name ~ ' 在做' }}，交上来后由你验收。{% elif full and team %}人已经够了。想帮忙的话，可以接它拆出来的分工。{% elif full %}人已经够了。{% else %}已经截止，不再加人{{ '；可以先延期，再重新招人' if owner }}。{% endif %}</p>
+  <p class="state-note">{% if owner and members %}{{ '大家在做' if many else members[0].name ~ ' 在做' }}，交上来后由你验收。{% elif full and team %}人已经够了，拆出来的分工也只有已经加入的人能接。{% elif full %}人已经够了。{% elif big and big.team_size and big.members|length >= big.team_size and not is_expired(big) %}大任务的人已经够了，这份分工只有已经加入的人能接。{% else %}已经截止，不再加人{{ '；可以先延期，再重新招人' if owner }}。{% endif %}</p>
   {% elif task.status == 'review' and not checker %}
   <p class="state-note">{% if member %}已经交上去了，等 {{ task.owner_name }} 验收，通过后勋章和 {{ offer_xp(task) }} 经验会进你的信箱。{% else %}交上去了，等 {{ task.owner_name }} 验收。{% endif %}</p>
   {% endif %}

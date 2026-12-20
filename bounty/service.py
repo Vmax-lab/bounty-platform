@@ -324,6 +324,8 @@ def finish(db, task, user_id, body='', credit=None, alone=False):
     """任务完成：给选中的人（默认一起做的每个人）发勋章，关掉没回复的延期申请。
     自己做的不能自己验收；alone 是例外：只有发布者自己在做，没有别人能验收。"""
     members = members_of(db, task['id'])
+    if credit is not None:
+        pick_people(db, credit)
     people = members if credit is None else [uid for uid in members if uid in set(credit)]
     if not people:
         raise InvalidAction('至少给一个一起做的人发勋章。')
@@ -401,6 +403,7 @@ def act(path, task_id, user_id, action, body='', credit=None, people=(), via='we
                 raise InvalidAction('还有拆出去的分工在做，等它们交上来再提交；做得久的大任务，发布者可以先收一期。')
             if any(uid not in members for uid in people):
                 raise InvalidAction('只能写上一起做这个任务的人。')
+            pick_people(db, people)
             from .stages import record
             record(db, task, user_id, body, people, final=True, via=via)
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',

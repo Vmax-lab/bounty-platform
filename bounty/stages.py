@@ -18,7 +18,7 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 from . import library, private
 from .db import connect, roster
 from .honors import MEDALS, PIECES, medal_key, piece_xp
-from .service import LONG_TALK, WORK_LOG, InvalidAction, act, edit_task, finish, insert_task, join_to_hand, members_of, now, on_own, parse_deadline, plain_title
+from .service import LONG_TALK, WORK_LOG, InvalidAction, act, edit_task, finish, insert_task, join_to_hand, members_of, now, on_own, parse_deadline, pick_people, plain_title
 
 CONTRIBUTIONS = {'result': '交成果', 'log': '写进展', 'split': '拆分工', 'check': '验收'}
 PHASE = re.compile(r'\s*（第 (\d+) 期）$')
@@ -205,6 +205,7 @@ def deliver(path, task_id, user_id, body, people=(), via='web'):
             raise InvalidAction('正在一起做的人才能交成果。')
         if any(uid not in members for uid in people):
             raise InvalidAction('只能写上一起做这个任务的人。')
+        pick_people(db, people)
         delivery = record(db, task, user_id, body, people, via=via)
         _event(db, task_id, user_id, 'deliver', headline(body))
         return delivery

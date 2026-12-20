@@ -42,7 +42,7 @@
   {% endif %}
 
   <section class="project-shelf" aria-labelledby="need">
-    <h2 id="need">大家在推进<a class="m-more" href="{{ url_for('index', status='open') }}">{{ icon('search') }}找任务</a></h2>
+    <h2 id="need">大家在推进<span class="shelf-links"><a class="m-more" href="{{ url_for('index', cal='month') }}">{{ icon('calendar') }}日历</a><a class="m-more" href="{{ url_for('index', status='open') }}">{{ icon('search') }}找任务</a></span></h2>
     <div class="project-toolbar">
       <nav class="seg2 p-tabs" aria-label="项目筛选">
         <a href="{{ url_for('index') }}#need"{% if not where %} aria-current="page"{% endif %}>全部项目</a>
