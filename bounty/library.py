@@ -16,7 +16,7 @@ from datetime import datetime
 from urllib.parse import unquote
 
 from . import private
-from .db import connect
+from .db import connect, roster
 from .service import InvalidAction, now, plain_title
 
 TITLE_LIMIT, FOLDER_LIMIT, BODY_LIMIT = 120, 200, 60000
@@ -108,7 +108,9 @@ def set_leads(path, user_id, ids):
 
 
 def _known(db, ids):
-    known = {row[0] for row in db.execute('SELECT id FROM users')}
+    if not ids:
+        return
+    known = {row['id'] for row in roster(db)}
     for uid in ids:
         if uid not in known:
             raise InvalidAction(f'没有编号为 {uid} 的成员。')
@@ -165,6 +167,7 @@ def _share(db, user_id, doc, closed, people):
     closed, people = bool(closed), sorted(set(people or ()) - {doc['user_id']})
     if people and not closed:
         raise InvalidAction('全员都看得到，不用再点人。')
+    _known(db, people)
     old, inside = who(db, doc), private.folk(db, doc['shelf'])
     follows = inside is not None and not closed   # 私密项目里的「全员」就是项目里的人
     if old['follows'] if follows else not old['follows'] and (closed, people) == (old['closed'], sorted(person['id'] for person in old['people'])):
@@ -173,7 +176,6 @@ def _share(db, user_id, doc, closed, people):
         raise InvalidAction('这篇跟着任务走，谁能看在任务上改。')
     if not can_share(db, user_id, doc):
         raise InvalidAction('只有写它的人和主负责人能改给谁看。')
-    _known(db, people)
     if follows:
         private.follow_doc(db, doc['id'], inside)
         return True

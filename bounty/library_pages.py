@@ -5,7 +5,7 @@ import re
 from flask import Blueprint, abort, flash, g, jsonify, redirect, render_template, request, url_for
 
 from . import attach, librarian, library, private, projects
-from .db import connect
+from .db import connect, roster
 from .service import InvalidAction
 
 CONTEXTS, LOOSE = library.CONTEXTS, library.LOOSE   # 树里的两个固定名字
@@ -177,7 +177,7 @@ def install(app):
 
     # ---------------- 写和改 ----------------
     def everyone(db):
-        return [dict(row) for row in db.execute('SELECT id,name FROM users ORDER BY name')]
+        return roster(db)
 
     def chosen():
         """表单里选的「给谁看」：(只给主负责人, 另外点的人)；没有这一栏就都是 None，照原来的。"""

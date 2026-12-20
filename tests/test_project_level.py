@@ -390,6 +390,79 @@ class ProjectLevelTest(unittest.TestCase):
         post(f'/tasks/{big}/edit', project='有人用的', **form)
         self.assertEqual(self.sees(big), [LEAD, ANN, BOB, EVE])
 
+    def test_roster_filters_pickers_and_rejects_stale_ids_without_changing_history(self):
+        big = self.task(private=True, viewers=[BOB])
+        solo = self.task(project='', kind='solo', private=True, viewers=[BOB])
+        self.app.extensions['mission_roster'] = lambda db: db.execute('SELECT id,name FROM users WHERE id<>?', (BOB,))
+        try:
+            for url in ('/project?name=巡检小车', f'/tasks/{solo}/edit', '/tasks/new', '/library/new',
+                        '/library/leads', '/talk/new', '/notes'):
+                with self.subTest(url=url):
+                    html = self.web(LEAD if url == '/library/leads' else ANN).get(url, follow_redirects=True)
+                    self.assertEqual(html.status_code, 200)
+                    self.assertNotIn('老周', html.text)
+            here = self.answer(ANN, 'get', '/project?name=巡检小车')['project']
+            self.assertNotIn(BOB, [p['id'] for p in here['people']])
+            self.assertNotIn(BOB, [p['id'] for p in self.answer(ANN, 'get', f'/tasks/{solo}')['viewers']])
+            self.answer(ANN, 'post', '/project', 400, name='巡检小车', private=True, viewers=[BOB])
+            self.answer(ANN, 'patch', f'/tasks/{solo}', 400, private=True, viewers=[BOB])
+            self.answer(ANN, 'patch', f'/tasks/{solo}', private=True, title='只改标题')
+            self.answer(LEAD, 'patch', f'/tasks/{solo}', 400, private=True)
+            self.answer(ANN, 'post', '/talk', 400, title='开会', body='进度', to=[BOB])
+            with self.app.app_context(), self.assertRaises(InvalidAction):
+                self.doc(closed=True, people=[BOB])
+            self.assertIsNotNone(self.one('SELECT 1 FROM project_people WHERE user_id=?', BOB))
+            self.assertIsNotNone(self.one('SELECT 1 FROM task_viewers WHERE task_id=? AND user_id=?', solo, BOB))
+        finally:
+            del self.app.extensions['mission_roster']
+        self.assertIn(BOB, [p['id'] for p in self.answer(ANN, 'get', f'/tasks/{big}')['viewers']])
+        self.assertIn(BOB, [p['id'] for p in self.answer(ANN, 'get', f'/tasks/{solo}')['viewers']])
+
+    def test_calendar_counts_pages_and_search_drop_private_project_on_revocation(self):
+        root = self.task(title='密封底座', deadline='2099-02-10T09:00:00+00:00')
+        piece = teams.split(self.path, root, ANN, dict(title='密封图纸', tag='代码', kind='light-normal', place='desk'))
+        self.task(EVE, '对照组', title='对照工作', deadline='2099-02-10T08:00:00+00:00')
+        query = '/tasks/calendar?view=day&date=2099-02-10&tz=UTC&limit=1'
+        self.assertEqual(self.answer(EVE, 'get', query)['total'], 3)
+        self.level(ANN, viewers=[BOB])
+        self.assertEqual(self.answer(BOB, 'get', query)['total'], 3)
+        web = self.web(EVE)
+        for day in (self.answer(EVE, 'get', query), web.get(query).json['data']):
+            self.assertEqual((day['total'], day['days'][0]['total'], day['next_offset']), (1, 1, None))
+            self.assertNotIn('密封', str(day))
+        for suffix in ('&q=密封', '&project=巡检小车', f'&parent_id={root}', '&place=desk&importance=light', '&offset=1&q=图纸'):
+            day = self.answer(EVE, 'get', query+suffix)
+            self.assertEqual((day['total'], day['items'], day['next_offset']), (0, [], None))
+            self.assertFalse(any(v for k,v in day['days'][0].items() if k!='date'))
+        self.assertEqual(self.answer(EVE, 'get', f'/tasks?parent_id={root}')['total'], 0)
+        self.assertEqual(self.answer(EVE, 'get', '/activity?project=巡检小车')['items'], [])
+        self.level(ANN, viewers=[])
+        self.assertEqual(self.answer(BOB, 'get', query)['total'], 1)
+        self.answer(BOB, 'get', f'/tasks/{piece}', 404)
+
+    def test_project_search_rooms_and_citation_recheck(self):
+        root = self.task()
+        doc = self.doc()
+        self.level(ANN, viewers=[BOB])
+        with connect(self.path) as db:
+            entries = {(kind, number):room for kind, number, room, *_ in vault.entries(db)}
+            for ref in (('task',root), ('doc',doc)):
+                self.assertNotIn(entries[ref], vault.rooms(db, EVE))
+                self.assertIn(entries[ref], vault.rooms(db, BOB))
+        ask = librarian.ask(self.path, BOB, '查一下尺寸', '巡检小车')
+        librarian.next_ask(self.path)
+        librarian.step(self.path, ask, [dict(say='查文件夹', refs=[['doc', doc]], context=True),
+                                        dict(say='读任务', refs=[['task', root]])])
+        self.level(ANN, viewers=[])
+        self.assertTrue(librarian.answer(self.path, ask, f'未公开 [任务 {root}]')['again'])
+        retry = librarian.next_ask(self.path)
+        self.assertNotIn(entries['doc',doc], retry['rooms'])
+        librarian.answer(self.path, ask, f'不能出现这句话 [资料 {doc}]')
+        with connect(self.path) as db:
+            self.assertIsNone(librarian.one(db, ask, EVE))
+            self.assertNotIn('不能出现这句话', librarian.one(db, ask, BOB)['answer'])
+        self.assertNotIn('尺寸', str(self.answer(EVE, 'get', '/docs?project=巡检小车')))
+
     def test_a_private_project_under_a_new_name_stays_private(self):
         big = self.task(private=True, viewers=[BOB])
         web, post = self.browse(ANN)

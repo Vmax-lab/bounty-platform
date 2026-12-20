@@ -67,6 +67,13 @@ def _to_trash(db, task_id, user_id):
     return task['title'], task['parent_id']
 
 
+# 级联删除在同一写事务中先写父事件、再写子事件。单独删除的分工即使同秒也排在父事件前。
+# 旧库缺少删除事件的记录仍按原时间关联。恢复和回收站计数使用同一条件。
+CASCADED = '''c.parent_id=t.id AND c.deleted_at=t.deleted_at AND c.purged=0 AND COALESCE(
+    (SELECT MAX(id) FROM events WHERE task_id=c.id AND kind='delete') >
+    (SELECT MAX(id) FROM events WHERE task_id=t.id AND kind='delete'), 1)'''
+
+
 def restore(path, task_id, user_id):
     """发布人从回收站恢复任务；若属于大任务，需先恢复大任务。"""
     with connect(path, write=True) as db:
@@ -80,17 +87,15 @@ def restore(path, task_id, user_id):
             if parent and parent['deleted_at'] is not None:
                 raise InvalidAction('它所属的大任务还在回收站里，请先恢复大任务。')
         ts = now()
-        batch_ts = task['deleted_at']
+        pieces = db.execute(f'''SELECT c.id FROM tasks t JOIN tasks c ON {CASCADED}
+            WHERE t.id=?''', (task_id,)).fetchall() if task['kind'] == 'team' else []
         db.execute('UPDATE tasks SET deleted_at=NULL,deleted_by=NULL WHERE id=?', (task_id,))
         db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                    (task_id, user_id, 'restore', '从回收站恢复了任务。', ts))
-        if task['kind'] == 'team':
-            pieces = db.execute('SELECT id FROM tasks WHERE parent_id=? AND deleted_at=? AND purged=0',
-                                (task_id, batch_ts)).fetchall()
-            for row in pieces:
-                db.execute('UPDATE tasks SET deleted_at=NULL,deleted_by=NULL WHERE id=?', (row['id'],))
-                db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                           (row['id'], user_id, 'restore', '随所属大任务一起恢复。', ts))
+        for row in pieces:
+            db.execute('UPDATE tasks SET deleted_at=NULL,deleted_by=NULL WHERE id=?', (row['id'],))
+            db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+                       (row['id'], user_id, 'restore', '随所属大任务一起恢复。', ts))
         return task['title']
 
 
@@ -224,9 +229,9 @@ def trash_count(db, user_id):
 
 
 def trash_listing(db, user_id):
-    rows = db.execute('''SELECT t.*,b.title big_title,
+    rows = db.execute(f'''SELECT t.*,b.title big_title,
             (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people,
-            (SELECT COUNT(*) FROM tasks c WHERE c.parent_id=t.id AND c.deleted_at=t.deleted_at) pieces_trashed
+            (SELECT COUNT(*) FROM tasks c WHERE {CASCADED}) pieces_trashed
         FROM tasks t LEFT JOIN tasks b ON b.id=t.parent_id
         WHERE t.owner_id=? AND t.purged=0 AND t.deleted_at IS NOT NULL
           AND (t.parent_id IS NULL OR b.deleted_at IS NULL)

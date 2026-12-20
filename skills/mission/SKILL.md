@@ -24,6 +24,9 @@ Tasks that are finished but never handed in are the most common problem on this 
 
 ## Work with tasks
 
+- Use `mission task calendar --view week --tz Asia/Shanghai --json` for deadlines. Choose the intended timezone and day, week or month. The calendar includes visible shares and expired tasks by default. Use `--mine` to narrow it down. Follow `next_offset` for details. The day counts already cover all pages.
+- Use `mission members --json` for current local member IDs. On the central login service, a newly granted member is available before their first visit. Repeat `--member ID` on create or split. Each assignee of a split must already participate in the parent task. Use `--join-self` when publishing to participate yourself.
+
 - Identify the task by its actual ID. Use `task list`, `mine`, `task show` and `task events` to resolve ambiguity; paginate when `next_offset` or `next_after` is present. `task show` includes only the most recent 50 events.
 - For publishing, write a JSON input file and use `task create --input <file> --json`, or pipe JSON to `--input -`. This avoids shell quoting mistakes with long text. Explicit flags override input-file fields.
 - Write for people first. The site shows one plain sentence per task, and everything else is folded away. When publishing or splitting, give `--brief` (what to do and what done looks like; at most 40 characters for a small task or share, 80 for a big task: what it is for and what it needs now) unless the title itself is already that sentence. No IDs, code names, file paths or acronyms the team would not say aloud. The server rejects a title over 30 characters without a brief. Put background, links, commands and acceptance detail in `description`, which is optional, and keep `requirements` to about three short lines. Set `--place onsite` for work that needs someone there and `--place desk` for work done at a computer.

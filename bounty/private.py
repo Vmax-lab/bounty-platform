@@ -8,7 +8,7 @@
 （by_project=1），新放进来的也照着填。所以能写进一个私密项目的，只能是已经在里面的人：写入前都要先过 enter()。"""
 from flask import abort, g, request
 
-from .db import connect
+from .db import connect, roster
 
 
 def hidden(db, viewer):
@@ -42,6 +42,15 @@ def people(db, task_id):
                 JOIN tasks t ON t.id=m.task_id WHERE t.id=:id OR t.parent_id=:id)) fixed
         FROM users u WHERE fixed OR u.id IN (SELECT user_id FROM task_viewers WHERE task_id=:id)
         ORDER BY u.id<>:owner,fixed DESC,u.name''', dict(id=top['id'], owner=top['owner_id']))]
+
+
+def current_people(db, task_id):
+    """当前可选名单。历史归属和权限迁移仍用 people，不删除被撤权者的记录。"""
+    chosen = people(db, task_id)
+    if chosen is None:
+        return None
+    current = {person['id']: person['name'] for person in roster(db)}
+    return [dict(p, name=current[p['id']]) for p in chosen if p['id'] in current]
 
 
 def choose(db, task_id, private, viewers=()):

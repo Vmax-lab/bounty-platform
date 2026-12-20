@@ -83,6 +83,9 @@ def _events(db, me, after, upto):
         FROM events e JOIN tasks t ON t.id=e.task_id JOIN users u ON u.id=e.user_id LEFT JOIN tasks r ON r.id=t.parent_id
         WHERE e.id>:after AND e.id<=:upto AND e.user_id<>:me AND {see(db, me)} AND (is_check OR is_doer OR is_crew OR named)
           AND (t.deleted_at IS NULL OR e.kind='delete')
+          -- 时间只记到秒。同一秒先指定、后主动加入，按事件顺序排除后来的人。
+          AND (e.kind<>'assign' OR NOT EXISTS (SELECT 1 FROM events j WHERE j.task_id=t.id
+                AND j.user_id=:me AND j.id>e.id AND j.kind IN ('claim','join')))
           AND (e.kind<>'submit' OR (t.status='review' AND e.id={LATEST}))
           AND (e.kind<>'return' OR (t.status='active' AND e.id={LATEST}))
           AND (e.kind<>'extend_ask' OR EXISTS (SELECT 1 FROM extensions x
