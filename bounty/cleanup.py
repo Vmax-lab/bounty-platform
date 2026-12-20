@@ -16,7 +16,7 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from . import archive, attach
+from . import archive, attach, teams
 from .db import connect
 from .games import recent_days, today
 from .recap import term_of
@@ -26,14 +26,17 @@ KEEP_DAYS = 30
 
 def run(path, force=False):
     """Sweep once per team day; returns what was removed, or None when today's sweep already happened."""
+    day = today()
     with connect(path, write=True) as db:
         done = db.execute("SELECT value FROM meta WHERE key='cleaned_on'").fetchone()
-        if done and done[0] == today() and not force:
+        if done and done[0] == day and not force:
             return None
         removed = sweep(db, datetime.now(timezone.utc))
-        db.execute("INSERT INTO meta (key,value) VALUES ('cleaned_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                   (today(),))
+    # 文件清理只读已提交的附件记录。即使文件系统出错，下次也能安全地重试。
     attach.tidy(path)
+    with connect(path, write=True) as db:
+        db.execute("INSERT INTO meta (key,value) VALUES ('cleaned_on',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                   (day,))
     if any(removed.values()):
         # 删掉的多了才整理文件；有人正在写就下次再说
         try:
@@ -75,8 +78,9 @@ def sweep(db, moment):
         ON CONFLICT(user_id,term) DO UPDATE SET solved=solved+excluded.solved''', [(*key, n) for key, n in tally.items()])
     removed['daily_lines'] = db.execute('DELETE FROM daily_lines WHERE day<?', (first,)).rowcount
 
-    removed['dismissals'] = db.execute('''DELETE FROM dismissals WHERE task_id IN
-        (SELECT id FROM tasks WHERE status='done' OR deadline<?)''', (stamp(0),)).rowcount
+    removed['dismissals'] = db.execute(f'''DELETE FROM dismissals WHERE task_id IN
+        (SELECT id FROM tasks t WHERE status='done' OR (deadline<? AND NOT {teams.OPEN_SHARE}))''',
+        (stamp(0),)).rowcount
 
     purged = archive.purge_expired(db, moment)
     if purged:

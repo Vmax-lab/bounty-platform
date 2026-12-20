@@ -113,7 +113,7 @@ mission task calendar --view day --date 2027-01-20 --limit 100 --offset 100 --js
 
 - 所选区间由 `view`、`date`、`today`、`tz`、`start` 和 `end` 表示，含起始日，不含结束日。
 - `total` 是整个区间的条数。`days` 包含每一天和空日，列出 `date`、`total`、`open`、`active`、`review`、`done` 和 `overdue`。过期数与未完成状态重叠。
-- `items` 按截止时刻和任务编号排序，返回 `date`、`deadline`、含偏移的 `local_deadline`、`parent_id`、`members`、`project`、`status`、`archived` 等任务摘要。每页默认 50 条，最多 100 条。按 `next_offset` 翻到 `null`，日期格数量直接取 `days`。
+- `items` 按截止时刻和任务编号排序，返回 `date`、`deadline`、含偏移的 `local_deadline`、`parent_id`、`big_title`、`members`、`project`、`status`、`overdue`、`archived` 等任务摘要。每页默认 50 条，最多 100 条。按 `next_offset` 翻到 `null`，日期格数量直接取 `days`。
 
 CLI 用 Bearer 凭据访问 `/api/v1/tasks/calendar`。网页用登录会话访问 `/tasks/calendar`，默认采用浏览器时区。两者返回相同结构，均需服务端支持。
 
@@ -463,7 +463,7 @@ mission task create --input - --json < task.json
 | --- | --- |
 | `GET /me`、`/mine`、`/members`、`/tags` | 身份、待办、成员、标签 |
 | `GET /activity` | 项目最新编号，必填 project，limit 默认 100，offset 默认 0 |
-| `GET /tasks` | 分页查询，参数见 CLI list（支持 archived=0/1/all，默认隐藏归档且不列分工）。HTTP 另支持 place（onsite / desk）和 importance（light / standard / major） |
+| `GET /tasks` | 分页查询，参数见 CLI list（支持 archived=0/1/all，默认隐藏归档且不列分工）。overdue 表示本条未完成且已过截止时间，archived 和归档筛选按所属大任务判断（无上级时按自身）。HTTP 另支持 place（onsite / desk）和 importance（light / standard / major） |
 | `GET /tasks/calendar` | 任务日历；参数 view（day/week/month，默认 week）、date（YYYY-MM-DD，默认今天）、tz（IANA 时区名，CLI 默认团队时区）、mine（0/1）、archived（0/1/all，默认 all）及 tasks 同名筛选与 limit/offset 分页。items 的 big_title 是分工所属大任务的标题，其他任务为 null。返回 view、date、today、tz、start、end（不含）、days、items、total、limit、offset、next_offset（网页会话用站内 `GET /tasks/calendar`，鉴权分开，默认浏览器时区） |
 | `GET/POST /notes`、`POST /notes/{id}/solve` | 手帳记录：查（user_id、limit、before）、记一笔（body、kind、task_id、private、effort）、标成解决 |
 | `GET /team` | 卡住的问题和每个人在做的事（scope=crew 只看一起做任务的人） |

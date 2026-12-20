@@ -1,6 +1,8 @@
 import os
 import secrets
 import sqlite3
+import threading
+import time
 import zlib
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -110,16 +112,31 @@ def create_app(config=None):
     def database(write=False):
         return connect(app.config['DATABASE'], write=write)
 
+    sweep_lock = threading.Lock()
+    retry_day, failures, retry_at = None, 0, 0
+
     @app.before_request
     def housekeeping():
-        # 每个团队日的第一个请求顺手清一次旧数据（多个进程时库里也记着今天清过没有）
+        # 由后续请求触发重试，其他线程不等待清理。每个进程每个团队日最多试三次。
+        nonlocal retry_day, failures, retry_at
         day = games.today()
-        if app.config.get('SWEPT_ON') != day:
-            app.config['SWEPT_ON'] = day
+        if app.config.get('SWEPT_ON') == day or not sweep_lock.acquire(blocking=False):
+            return
+        try:
+            if day != retry_day:
+                retry_day, failures, retry_at = day, 0, 0
+            if failures >= 3 or time.monotonic() < retry_at or app.config.get('SWEPT_ON') == day:
+                return
             try:
                 cleanup.run(app.config['DATABASE'])
-            except sqlite3.Error:
+            except (sqlite3.Error, OSError):
+                failures += 1
+                retry_at = time.monotonic() + 60 * failures
                 app.logger.exception('cleanup failed')
+            else:
+                app.config['SWEPT_ON'] = day
+        finally:
+            sweep_lock.release()
 
     @app.before_request
     def load_user():
@@ -262,7 +279,7 @@ def create_app(config=None):
                 directions=sorted((dict(item, count=needs['tags'][item['tag']]) for item in discover.directions(db, chosen, uid)),
                                   key=lambda item: not (item['chosen'] or item['count'])),   # 有活的方向排前面
                 bit=dict(stages.pieces(db, uid, key), key=key) if key else None, notes=clap_notes(db),
-                open_total=db.execute(f'SELECT COUNT(*) FROM tasks t WHERE {teams.CAN_TAKE} AND {teams.NOT_IN} AND {seen}', (uid,)).fetchone()[0],
+                open_total=db.execute(f'SELECT COUNT(*) FROM tasks t WHERE {teams.can_take(uid)} AND {teams.NOT_IN} AND {seen}', (uid,)).fetchone()[0],
                 done_total=db.execute(f"SELECT COUNT(*) FROM tasks t WHERE status='done' AND deleted_at IS NULL AND {seen}").fetchone()[0],
                 archived_count=archive.archived_count(db, uid))
 
@@ -287,6 +304,7 @@ def create_app(config=None):
         unlock = request.args.get('unlock') == '1'
         page = int(request.args['page']) if request.args.get('page', '').isdecimal() else 1
         ts = now()
+        available = teams.can_take(g.user['id'])
         clauses, params = ['t.deleted_at IS NULL', '(t.parent_id IS NULL OR (b.id IS NOT NULL AND b.deleted_at IS NULL))'], []
         if scope == 'published':
             clauses.append('t.owner_id=?'); params.append(g.user['id'])
@@ -297,7 +315,7 @@ def create_app(config=None):
         if project:
             clauses.append('CASE WHEN t.parent_id IS NULL THEN t.project ELSE b.project END=?'); params.append(project)
         if status == 'open':   # 能接手的：未过期、没人做的小任务和分工，和还缺人的大任务；自己已经在做的不算
-            clauses.append(teams.CAN_TAKE)
+            clauses.append(available)
             if scope != 'claimed':
                 clauses.append(teams.NOT_IN); params.append(g.user['id'])
         elif status in ('active', 'review'):
@@ -305,14 +323,14 @@ def create_app(config=None):
         elif status == 'done':
             clauses.append("t.status='done'")
         else:   # 全部任务也不混入已过期归档任务
-            clauses.append("(t.status='done' OR t.deadline>?)"); params.append(ts)
+            clauses.append(f"(t.status='done' OR t.deadline>? OR {teams.OPEN_SHARE})"); params.append(ts)
         if effort in IMPORTANCE:
             clauses.append('t.importance=?'); params.append(effort)
         if place in PLACES:
             clauses.append('t.place=?'); params.append(place)
         if medal in MEDALS:
             importance, urgency = medal.split('-')
-            clauses.extend(['t.importance=?', 't.urgency=?', 't.owner_id<>?', 't.deadline>?'])
+            clauses.extend(['t.importance=?', 't.urgency=?', 't.owner_id<>?', f'(t.deadline>? OR {teams.OPEN_SHARE})'])
             params.extend([importance, urgency, g.user['id'], ts])
         if query:
             clauses.append('(t.title LIKE ? OR t.brief LIKE ? OR t.description LIKE ?)'); params.extend([f'%{query}%'] * 3)
@@ -321,7 +339,8 @@ def create_app(config=None):
             clauses.append(seen)
             tasks = db.execute('SELECT t.*,u.name owner_name,b.title big_title,b.project root_project,'
                                '(SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people,'
-                               f'NOT {teams.NOT_IN} member, {teams.CAN_TAKE} available, b.status root_status '
+                               f'NOT {teams.NOT_IN} member, {available} available, b.status root_status, '
+                               f"t.status<>'done' AND t.deadline<={teams.SQL_NOW} overdue "
                                'FROM tasks t JOIN users u ON u.id=t.owner_id LEFT JOIN tasks b ON b.id=t.parent_id '
                                'WHERE ' + ' AND '.join(clauses) +
                                " ORDER BY t.status='done', t.urgency='urgent' DESC, t.deadline, t.id DESC", [g.user['id'], *params]).fetchall()
@@ -331,10 +350,10 @@ def create_app(config=None):
             counts = {row['status']: row['n'] for row in db.execute(
                 f"SELECT status,COUNT(*) n FROM tasks t WHERE {seen} AND deleted_at IS NULL AND (status='done' OR deadline>?) GROUP BY status",
                 (ts,))}
-            counts['open'] = db.execute(f'SELECT COUNT(*) FROM tasks t WHERE {teams.CAN_TAKE} AND {teams.NOT_IN} AND {seen}', (g.user['id'],)).fetchone()[0]
+            counts['open'] = db.execute(f'SELECT COUNT(*) FROM tasks t WHERE {available} AND {teams.NOT_IN} AND {seen}', (g.user['id'],)).fetchone()[0]
             # 筛选条从现有任务里长出来：新标签、新项目一出现就能点
             top_tags = [row['tag'] for row in db.execute(f'''SELECT tag,COUNT(*) n FROM task_tags JOIN tasks t ON t.id=task_id
-                WHERE {teams.CAN_TAKE} AND {seen} GROUP BY tag ORDER BY n DESC,tag LIMIT 10''')]
+                WHERE {available} AND {seen} GROUP BY tag ORDER BY n DESC,tag LIMIT 10''')]
             project_names = [row['project'] for row in db.execute(f'''SELECT project,MAX(created_at) latest FROM tasks t
                 WHERE {seen} AND parent_id IS NULL AND project IS NOT NULL AND deleted_at IS NULL GROUP BY project ORDER BY latest DESC''')]
             archived_count = archive.archived_count(db, g.user['id'])
@@ -955,7 +974,7 @@ def create_app(config=None):
                         siblings = projects.siblings(db, big['id'], g.user['id'], task_id)
             # 一起做的人、拆出来的分工（只有大任务有）和各自在做的人、这次发了勋章的人
             members = teams.members_by_task(db, [task_id])[task_id]
-            pieces = teams.shares(db, [task_id])[task_id] if team and not trashed else []
+            pieces = teams.shares(db, [task_id], g.user['id'])[task_id] if team and not trashed else []
             piece_crews = teams.members_by_task(db, [piece['id'] for piece in pieces])
             credited = [dict(row) for row in db.execute('''SELECT h.user_id id,u.name,h.awarded_at FROM honors h
                 JOIN users u ON u.id=h.user_id WHERE h.task_id=? AND h.stage=0 ORDER BY h.user_id''', (task_id,))]

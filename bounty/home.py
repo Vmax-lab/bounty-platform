@@ -71,6 +71,7 @@ def moving(db, user_id):
 def state_line(item):
     """一个大任务现在怎么样：先说等验收的，再说缺人的，都没有就说有几份在做。"""
     count = {status: sum(share['status'] == status for share in item['shares']) for status in ('review', 'open', 'active', 'done')}
+    count['open'] = item['pieces_waiting']
     words = []
     if item['status'] == 'review':
         return '全部交上来了，等验收'
@@ -83,5 +84,5 @@ def state_line(item):
     if count['active'] and len(words) < 2:
         words.append(f'{count["active"]} 份在做')
     if not words:
-        words.append('分工都做完了' if count['done'] else f'{len(item["members"])} 人在做' if item['members'] else '等第一个人加入')
+        words.append('分工都做完了' if count['done'] and count['done'] == len(item['shares']) else f'{len(item["members"])} 人在做' if item['members'] else '等第一个人加入')
     return ' · '.join(words)

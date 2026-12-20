@@ -1082,7 +1082,7 @@ def display(result, machine):
             parent = f"（#{item['parent_id']} 分工）" if item['parent_id'] else ''
             local = item['local_deadline']
             print(f"  {local[11:16]} UTC{local[-6:]} 截止  #{item['id']} {item['title']}{parent}  "
-                  f"{item['project'] or '未归入项目'}  {members}  {state}" + (' · 已过期' if item['archived'] else ''))
+                  f"{item['project'] or '未归入项目'}  {members}  {state}" + (' · 已过期' if item.get('overdue', item['archived']) else ''))
         if data['next_offset'] is not None:
             print(f"还有任务，继续查询加 --offset {data['next_offset']}。")
         elif data['total'] and not data['items']:

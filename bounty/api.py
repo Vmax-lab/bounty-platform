@@ -121,8 +121,9 @@ def deadline(data, optional=False):
         raise InvalidAction('deadline 需要包含时区，例如 2027-01-20T18:00:00+08:00。')
 
 
-def task(db, task_id):
-    row = db.execute('''SELECT t.*,o.name owner_name,r.project root_project FROM tasks t JOIN users o ON o.id=t.owner_id
+def task(db, task_id, at=None):
+    row = db.execute('''SELECT t.*,o.name owner_name,r.project root_project,
+        r.status root_status,r.deadline root_deadline FROM tasks t JOIN users o ON o.id=t.owner_id
         JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
         WHERE t.id=? AND t.deleted_at IS NULL''', (task_id,)).fetchone()
     if not row:
@@ -131,7 +132,10 @@ def task(db, task_id):
     result['project'] = result.pop('root_project')
     result['tags'] = discover.tags_by_task(db, [task_id])[task_id]
     result['members'] = teams.members_by_task(db, [task_id])[task_id]
-    result['archived'] = archive.is_expired(row)
+    at = at or now()
+    result['overdue'] = archive.is_expired(row, at)
+    root_status, root_deadline = result.pop('root_status'), result.pop('root_deadline')
+    result['archived'] = root_status != 'done' and root_deadline <= at
     result['private'] = bool(row['private'])
     if row['private']:
         result['viewers'] = [dict(id=person['id'], name=person['name']) for person in private.people(db, task_id)]
@@ -252,9 +256,9 @@ def task_filters(at, *, calendar=False):
     clauses, values = ['t.deleted_at IS NULL'], []
     archived = request.args.get('archived', 'all' if calendar else '')
     if archived in ('1', 'true'):
-        clauses.extend(["t.status<>'done'", 't.deadline<=?']); values.append(at)
+        clauses.extend(["r.status<>'done'", 'r.deadline<=?']); values.append(at)
     elif archived in ('0', 'false', ''):
-        clauses.append("(t.status='done' OR t.deadline>?)"); values.append(at)
+        clauses.append("(r.status='done' OR r.deadline>?)"); values.append(at)
     elif archived != 'all':
         raise InvalidAction('archived 请选择 1、0 或 all。')
     for key, allowed in [('status', STATUSES), ('kind', ('solo', 'team')), ('place', PLACES), ('importance', IMPORTANCE)]:
@@ -298,14 +302,15 @@ def task_calendar():
 
 @api.get('/tasks')
 def task_list():
-    clauses, values, limit, offset = task_filters(now())
+    at = now()
+    clauses, values, limit, offset = task_filters(at)
     with connect(database()) as db:
         source = ' FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id) WHERE '
         source += ' AND '.join([*clauses, 'r.deleted_at IS NULL', private.see(db, g.user['id'])])
         total = db.execute('SELECT COUNT(*)' + source, values).fetchone()[0]
         ids = [r[0] for r in db.execute('SELECT t.id' + source + ' ORDER BY t.id DESC LIMIT ? OFFSET ?',
                                       [*values, limit, offset])]
-        items = [task(db, task_id) for task_id in ids]
+        items = [task(db, task_id, at) for task_id in ids]
     return ok(dict(items=items, total=total, limit=limit, offset=offset,
                    next_offset=offset + len(items) if offset + len(items) < total else None))
 
