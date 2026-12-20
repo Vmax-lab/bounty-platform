@@ -34,6 +34,15 @@
 <details class="fold" id="{{ name }}"{% if open or view == name %} open{% endif %}><summary><b>{{ title }}</b>{% if count %}<span class="num">{{ count }}</span>{% endif %}{% if peek %}<small>{{ peek }}</small>{% endif %}{{ icon('down') }}</summary><div class="fold-in">{{ caller() }}</div></details>
 {%- endmacro %}
 
+{# 选人只列现在还在团队里的；只剩自己或一个都不剩时不列，按默认发给一起做的每个人 #}
+{% set others = selectable_members|rejectattr('id', 'equalto', g.user.id)|list %}
+{% set left_team = members|rejectattr('id', 'in', selectable_members|map(attribute='id')|list)|map(attribute='name')|list %}
+{% macro credit_pick() -%}
+<input type="hidden" name="credit_form" value="1">
+<div class="credit-pick">{% for person in selectable_members %}<label class="chip"><input type="checkbox" name="credit" value="{{ person.id }}" checked>{{ ava(person.name, person.id) }}{{ person.name }}{{ '（你）' if person.id == g.user.id }}</label>{% endfor %}</div>
+{% if left_team %}<small class="field-note">{{ left_team|join('、') }}已经离队，这次发不了；做过的记录都留着。</small>{% endif %}
+{%- endmacro %}
+
 {# 分工一行：谁在做、做什么、还剩多久；没人接的直接点「我来」 #}
 {% macro share_row(piece) -%}
 {% set doing = piece_crews[piece.id] %}
@@ -138,9 +147,8 @@
     {% if newcomers %}<div class="first-timer"><span class="hanko n1" style="--c:#E54465"><i>初</i></span><p>这是 <b>{{ newcomers|join('、') }}</b> 的第一个任务。多说一句鼓励吧，会刻在第一枚勋章的背面。</p></div>{% endif %}
     <form method="post" action="{{ url_for('task_action', task_id=task.id, action='accept') }}" data-action-form="accept">
       {{ csrf() }}
-      {% if members|length > 1 %}<input type="hidden" name="credit_form" value="1">
-      <p>给谁发「{{ medals[key].name }}」？没出力的可以不勾。</p>
-      <div class="credit-pick">{% for person in members %}<label class="chip"><input type="checkbox" name="credit" value="{{ person.id }}" checked>{{ ava(person.name, person.id) }}{{ person.name }}{{ '（你）' if person.id == g.user.id }}</label>{% endfor %}</div>{% endif %}
+      {% if members|length > 1 and others %}<p>给谁发「{{ medals[key].name }}」？没出力的可以不勾。</p>
+      {{ credit_pick() }}{% endif %}
       <div class="praise">{% for text in praise_options %}<button type="button" class="chip" data-praise="{{ text }}">{{ text }}</button>{% endfor %}</div>
       <textarea name="body" maxlength="10000" placeholder="写一句夸奖，会刻在勋章背面（可不填）" aria-label="夸奖"></textarea>
       <button class="btn">验收通过</button>
@@ -192,7 +200,7 @@
     {{ csrf() }}
     {% if returned %}<div class="warn-note"><b>{{ work.results[0].name }} 退回来了：</b>{{ rich_body(work.results[0].body) }}</div>{% endif %}
     <textarea name="body" required maxlength="10000" placeholder="做出了什么、放在哪。一两句就行，写上链接更好" aria-label="成果说明"></textarea>
-    {% if members|length > 1 %}<div class="hand-with"><span>和谁一起做的</span><div class="chips">{% for person in members if person.id != g.user.id %}<label class="chip"><input type="checkbox" name="people" value="{{ person.id }}">{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div></div>{% endif %}
+    {% if others %}<div class="hand-with"><span>和谁一起做的</span><div class="chips">{% for person in others %}<label class="chip"><input type="checkbox" name="people" value="{{ person.id }}">{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div></div>{% endif %}
     <div class="kind-switch" role="radiogroup" aria-label="交哪种">
       <label><input type="radio" name="whole" value="" checked><b>做出一段</b><small>+{{ piece_xp(key) }} 经验，接着做</small></label>
       <label{% if pieces_busy %} class="off"{% endif %}><input type="radio" name="whole" value="1"{% if pieces_busy %} disabled{% endif %}><b>全部做完</b><small>{% if pieces_busy %}还有 {{ pieces_busy }} 份分工在做{% elif on_own %}直接完成，拿「{{ medals[key].name }}」{% else %}交给 {{ task.owner_name }} 验收{% endif %}</small></label>
@@ -326,8 +334,7 @@
       <form method="post" action="{{ url_for('stages.phase', task_id=task.id) }}">
         {{ csrf() }}
         <p class="add-note">这一期完成，勋章现在就发。{% if unfinished %}没做完的 {{ unfinished }} 份分工{% else %}一起做的人{% endif %}转到下一期接着做。</p>
-        {% if members|length > 1 %}<input type="hidden" name="credit_form" value="1">
-        <div class="credit-pick">{% for person in members %}<label class="chip"><input type="checkbox" name="credit" value="{{ person.id }}" checked>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div>{% endif %}
+        {% if members|length > 1 and others %}{{ credit_pick() }}{% endif %}
         <input name="body" maxlength="200" placeholder="写一句夸奖（可不填）" aria-label="夸奖">
         <label class="field-inline">下一期截止<input type="datetime-local" name="deadline" required></label>
         <div class="phase-acts"><button class="btn btn-sm">收这一期，开下一期</button>

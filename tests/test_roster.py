@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from importlib.resources import files
 import json
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import time
@@ -10,6 +11,8 @@ import unittest
 
 from app import create_app
 from bounty.db import connect
+from bounty.service import act
+from bounty.teams import split_many
 
 
 class RosterTest(unittest.TestCase):
@@ -126,6 +129,73 @@ class RosterTest(unittest.TestCase):
         with sqlite3.connect(self.accounts) as db:
             db.execute("UPDATE identity_access SET allowed=1 WHERE user_id='new'")
         self.assertIn(uid, ids())
+
+    def allow(self, key, allowed):
+        with sqlite3.connect(self.accounts) as db:
+            db.execute('UPDATE identity_access SET allowed=? WHERE user_id=?', (allowed, key))
+
+    def handed_in(self, *keys, **options):
+        """发布者自己也做的一件任务，别人交了全部成果，等验收。"""
+        people = {row['id']: row['name'] for row in self.members()}
+        with connect(self.path) as db:
+            ids = [db.execute('SELECT id FROM users WHERE identity_id=?', (key,)).fetchone()[0] for key in keys]
+        self.assertTrue(set(ids) <= set(people))
+        made = self.client.post('/api/v1/tasks', headers=self.headers, json=dict(
+            title='整理报告', requirements='报告', tags=['实验'], members=ids, join_self=True,
+            deadline=(datetime.now(timezone.utc) + timedelta(days=2)).isoformat(), **options))
+        self.assertEqual(made.status_code, 201, made.text)
+        return made.json['data']['id'], ids
+
+    def post(self, path, **form):
+        with self.browser.session_transaction() as session:
+            form['csrf'] = session['csrf']
+        return self.browser.post(path, data=form, follow_redirects=True)
+
+    def test_revoked_members_are_not_offered_credit(self):
+        task, (new, twin) = self.handed_in('new', 'twin')
+        page = f'/tasks/{task}'
+        self.assertIn(f'name="people" value="{new}"', self.browser.get(page).text)
+        self.allow('new', 0)
+        html = self.browser.get(page).text
+        self.assertNotIn(f'name="people" value="{new}"', html)
+        self.assertIn(f'name="people" value="{twin}"', html)
+        act(self.path, task, twin, 'submit', '做好了')
+        html = self.browser.get(page).text
+        self.assertNotIn(f'name="credit" value="{new}"', html)
+        self.assertIn(f'name="credit" value="{twin}"', html)
+        self.assertIn('已经离队', html)
+        self.post(page + '/accept', credit_form='1', credit=re.findall(r'name="credit" value="(\d+)"', html))
+        with connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT status FROM tasks WHERE id=?', (task,)).fetchone()[0], 'done')
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM honors WHERE task_id=? AND user_id=?', (task, new)).fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM task_members WHERE task_id=? AND user_id=?', (task, new)).fetchone()[0], 1)
+
+    def test_accepting_still_works_when_everyone_else_has_left(self):
+        task, (new,) = self.handed_in('new')
+        act(self.path, task, new, 'submit', '做好了')
+        self.allow('new', 0)
+        html = self.browser.get(f'/tasks/{task}').text
+        self.assertIn(f'/tasks/{task}/accept', html)
+        self.assertNotIn('name="credit_form"', html)
+        self.post(f'/tasks/{task}/accept')
+        with connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT status FROM tasks WHERE id=?', (task,)).fetchone()[0], 'done')
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM honors WHERE task_id=? AND user_id=?', (task, new)).fetchone()[0], 1)
+
+    def test_closing_a_phase_offers_current_members_only(self):
+        task, (new, twin) = self.handed_in('new', 'twin', kind='team')
+        piece, = split_many(self.path, task, self.owner(task), ['抄数'], dict(tag='实验', kind='light-normal', place='desk'))
+        act(self.path, piece, twin, 'join')
+        act(self.path, piece, twin, 'submit', '抄好了')
+        act(self.path, piece, self.owner(task), 'accept', '好')
+        self.allow('new', 0)
+        html = self.browser.get(f'/tasks/{task}').text
+        self.assertNotIn(f'name="credit" value="{new}"', html)
+        self.assertIn(f'name="credit" value="{twin}"', html)
+
+    def owner(self, task):
+        with connect(self.path) as db:
+            return db.execute('SELECT owner_id FROM tasks WHERE id=?', (task,)).fetchone()[0]
 
     def test_stale_directory_never_falls_back_to_old_names(self):
         self.members()
