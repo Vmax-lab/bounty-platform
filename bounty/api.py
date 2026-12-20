@@ -291,8 +291,8 @@ def activity():
                    next_offset=offset+limit if len(rows)>limit else None))
 
 
-def task_filters(at, *, calendar=False):
-    limit = integer(request.args.get('limit', '50'), 'limit', maximum=100)
+def task_filters(at, *, calendar=False, default_limit='50'):
+    limit = integer(request.args.get('limit', default_limit), 'limit', maximum=100)
     offset = integer(request.args.get('offset', '0'), 'offset', minimum=0)
     clauses, values = ['t.deleted_at IS NULL'], []
     archived = request.args.get('archived', 'all' if calendar else '')
@@ -328,15 +328,25 @@ def task_filters(at, *, calendar=False):
 
 @api.get('/tasks/calendar')
 def task_calendar():
+    return dated(agenda.calendar, TEAM_TZ if request.blueprint == api.name else g.tz)
+
+
+def task_flow():
+    """网页日历的月视图，只给浏览器会话。"""
+    def hue(project):
+        return current_app.jinja_env.globals['tag_look'](project or '其他任务')['hue']
+    return dated(agenda.flow, g.tz, default_limit='24', hue=hue)
+
+
+def dated(read, tz, default_limit='50', **more):
     # 网页使用本站会话和浏览器时区。/api/v1 仍只接受 CLI 凭据，不受浏览器 cookie 影响。
     if not g.user:
         return failure('unauthorized', '请先登录再看任务日历。', 401)
-    tz = TEAM_TZ if request.blueprint == api.name else g.tz
     try:
         with connect(database()) as db:
             at = agenda.now()
-            filters = task_filters(at, calendar=True)
-            return ok(agenda.calendar(db, g.user['id'], request.args, filters, default_tz=tz, at=at))
+            return ok(read(db, g.user['id'], request.args, task_filters(at, calendar=True, default_limit=default_limit),
+                           default_tz=tz, at=at, **more))
     except InvalidAction as error:
         return invalid(error)
 
@@ -1102,3 +1112,4 @@ def install(app):
     cli_auth.install(app)
     app.register_blueprint(api)
     app.add_url_rule('/tasks/calendar', view_func=task_calendar, methods=['GET'])
+    app.add_url_rule('/tasks/calendar/flow', view_func=task_flow, methods=['GET'])
