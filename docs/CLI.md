@@ -67,6 +67,7 @@ mission tags
 mission mine
 mission task list --status open --tag 代码 --limit 20
 mission task list --kind team
+mission task list --archived all --limit 20                     # 含已过期未完成任务；列表默认隐藏归档
 mission task show 12
 mission activity --project 算法组 --json
 mission task events 12 --limit 50
@@ -85,13 +86,36 @@ mission wrap                                                    # 该收尾的�
 
 用命令行写的 `comment` 归在工作记录里，每条也算一份进展，没加入任务也算；`return`、`accept` 和拆分工同样记一份。交成果、评论和退回后返回的 `reward` 写明是哪种（`key`、`name`）、得了多少经验（`xp`）、手上有几块（`have`）、还差几块（`left`），`medal` 为真表示这次刚好拼成。
 
-`members` 返回已进入 Mission 的成员及本地业务编号，不读取身份目录里的所有账号。使用返回的编号指定成员，不猜测用户名对应的 ID。列表通过 `limit`/`offset` 分页，JSON 中 `next_offset` 为下一页起点；历史通过 `after` 分页，`next_after` 为空表示结束。任务详情只附最近 50 条历史，完整历史用 `task events` 获取。
+正式站的 `mission members`、团队名牌墙和新任务委派名单都来自当前有 Mission 权限的启用账号。获权后无需先访问。同名成员用不同的编号，改名和重新授权沿用原编号。请按编号指定成员。停用、撤权或授权到期后，原有任务和贡献仍保留，不能给该成员新派任务。
 
-状态为 `open`、`active`、`review`、`done`。任务类型为 `solo` 或 `team`。查询还支持 `--q`、`--project`、`--owner-id`、`--assignee-id`、`--parent-id`。列表默认不含大任务拆出来的分工；用 `--parent-id` 列某个大任务的分工，按 `--owner-id`、`--assignee-id` 查时分工照常列出。
+任务列表通过 `limit`/`offset` 分页，JSON 中 `next_offset` 为下一页起点；历史通过 `after` 分页，`next_after` 为空表示结束。任务详情只附最近 50 条历史，完整历史用 `task events` 获取。
+
+任务有待认领 `open`、进行中 `active`、待验收 `review`、已完成 `done` 四种状态，类型为 `solo` 或 `team`。`task list` 和 `task calendar` 共用 `--status`、`--kind`、`--tag`、`--q`、`--project`、`--owner-id`、`--assignee-id` 和 `--parent-id`。用 `--archived 0` 隐藏归档，`1` 只看归档，`all` 全看。列表默认隐藏归档和分工，按人或大任务编号查询时会包含分工。
 
 定时检查项目时，先用 `mission activity --project 项目名 --json`。每页最多 100 条，按 `next_offset` 翻完，成功后再保存各项进度。首次可用作基线，此后按任务或话题编号分别比较 `last_id`，有变化再读详情。任务（`solo`、`team`）返回最新事件编号，无事件为 0；寄合（`topic`）返回最新帖子编号。两类编号独立。分工的 `parent_id` 是大任务编号，话题的则是关联任务编号。
 
 范围包括当前可见的项目任务（含归档，不含回收站）、按大任务归属的分工、关联话题，以及标题含项目名的未关联话题。查询不改变已读状态。结果是当前快照，无法回放期间已删除或已失去访问权的内容。旧版服务端或命令行需升级后使用。
+
+### 任务日历
+
+```bash
+mission task calendar                                           # 默认本周（周一到周日）、团队时区、全部可见项目
+mission task calendar --view month --date 2027-01-20 --tz Asia/Shanghai --mine
+mission task calendar --view day --date 2027-01-20 --project 算法组 --archived 0 --json
+mission task calendar --view day --date 2027-01-20 --limit 100 --offset 100 --json
+```
+
+用 `--view day|week|month` 选择日、周或月，`--date YYYY-MM-DD` 选其中一天。默认看今天所在的周，从周一开始。命令行按团队时区算日期，可用 `--tz` 指定 IANA 时区。加 `--mine` 只看自己发布、参与或待自己验收的任务。
+
+日历默认展示所有可见项目的截止时间，包括已完成和已归档的任务。每一项只在当地截止日出现一次，多人一起做也只占一行。命令行显示本地时间和 UTC 偏移，夏令时回拨时也能区分两个相同的钟点。分工随大任务归入项目，按各自截止日展示。大任务结项时尚未接下的分工、回收站内容和无权查看的任务都不参与统计。延期生效后，同一任务自动移到新日期。
+
+`--json` 的 `data` 提供三组信息。
+
+- 所选区间由 `view`、`date`、`today`、`tz`、`start` 和 `end` 表示，含起始日，不含结束日。
+- `total` 是整个区间的条数。`days` 包含每一天和空日，列出 `date`、`total`、`open`、`active`、`review`、`done` 和 `overdue`。过期数与未完成状态重叠。
+- `items` 按截止时刻和任务编号排序，返回 `date`、`deadline`、含偏移的 `local_deadline`、`parent_id`、`big_title`、`members`、`project`、`status`、`overdue`、`archived` 等任务摘要。每页默认 50 条，最多 100 条。按 `next_offset` 翻到 `null`，日期格数量直接取 `days`。
+
+CLI 用 Bearer 凭据访问 `/api/v1/tasks/calendar`。网页用登录会话访问 `/tasks/calendar`，默认采用浏览器时区。两者返回相同结构，均需服务端支持。
 
 ## 项目
 
@@ -105,19 +129,23 @@ mission project 仓库盘点 --public                  # 改回大家都能看
 
 项目跟着大任务走。给新项目发的第一个大任务写了 `private`，整个项目就只给这些人看，之后的任务、分工、附件和资料都一样。已有的项目用上面的命令改，任务和资料一起变；能改的是主负责人和最早给它发大任务的人；主负责人、发布的和在做的人一直在里面，去不掉。返回的 `changed` 写着跟着变的有几个任务、几篇资料，加了谁、去掉了谁，和写过里面的资料、没在名单里所以看不到了的是谁。发布或改一个大任务时，项目里只有它，项目就跟着变，返回里会有 `whole_project`；不想这样就加 `--no-whole-project`，项目里还有别的、想一起变就加 `--whole-project`。外面的人看不到，也不能往里面发任务、写资料。自己另外选过人的任务、写明只给主负责人的资料比项目更窄，不跟着变。
 
-**笔记跟着任务走。** 一个项目在这台电脑上用 `mission vault sync` 对过一次文件夹，以后发任务、拆分工、记进展、交成果、提交、验收、收尾和写上下文时，改过的笔记会一起传，队友写的会一起拿回来，结果写在返回的 `notes` 里：`sent`、`fetched` 各几篇，`to` 是新传的给谁看，`left` 是没动的和原因（最多五篇，其余的数目在 `more`），`next` 是还没对过文件夹时要运行的命令。网断了会写明，下次接着传，不会重复。笔记没对成，任务那边照样算办好了，不要再写一遍。
+选人只列当前获授权的成员。撤权后不能登录、被新指定或被加入可见名单。历史署名和已保存的归属不删。未改名单时，恢复授权后按原编号保留原范围。明确重选并保存整份名单时，未选的额外成员移除，已有作者和参与者的归属不变。
+
+**笔记跟着任务走。** 一个项目在这台电脑上用 `mission vault sync` 对过一次文件夹，以后发任务、拆分工（包括指定成员）、记挂在任务上的非私密进展、交成果、提交、验收、收尾和写上下文时，改过的笔记会一起传，队友写的会一起拿回来，结果写在返回的 `notes` 里：`sent`、`fetched` 各几篇，`to` 是新传的给谁看，`left` 是没动的和原因（最多五篇，其余的数目在 `more`），`next` 是还没对过文件夹时要运行的命令。网断了会写明，下次接着传，不会重复。笔记没对成，任务那边照样算办好了，不要再写一遍。
 
 ## 发布和多人协作
 
 ```bash
 mission task create --title '准备组会例题' --description '整理三道图论题' \
   --requirements '文档链接与题解' --tag 讲解 --deadline '2027-01-20T18:00:00+08:00'
-mission task create --input task.json --assignee 2
+mission task create --input task.json --assignee 2              # 小任务或大任务均可，同 --member
 mission task create --input task.json --kind team --member 2 --member 3 --team-size 4 --join-self
 mission task create --input task.json --member 2 --member 3      # 小任务，指定两个人一起做
 mission task join 15
 mission task leave 15
 mission task split 15 --title '准备例题' --tag 讲解 --kind standard-normal --place desk --body '三道图论题'
+mission task split 15 --title '整理边界样例' --tag 代码 --kind light-normal \
+  --deadline '2027-01-18T18:00:00+08:00' --member 2 --member 3 --body '补齐跨日和时区样例'
 mission task accept 15 --credit 2 --credit 3
 mission task phase 15 --deadline '2027-02-20T18:00:00+08:00' --body '第一期辛苦了'
 mission task close 15 --body '都做完了，辛苦'                   # 大任务整个做完，一步收尾发勋章
@@ -145,13 +173,19 @@ mission task delete 15                                          # 移入回收�
 }
 ```
 
-默认发布小任务，分量 `standard`、紧急程度 `normal`；分量还可选 `light`、`major`，紧急程度还可选 `urgent`。`--input -` 从标准输入读取 JSON，显式命令参数覆盖文件中同名字段。截止时间必须包含时区，避免 AI 将本地时间当成服务器时间；支持 `Z`。示例日期按实际任务调整。
+默认发布小任务，分量 `standard`、紧急程度 `normal`；分量还可选 `light`、`major`，紧急程度还可选 `urgent`。`--input -` 从标准输入读取 JSON，显式命令参数覆盖文件中同名字段。所有截止时间参数（发布 `task create`、拆分 `task split --deadline`、收一期 `task phase`、延期 `task extend ask/push`）都必须包含时区（例如 `2027-01-20T18:00:00+08:00` 或 `Z`），避免 AI 将本地时间当成服务器时间。拆分工不传 `--deadline` 时默认沿用所属大任务的截止时间；若大任务已过截止时间，则必须传一个新的带时区 `--deadline`。示例日期按实际任务调整。
 
 `brief` 是给人看的一句话，页面上先显示它：小任务和分工 40 字以内，说要做什么、做完是什么样；大任务 80 字以内，说这件事是干嘛的、现在缺什么。不带编号、代码名和路径。标题不超过 30 字时可以不写，超过就必须写。`place` 可选 `onsite`（要到现场）或 `desk`（在电脑前）。`description` 可以不填，背景、链接和细节放在这里。用命令行发的评论收在任务页的「工作记录」里，和大家在网页上的讨论分开。
 
 `private` 为 `true` 时是私密任务：只有发布者、`viewers` 里的成员编号和在做的人看得到，其他人的列表、搜索、寄合、手帳和命令行里都没有它。只写 `viewers` 也算私密；都不写就是所有人可见，放进私密项目的就是项目里的人可见。分工跟着大任务走，不能单独设。修改时 `viewers` 会换掉原来的名单；改成公开后，之前的讨论和成果也会公开。查询看不到的任务，和任务不存在一样返回 404。和私密任务有关的话题、手帳和待办，用 `--task` 挂到它上面，就会一起隐藏。
 
-小任务不限人数：`claim` 和 `join` 都是加入，有人在做也能加入；在做的人都能提交、`leave` 退出；验收时可用 `--credit` 选发给谁，未传时发给所有在做的人。`--team-size` 只对大任务有效。发布时用 `--member` 指定一个或几个人（旧的 `--assignee` 也当作指定一个人），不能指定自己；发布者想参与用 `--join-self`。`--assignee-id` 查询某人在做的任务。分工的 `--kind` 为勋章类型，例如 `light-normal`、`major-urgent`；不是任务类型。`phase` 给大任务收一期：现在就发勋章，并开出下一期，成员和没做完的分工转过去；返回的是下一期任务。`edit` 只改标题、那一句话、在哪做、说明、交付要求、项目、标签和谁能看到，`--tag` 会换掉原来的标签。修改和删除只有发布者能做。没有转派或管理员操作。
+小任务不限人数，`claim` 和 `join` 都是加入。在做的人都能提交，提交前可以 `leave` 退出。验收时用 `--credit` 指定获奖人，默认给所有在做的人发奖。`--team-size` 只对大任务有效。
+
+发布时用 `--member` 指定一人或多人，多个成员重复写此参数。`--assignee` 可指定一人，两种写法会合并去重。JSON 对应 `members` 数组和 `assignee`。发布者参与请用 `--join-self`。通过分工加入大任务同样受人数和截止时间限制。大任务已交验时，分工暂停接人。用 `--assignee-id` 查某人在做的任务。
+
+拆分工时 `--kind` 填勋章类型，如 `light-normal`。`--member` 和 `--assignee` 都可重复，只能指定已加入大任务的其他成员。指定后分工直接进入 `active` 并触发一次委派提醒。未填截止时间时沿用大任务尚未过期的截止时间。旧服务端可能创建分工后忽略委派，此时 CLI 以退出码 4 报 `assignment_missing`，请按返回的分工编号核对，避免重复拆分。
+
+`phase` 给大任务收一期：现在就发勋章，并开出下一期，成员和没做完的分工转过去；返回的是下一期任务。`edit` 只改标题、那一句话、在哪做、说明、交付要求、项目、标签和谁能看到，`--tag` 会换掉原来的标签。修改和删除只有发布者能做。没有转派或管理员操作。
 
 ## 延期
 
@@ -343,7 +377,11 @@ mission ask '托盘的尺寸定下来了吗' --project 仓库盘点    # 等回�
 mission ask '谁量的' --after 31                      # 接着上一问问
 ```
 
-图书管理员自己查：一个问题换几种说法搜，读原文，顺着链接往下翻，最多查 10 轮。你看得到的资料、任务（连同上下文、成果和进展）、手帳和寄合它都能查，你看不到的它也看不到。写了 `--project` 就先看这个项目，别的项目里很相关的也会带上；哪些项目有关，从互相的链接、提到的名字和内容看出来，不用登记。每条结论写出处，说法有新旧时以新的为准，查不到就直说，并指出可以问谁。它只读，什么都不改。
+图书管理员会换几种说法搜、读原文、沿链接再查，最多查 10 轮。它只读你能看的资料、任务（含上下文、成果和进展）、手帳和寄合。写了 `--project` 就先看这个项目，别的项目里很相关的也会单列。项目间的关系从链接、提到的名字和内容中找，不用登记。
+
+- 知道编号就连种类一起问，比如“任务 #42 的交付要求是什么”。任务和资料可以同号。查型号时尽量保留原写法，像 `E-204` 和 `E204` 也能互相找到，`E-2040` 是另一个编号。搜索长文会给它命中片段和回读页码。
+- 问资料有没有上传时，图书管理员会优先找同项目能读到的原文。旧计划和任务状态不能证明今天有没有这份资料，条目更新的时间也不一定是事情发生的时间。查不到只能说当前无法确认。找到部分材料不代表已经齐全，能读到整理后的摘录也不代表能下载原附件。
+- 每条结论都应带出处。追问时会参考上文，本轮没有查到任何来源就回答不知道。网站核对种类和编号是否在查过的范围里。部分对不上的会单独标出，标出的出处全都对不上时，就说明无法确认。没有标出处的回答仍会提醒核实。出处对得上也要点开原文，确认它确实支持结论。
 
 问答别人也能看。查的时候用到了只给部分人看的内容，那就只有同样看得到它们的人才看得到这段问答，接着往下问的也一样；问的项目别人看不到，或者还没答完，别人也看不到。只给自己看的手帳不给它。问题里别写不想让别人看到的事。它也会看错，要紧的事点开出处核对。
 
@@ -370,7 +408,7 @@ mission --server https://mission.example.test librarian --key-file librarian.key
   --embed http://127.0.0.1:8081/v1 --embed-model qwen3-embedding
 ```
 
-- 大家各写各的，同一件事说法不同、也没有互相链接。有了向量模型，搜的时候两种说法都找得到，资料页上还会自动列出「内容相近的」资料、任务、手帳和寄合，只当线索，不一定有关。
+- 大家各写各的，同一件事说法不同、也没有互相链接。向量模型能帮助查找不同说法，按字与按意思的结果会一起排序，相关性很弱的向量线索会被略过。资料页上还会自动列出「内容相近的」资料、任务、手帳和寄合，只当线索，不一定有关。
 - 它闲着的时候把新写的和改过的内容一批批算好，有人提问就先让开。编码存在库里每个房间的 `.找/`，删了会重新算。网站只记哪两份相近。
 - 向量接口用 OpenAI 兼容的 `/embeddings`（llama.cpp 加 `--embeddings --pooling last`）。试过 Qwen3-Embedding-0.6B，模型约 640 MB，显存不到 3 GB。换 `--embed-model` 会全部重算，所以几台机器要用同一个。向量模型没开或者坏了，照旧按字搜。
 
@@ -463,12 +501,13 @@ mission task create --input - --json < task.json
 | `GET /activity` | 项目最新编号，必填 project，limit 默认 100，offset 默认 0 |
 | `GET /projects`、`GET /project?name=` | 看得到的项目；一个项目谁能看（private、people、can_change、keepers；member 为假是只被单独选进了其中的任务）、还开着的任务 tasks、资料 docs（brief=1 只要谁能看） |
 | `POST /project` | 整个项目谁能看：name、private、viewers（整份名单，不写就照现在的）；任务和资料一起变，返回 changed。带上 `GET /project` 给的 was，中间有人改过就会停下 |
-| `GET /tasks` | 分页查询，参数见 CLI list |
+| `GET /tasks` | 分页查询，参数见 CLI list（支持 archived=0/1/all，默认隐藏归档且不列分工）。overdue 表示本条未完成且已过截止时间，archived 和归档筛选按所属大任务判断（无上级时按自身）。HTTP 另支持 place（onsite / desk）和 importance（light / standard / major） |
+| `GET /tasks/calendar` | 任务日历；参数 view（day/week/month，默认 week）、date（YYYY-MM-DD，默认今天）、tz（IANA 时区名，CLI 默认团队时区）、mine（0/1）、archived（0/1/all，默认 all）及 tasks 同名筛选与 limit/offset 分页。items 的 big_title 是分工所属大任务的标题，其他任务为 null。返回 view、date、today、tz、start、end（不含）、days、items、total、limit、offset、next_offset（网页会话用站内 `GET /tasks/calendar`，鉴权分开，默认浏览器时区） |
 | `GET/POST /notes`、`POST /notes/{id}/solve` | 手帳记录：查（user_id、limit、before）、记一笔（body、kind、task_id、private、effort）、标成解决 |
 | `GET /team` | 卡住的问题和每个人在做的事（scope=crew 只看一起做任务的人） |
 | `GET/POST /todos`、`POST /todos/{id}` | 自己的待办：列、加（title、task_id、private）、改状态（todo、doing、done、dropped） |
 | `GET /tasks/{id}`、`/tasks/{id}/events` | 详情和交付历史 |
-| `POST /tasks` | 发布；字段见上面的 JSON，支持 assignee、members、team_size、join_self、private、viewers |
+| `POST /tasks` | 发布；字段见上面的 JSON，deadline 须带时区；支持 members、assignee（小任务和大任务均可用，合并去重）、team_size、join_self、private、viewers |
 | `PATCH /tasks/{id}` | 发布者修改 title、brief、place、description、requirements、project、tags、private、viewers，只传要改的；改大任务谁能看时带 whole_project（true 或 false），说明整个项目要不要一起改；分工不能改 project |
 | `POST /tasks/{id}/actions` | `action` 为 claim/join/leave/submit/accept/return/comment，正文为 body，发奖名单为 credit，submit 可带一起做的人 people |
 | `POST /tasks/{id}/deliveries` | 交阶段成果：body，可选 people；返回任务和 reward |
@@ -477,7 +516,7 @@ mission task create --input - --json < task.json
 | `GET /wrapup` | 该收尾的事：`wrap`（原因和命令）、`open`（手上几件） |
 | `GET /work` | 工作量：period 为 week/month/term/all，可选 user_id 看一个人的每一笔和勋章来源 |
 | `POST /tasks/{id}/extensions/{move}` | move 为 ask/approve/reject/push，字段 deadline、body |
-| `POST /tasks/{id}/pieces` | 拆分工：title、note、tag、kind，可选 brief、place、deadline |
+| `POST /tasks/{id}/pieces` | 拆分工：title、note、tag、kind，可选 brief、place、deadline（须带时区，留空沿用未过期的大任务截止时间）、members、assignee（仅限已加入该大任务的成员，不可指定自己） |
 | `GET /docs` | 资料列表，不带正文：project、at（`项目/文件夹`）、q、task_id、shelved；每篇带 closed、seen_by（谁能看） |
 | `POST /docs` | 保存：body（长的可以换成 body_gz，gzip 后 base64），新写带 project、title（可选 folder）或 task_id，改带 id、rev；给谁看 to（all 或 leads）、people（编号），新写不带就跟着项目，改旧的不带就不动 |
 | `POST /docs/read` | 一次读几篇：ids 最多 100 个，返回 docs 和没装下的 more |

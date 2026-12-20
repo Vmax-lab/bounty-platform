@@ -3,16 +3,20 @@
 {% from 'components/medal.html' import medal %}
 {% from 'components/plain.html' import need_card, lock %}
 {% from 'components/projects.html' import project_title, line, take %}
-{% block title %}找任务 · 結 YUI{% endblock %}
-{% block body_class %}page-find{% endblock %}
+{% from 'components/calendar.html' import calendar with context %}
+{% block title %}{{ '任务日历' if cal else '找任务' }} · 結 YUI{% endblock %}
+{% block body_class %}page-find{{ ' page-cal' if cal }}{% endblock %}
+{% block scripts %}{% if cal %}<link rel="stylesheet" href="{{ url_for('static', filename='calendar.css') }}">
+  <script src="{{ url_for('static', filename='calendar.js') }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
-{% set names = {'open': '能接的', 'active': '在做的', 'review': '等验收', 'done': '做完的', '': '全部'} %}
+{% set names = {'all': '全部', 'open': '缺人的' if cal else '能接的', 'active': '在做的', 'review': '等验收', 'done': '做完的'} %}
 <div class="wrap m">
   <a class="back" href="{{ url_for('index') }}">{{ icon('back') }}发现</a>
   <header class="find-head"><h1>找任务</h1>
-    <nav class="timeseg" aria-label="看哪些">{% for key in ['open', 'active', 'review', 'done'] %}<a href="{{ page_url(status=key, page='') }}"{% if status == key %} aria-current="true"{% endif %}>{{ names[key] }} <span class="num">{{ counts.get(key, 0) }}</span></a>{% endfor %}</nav></header>
+    <nav class="timeseg layout-switch" aria-label="怎么排"><a href="{{ page_url(cal='', date='', mine='', page='') if status != 'open' else page_url(cal='', date='', mine='', page='', status='open') }}"{% if not cal %} aria-current="true"{% endif %}>{{ icon('list') }}列表</a><a href="{{ page_url(cal=cal or 'month', page='') }}"{% if cal %} aria-current="true"{% endif %}>{{ icon('calendar') }}日历</a></nav>
+    <nav class="timeseg" aria-label="看哪些">{% for key in names if key != 'all' or cal or status == 'all' %}<a href="{{ page_url(status=key, page='') }}"{% if status == key %} aria-current="true"{% endif %}>{{ names[key] }}{% if not cal and key != 'all' %} <span class="num">{{ counts.get(key, 0) }}</span>{% endif %}</a>{% endfor %}</nav></header>
   <form class="frow" method="get" action="{{ url_for('index') }}" role="search">
-    {% for name in ('tag', 'medal', 'unlock', 'scope') %}{% if request.args.get(name) %}<input type="hidden" name="{{ name }}" value="{{ request.args.get(name) }}">{% endif %}{% endfor %}<input type="hidden" name="status" value="{{ status }}">
+    {% for name in ('tag', 'medal', 'unlock', 'scope') + (('cal', 'date', 'mine') if cal else ()) %}{% if request.args.get(name) %}<input type="hidden" name="{{ name }}" value="{{ request.args.get(name) }}">{% endif %}{% endfor %}<input type="hidden" name="status" value="{{ status }}">
     <label class="search">{{ icon('search') }}<input type="search" name="q" value="{{ query }}" placeholder="搜标题或说明" aria-label="搜索任务"></label>
     <select name="place" aria-label="在哪做" data-go><option value="">在哪都行</option>{% for key, label in places.items() %}<option value="{{ key }}"{% if place == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
     <select name="effort" aria-label="要多久" data-go><option value="">多久都行</option>{% for key, label in effort_labels.items() %}<option value="{{ key }}"{% if effort == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
@@ -22,10 +26,13 @@
   <div class="chips find-tags">
     {% for name in top_tags %}<a class="chip" href="{{ page_url(tag='' if tag == name else name, page='') }}"{% if tag == name %} aria-current="true"{% endif %}>#{{ name }}</a>{% endfor %}
     {% if tag and tag not in top_tags %}<a class="chip" aria-current="true" href="{{ page_url(tag='', page='') }}">#{{ tag }}</a>{% endif %}
-    <a class="chip" href="{{ page_url(unlock='' if unlock else '1', page='') }}"{% if unlock %} aria-current="true"{% endif %}>能拿新勋章</a>
-    {% if medal_filter %}<a class="chip" aria-current="true" href="{{ page_url(medal='', page='') }}">{{ medal(medal_filter) }}能拿「{{ medals[medal_filter].name }}」</a>{% endif %}
+    {% if cal %}<a class="chip" href="{{ page_url(mine='' if mine else '1') }}"{% if mine %} aria-current="true"{% endif %}>和我有关</a>
+    {% if unlock or medal_filter %}<span class="find-note">按勋章筛只在列表里有用</span>{% endif %}
+    {% else %}<a class="chip" href="{{ page_url(unlock='' if unlock else '1', page='') }}"{% if unlock %} aria-current="true"{% endif %}>能拿新勋章</a>{% endif %}
+    {% if medal_filter and not cal %}<a class="chip" aria-current="true" href="{{ page_url(medal='', page='') }}">{{ medal(medal_filter) }}能拿「{{ medals[medal_filter].name }}」</a>{% endif %}
   </div>
-  {% if results %}
+  {% if cal %}{{ calendar() }}
+  {% elif results %}
   {% for p in results %}
   <section class="matches">
     <h2>{{ project_title(p.name) }}</h2>

@@ -8,7 +8,7 @@ from . import art
 from .db import connect
 from .honors import MEDALS
 from .private import see
-from .service import InvalidAction, insert_task, now, parse_brief, parse_deadline, parse_place
+from .service import InvalidAction, assign_new, assignment, insert_task, members_of, now, parse_brief, parse_deadline, parse_place
 
 SQL_NOW = "strftime('%Y-%m-%dT%H:%M:%S+00:00','now')"
 # 「发现」里还能接手的任务（表别名 t）：未删除、未过截止时间、没人做的，或者在做且人还没满的（小任务不限人数，大任务可能限）。
@@ -16,14 +16,27 @@ JOINABLE = f'''(t.deleted_at IS NULL AND t.parent_id IS NULL AND t.deadline>{SQL
     AND (t.status='open' OR (t.status='active' AND (t.team_size IS NULL
     OR (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) < t.team_size))))'''
 
-# 大任务拆出来、还没人接的分工：大任务还在做，分工自己也没过期
-OPEN_SHARE = f'''(t.deleted_at IS NULL AND t.parent_id IS NOT NULL AND t.status='open' AND t.deadline>{SQL_NOW}
+# 大任务拆出来、还没人接的分工：大任务还在进行且未截止，分工自己的截止只用于标记逾期
+OPEN_SHARE = f'''(t.deleted_at IS NULL AND t.parent_id IS NOT NULL AND t.status='open'
     AND t.parent_id IN (SELECT id FROM tasks WHERE deleted_at IS NULL AND deadline>{SQL_NOW} AND status IN ('open','active')))'''
 # 发布者在讨论里说过「请勿认领」的（多半是重复发的），就不再往外推
 CALLED_OFF = '''EXISTS(SELECT 1 FROM events x WHERE x.task_id=t.id AND x.user_id=t.owner_id AND x.kind='comment'
     AND x.body LIKE '%请勿认领%')'''
 CAN_TAKE = f'(({JOINABLE} OR {OPEN_SHARE}) AND NOT {CALLED_OFF})'
 NOT_IN = 'NOT EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=?)'   # 我还没加入的
+
+
+def can_take(viewer):
+    """用于列表的可接条件。大任务满员后只有原班成员可以接分工。"""
+    if viewer is None:
+        return CAN_TAKE
+    return f"""({CAN_TAKE} AND (t.parent_id IS NULL OR EXISTS (
+        SELECT 1 FROM tasks parent WHERE parent.id=t.parent_id AND (
+            parent.team_size IS NULL OR parent.team_size>(SELECT COUNT(*) FROM task_members WHERE task_id=parent.id)
+            OR EXISTS(SELECT 1 FROM task_members WHERE task_id=parent.id AND user_id={int(viewer)})
+        ))))"""
+
+
 # 大任务的底色：同一个大任务在首页、列表和自己的页面上都是这个颜色。第二项是压在上面的字色
 FIELDS = (('#2866B1', '#fff'), ('#E54465', '#fff'), ('#00A27A', '#fff'), ('#1B1D2A', '#fff'), ('#F39800', '#1B1D2A'))
 POSTER_FIELDS = (('#E54465', '#fff'), ('#2866B1', '#fff'), ('#F39800', '#1B1D2A'), ('#00A27A', '#fff'), ('#00AEE0', '#1B1D2A'))   # 海报上有墨色图形，不用墨底
@@ -69,10 +82,17 @@ def split_many(path, task_id, user_id, titles, row, tz=None):
             deadline = task['deadline']
         else:
             raise InvalidAction('大任务已经过了截止时间，给这份分工定一个新的截止时间。')
+        people = assignment(db, user_id, row.get('members') or [])
+        if people:
+            # 分工发布者可能只是参与者，不能借分工拉新人进入私密大任务或超过人数上限。
+            crew = set(members_of(db, task_id))
+            if any(person['id'] not in crew for person in people):
+                raise InvalidAction('只能指定已经加入这个大任务的成员。请先让对方加入。')
         pieces = []
         for title in titles:
             pieces.append(insert_task(db, user_id, title, note, '', [tag], task['project'], importance, urgency, deadline,
                                       parent_id=task_id, brief=brief, place=place, private=task['private']))
+            assign_new(db, pieces[-1], user_id, people)
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                        (task_id, user_id, 'split', title, now()))
             from .stages import record
@@ -91,23 +111,24 @@ def members_by_task(db, task_ids):
     return found
 
 
-def share_counts(db, task_ids):
+def share_counts(db, task_ids, viewer=None):
     """(finished, all, still waiting for someone) shares split off each team task."""
     counts = {task_id: (0, 0, 0) for task_id in task_ids}
     if task_ids:
         for row in db.execute(f'''SELECT parent_id,SUM(status='done') done,COUNT(*) total,
-                SUM(status='open' AND deadline>?) waiting FROM tasks
-                WHERE parent_id IN ({','.join('?' * len(task_ids))}) AND deleted_at IS NULL GROUP BY parent_id''', [now(), *task_ids]):
+                SUM({can_take(viewer)}) waiting FROM tasks t
+                WHERE parent_id IN ({','.join('?' * len(task_ids))}) AND deleted_at IS NULL GROUP BY parent_id''', list(task_ids)):
             counts[row['parent_id']] = (row['done'], row['total'], row['waiting'])
     return counts
 
 
-def shares(db, task_ids):
+def shares(db, task_ids, viewer=None):
     """Every share of these team tasks, in the order a row of dots shows them: finished, waiting for acceptance,
     being done, waiting for someone."""
     found = {task_id: [] for task_id in task_ids}
     if task_ids:
         for row in db.execute(f'''SELECT t.*,u.name owner_name,
+                t.status<>'done' AND t.deadline<={SQL_NOW} overdue, {can_take(viewer)} available,
                 (SELECT MAX(created_at) FROM events e WHERE e.task_id=t.id AND e.kind='submit') handed_at
                 FROM tasks t JOIN users u ON u.id=t.owner_id
                 WHERE t.parent_id IN ({','.join('?' * len(task_ids))}) AND t.deleted_at IS NULL
@@ -132,7 +153,7 @@ def listing(db, viewer_id, statuses=('open', 'active', 'review')):
         WHERE t.deleted_at IS NULL AND t.kind='team' AND t.status IN ({marks}) AND {see(db, viewer_id)}{extra}''',
                       params).fetchall()
     ids = [row['id'] for row in rows]
-    members, counts, split_off = members_by_task(db, ids), share_counts(db, ids), shares(db, ids)
+    members, counts, split_off = members_by_task(db, ids), share_counts(db, ids, viewer_id), shares(db, ids, viewer_id)
     items = []
     for row in rows:
         people = members[row['id']]

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -151,6 +152,42 @@ class ToolsTest(Fixture):
         self.assertNotIn(f'资料 {raw}]', self.use(shelf, 'table', path='仓库盘点')[0])
         self.assertIn('它链到：[资料 70]', self.use(shelf, 'read', ref='巡检小车/底盘.md')[0])
 
+    def test_split_provenance_is_context_only_and_grep_evidence_is_unique(self):
+        raw, page, second, _ = self.split()
+        shelf = self.shelf()
+        for number, context in ((page, raw), (raw, second)):
+            text, refs = mission_find.read(shelf, f'资料 {number}')
+            self.assertIn(('doc', context), refs)
+            self.assertEqual(refs.evidence, [('doc', number)])
+        text, refs = mission_find.grep(shelf, '4 毫秒')
+        self.assertEqual(refs.evidence, [('doc', page)])
+        self.assertNotIn(('doc', raw), refs)
+        self.assertIn('原文', mission_find.read(shelf, f'资料 {raw}')[0])
+
+    def test_guide_hits_do_not_shift_long_text_pages_or_create_evidence(self):
+        data = '---\nstatus: 在做\n---\n' + ('本周巡检没有变化。\n' * 2200) + '本次校准使用 GP451。'
+        number = self.put('巡检/周报.md', data, guide='从前的 GP451 计划。\n重投影误差不超过 0.3。')
+        shelf = self.shelf()
+        text, refs = mission_find.find(shelf, ['GP451'])
+        self.assertEqual(refs.evidence, [('doc', number)])
+        page = int(re.search(r'page=(\d+)', text)[1])
+        self.assertIn('本次校准使用 GP451', mission_find.read(shelf, f'资料 {number}', page)[0])
+        guide, hints = mission_find.find(shelf, ['重投影误差'])
+        self.assertEqual(hints, [('doc', number)])
+        self.assertEqual(hints.evidence, [])
+        self.assertIn('导读', guide)
+        self.assertIn('0.3', guide)
+        (self.root / ALL / '巡检/周报.md').unlink()
+        _, refs = mission_find.find(self.shelf(), ['重投影误差'])
+        self.assertFalse(refs.evidence)
+
+    def test_page_in_another_room_does_not_suppress_its_original(self):
+        raw = self.put('甲/原件.md', '外壳规格 AA-602', raw=True, number=40)
+        self.put('乙/小结.md', '资料搬迁过', source=raw, room=LEADS, number=41)
+        for shelf in (self.shelf(), self.shelf(ALL, LEADS)):
+            self.assertIn(('doc', raw), mission_find.find(shelf, ['AA-602'])[1])
+            self.assertNotIn('小结', mission_find.read(shelf, f'资料 {raw}')[0])
+
     def test_an_original_without_its_pages_is_still_found(self):
         self.split()
         for path in ('仓库盘点/相机曝光怎么定.md', '仓库盘点/托盘的尺寸.md'):
@@ -205,11 +242,12 @@ class ToolsTest(Fixture):
         self.put('仓库盘点/没写.md', '正文')
         shelf = self.shelf()
         text, refs, say = self.use(shelf, 'table', where=['status:在做'], sort='due')
-        self.assertEqual((refs, say), ([('task', 3), ('task', 2)], '按属性列成表'))
+        self.assertEqual((refs.evidence, say), ([('task', 3), ('task', 2)], '按属性列成表'))
+        self.assertEqual(set(refs), {('task', 1), ('task', 2), ('task', 3), ('doc', 4)})
         self.assertIn('| 哪份 | status | due |', text)
         self.assertEqual(self.use(shelf, 'table', path='任务', sort='-due')[1], [('task', 1), ('task', 2), ('task', 3)])
-        self.assertEqual(self.use(shelf, 'table', path='仓库盘点', where='members：老周')[1], [('task', 2), ('task', 1)])
-        self.assertEqual(self.use(shelf, 'table', where={'tags': '乙'})[1], [('doc', 4)])
+        self.assertEqual(self.use(shelf, 'table', path='仓库盘点', where='members：老周')[1].evidence, [('task', 2), ('task', 1)])
+        self.assertEqual(self.use(shelf, 'table', where={'tags': '乙'})[1].evidence, [('doc', 4)])
         self.assertIn('没有符合的。这里能筛的有——status：在做、', self.use(shelf, 'table', where=['status:飞了'])[0])
         self.assertEqual(shelf.at['doc', 4]['props'], {'status': '定稿', '版本': '10', '备注': 'a, b: c', 'tags': ['甲', '乙']})
 
@@ -235,7 +273,8 @@ class ToolsTest(Fixture):
         self.assertIn('先给你这个项目现有的全部资料', text)
         self.assertIn('两公斤', text)
         self.assertIn('可能有关的项目：机械臂', text)
-        self.assertEqual(set(refs), {('doc', use), ('doc', arm)})
+        self.assertEqual(set(refs.evidence), {('doc', use), ('doc', arm)})
+        self.assertEqual(set(refs), {('doc', use), ('doc', arm), ('doc', back)})
 
     def test_odd_arguments_get_one_sentence(self):
         self.put('仓库盘点/尺寸.md', '托盘 42 厘米。')
@@ -268,6 +307,171 @@ class ToolsTest(Fixture):
             self.assertEqual(''.join(parts).replace('\n', ''), body.replace('| --- | --- |', '').replace('\n', ''))
 
 
+class RetrievalTest(Fixture):
+    def test_number_is_a_visible_object_not_a_mention(self):
+        self.put('盘点/档案.md', '已归档', number=7)
+        self.task(7, '试运行', body='与档案是两件事')
+        self.put('盘点/旧计划.md', '任务 70、资料 700 未开始。资料 7 待整理。', number=80)
+        self.put('盘点/同行评阅.md', '通过', number=17)
+        shelf = self.shelf()
+        for query in ('任务编号：7', 'Mission #7', '任务 ＃７'):
+            self.assertEqual(mission_find.opening(shelf, query)[1], [('task', 7)])
+        self.assertEqual(mission_find.find(shelf, ['资料 7、17，任务 #7'])[1],
+                         [('doc', 7), ('doc', 17), ('task', 7)])
+        self.assertEqual(mission_find.find(shelf, ['任务 70'])[1], [])
+        self.assertEqual(mission_find.find(shelf, ['资料 7/17'])[1], [('doc', 7), ('doc', 17)])
+
+    def test_missing_number_never_falls_back_to_a_neighbour(self):
+        self.put('盘点/资料 730.md', '这份现在能读吗？', number=730)
+        self.put('盘点/其他.md', '九位编号。', number=123456789)
+        self.put('盘点/内部.md', SECRET, number=73, room=LEADS)
+        shelf = self.shelf()
+        for num in (73, 74, 1234567890):
+            query = f'资料 {num} 现在能读吗'
+            self.assertEqual(mission_find.find(shelf, [query])[1], [])
+            self.assertEqual(mission_find.read(shelf, f'资料 {num}')[1], [])
+        self.assertEqual(mission_find.find(self.shelf(ALL, LEADS), ['资料 73'])[1], [('doc', 73)])
+
+    def test_rewrites_and_long_queries_do_not_change_the_number(self):
+        self.put('盘点/资料 730.md', '这份现在能读吗？', number=730)
+        self.put('盘点/前缀.md', '不相干的正文', number=12)
+        shelf = self.shelf()
+        with patch.object(mission_find, 'closest', return_value=[(.97, shelf.at['doc', 730], 0)]):
+            for queries in (['资料 73 现在能读吗', '资料 73 已上传吗'], ['资料 73', '现在能读吗'],
+                            ['背景说明。' * 39 + '资料 123'], ['背景说明。' * 41 + '资料 73']):
+                with self.subTest(queries=queries):
+                    self.assertEqual(self.use(shelf, 'find', queries=queries)[1], [])
+        self.put('盘点/目标.md', '实测 42 厘米', number=123)
+        self.assertEqual(self.use(self.shelf(), 'find', queries=['背景说明。' * 39 + '资料 123'])[1], [('doc', 123)])
+
+    def test_read_and_search_agree_on_a_number(self):
+        self.put('盘点/规格.md', '橙色标记', number=7)
+        shelf = self.shelf()
+        self.assertEqual(mission_find.read(shelf, '【资料 ＃７】')[1], [('doc', 7)])
+        self.assertEqual(mission_find.read(shelf, '资料 7A')[1], [])
+
+    def test_cross_project_and_invisible_numbers(self):
+        here = self.put('灯具/标准.md', '红灯常亮')
+        there = self.put('开关/控制器.md', '红灯闪烁')
+        self.put('开关/报价.md', SECRET, number=810, room=LEADS)
+        shelf = self.shelf()
+        text, refs = mission_find.find(shelf, [f'资料 {there} 红灯'], '灯具')
+        self.assertEqual(refs, [('doc', here), ('doc', there)])
+        self.assertIn('别的项目', text)
+        self.assertEqual(mission_find.find(shelf, ['资料 810']), mission_find.find(shelf, ['资料 811']))
+        self.assertNotIn(SECRET, text)
+
+    def test_whole_models_and_equivalent_separators(self):
+        self.put('盘点/E-2040.md', 'E-2040、E-204A、AE204、E-0204 和 FZ-410。')
+        wanted = self.put('盘点/线序.md', '本机 E-204 需要复位。')
+        wide = self.put('盘点/校准.md', '测试 ＦＺ－４１ 时请关闭电源。')
+        shelf = self.shelf()
+        for model in ('E-204', 'E204', 'e_204', 'E 204', 'Ｅ２０４'):
+            self.assertEqual(mission_find.find(shelf, [model])[1], [('doc', wanted)], model)
+        self.assertEqual(mission_find.find(shelf, ['fz41'])[1], [('doc', wide)])
+        self.assertEqual(mission_find.find(shelf, ['E-205'])[1], [])
+
+    def test_long_local_match_points_to_the_right_read_page(self):
+        for i in range(10):
+            self.put(f'盘点/校准 {i}.md', '校准安排里的时间还不清楚。')
+        for separator in ('', '\n'):
+            body = '---\nowner: A\n---\n校准：\n' + ('日报没有变化。' * 18 + separator) * 260
+            doc = self.put('盘点/周报.md', body + '校准时间改成七点。', number=42)
+            shelf = self.shelf()
+            text, refs = mission_find.find(shelf, ['校准时间'], limit=1)
+            self.assertEqual(refs, [('doc', doc)])
+            self.assertIn('七点', text)
+            page = int(re.search(r'page=(\d+)', text)[1])
+            self.assertIn('七点', mission_find.read(shelf, f'资料 {doc}', page)[0])
+
+    def test_exact_spelling_survives_the_merge_with_long_titles(self):
+        for i in range(10):
+            self.put(f'盘点/测试记录 {i}.md', '采集器故障处理的型号是 GP-451。')
+        exact = self.put('盘点/手册.md', '附录' * 18000 + '另见 GP451 的开关说明。')
+        shelf = self.shelf()
+        close = [(.95, shelf.at['doc', 1], 0)]
+        with patch.object(mission_find, 'closest', return_value=close):
+            text, refs = mission_find.find(shelf, ['采集器故障处理 GP451'])
+            self.assertEqual(refs[0], ('doc', exact))
+            self.assertIn('开关说明', text)
+
+    def test_a_model_prefix_in_a_long_file_is_not_the_answer(self):
+        self.put('盘点/故障.md', 'E-2040 不适用。' + '下条记录。' * 2100 + 'E-204 请复位。')
+        text, _ = mission_find.find(self.shelf(), ['E204'])
+        self.assertIn('请复位', text)
+        self.assertNotIn('不适用', text)
+
+    def test_current_material_and_old_plan_answer_different_questions(self):
+        # 任务有后续动态，条目更新时间比实际资料还晚。
+        self.task(30, '手轮插图上传计划', body='旧计划，手轮插图还未上传。')
+        doc = self.put('仓库盘点/手轮插图.md', '调整螺钉的示意图。', at='2026-10-01')
+        self.put('任务/30 上下文.md', '待上传', name='手轮插图', project='仓库盘点')
+        shelf = self.shelf()
+        text, refs = mission_find.find(shelf, ['手轮插图已经上传了吗'])
+        self.assertEqual(refs[0], ('doc', doc))
+        self.assertIn('本轮可读的资料正文', text)
+        self.assertIn('本轮可读的任务上下文', text)
+        self.assertIn(('task', 30), refs)
+        self.assertEqual(mission_find.find(shelf, ['手轮插图上传计划'])[1][0], ('task', 30))
+        self.assertEqual(mission_find.find(shelf, ['手轮插图文件收齐了没'])[1][0], ('doc', doc))
+        (self.root / ALL / '仓库盘点/手轮插图.md').unlink()
+        self.assertIn('没有读到正文', mission_find.read(self.shelf(), f'资料 {doc}')[0])
+
+    def test_first_edition_does_not_default_to_latest_edit(self):
+        new = self.put('仓库/乙.md', '新版使用蓝色标签。', name='装箱细则', at='2026-09-01')
+        old = self.put('仓库/甲.md', '初版使用绿色标签。', name='装箱细则', at='2026-06-01')
+        shelf = self.shelf()
+        self.assertEqual(mission_find.find(shelf, ['装箱细则最初用什么标签'])[1][0], ('doc', old))
+        self.assertEqual(mission_find.find(shelf, ['装箱细则最新用什么标签'])[1][0], ('doc', new))
+
+    def test_vectors_lead_weak_matches_but_not_exact_ones(self):
+        for i in range(12):
+            self.put(f'训练/值班登记{i}.md', '值班求助请先登记。')
+        target = self.put('训练/排查.md', 'OOM 要减小批次。')
+        code = self.put('训练/E-73.md', 'E-73 不同于前一种错误。')
+        shelf = self.shelf()
+        close = [(.91, shelf.at['doc', target], 0)]
+        with patch.object(mission_find, 'closest', return_value=close):
+            self.assertEqual(mission_find.find(shelf, ['显存不够，值班求助'])[1][0], ('doc', target))
+            self.assertEqual(mission_find.find(shelf, ['E-73'])[1], [('doc', code)])
+            self.assertEqual(mission_find.find(shelf, ['资料 912'])[1], [])
+        with patch.object(mission_find, 'closest', return_value=[(.08, close[0][1], 0)]):
+            self.assertEqual(mission_find.find(shelf, ['葡萄成熟'])[1], [])
+        with patch.object(mission_find, 'closest', return_value=[(.21, close[0][1], 0)]):
+            self.assertIn(('doc', target), mission_find.find(shelf, ['显存不够，值班求助'])[1])
+        self.assertEqual(mission_find.find(shelf, ['显存不够，值班求助', 'OOM'])[1][0], ('doc', target))
+
+    def test_bad_vector_values_fall_back_to_words(self):
+        model = mission_librarian.Meaning('http://localhost/embeddings', 'test')
+        with patch.object(mission_librarian.urllib.request, 'urlopen') as request:
+            for bad in (float('nan'), float('inf')):
+                body = dict(data=[dict(index=0, embedding=[bad] * 128)])
+                request.return_value.__enter__.return_value.read.return_value = json.dumps(body).encode()
+                self.assertIsNone(model.of(['一号']))
+
+    def test_nested_embedding_response_falls_back_to_words(self):
+        model = mission_librarian.Meaning('http://localhost/embeddings', 'test')
+        with patch.object(mission_librarian.urllib.request, 'urlopen') as request:
+            request.return_value.__enter__.return_value.read.return_value = b'[' * 1100 + b']' * 1100
+            self.assertIsNone(model.of(['尺寸']))
+            # 不同 Python 版本的 JSON 递归上限不同。
+            with patch.object(mission_librarian.json, 'loads', side_effect=RecursionError):
+                self.assertIsNone(model.of(['尺寸']))
+                with self.assertRaises(mission_librarian.ModelError):
+                    model.codes(['尺寸'])
+
+    def test_table_tracks_every_contributor_even_when_nothing_matches(self):
+        for room in (ALL, LEADS):
+            self.put('盘点/甲.md', f'---\nstatus: {SECRET}\n---\n甲正文', room, number=1)
+            self.put('盘点/乙.md', '---\nstatus: 校对中\n---\n乙正文', room, number=2)
+            for value in ('校对中', '没有'):
+                with self.subTest(room=room, value=value):
+                    text, refs, _ = self.use(self.shelf(room), 'table', where=[f'status:{value}'])
+                    self.assertIn(SECRET, text)
+                    self.assertEqual(set(refs), {('doc', 1), ('doc', 2)})
+                    self.assertEqual(refs.evidence, [('doc', 2)] if value == '校对中' else [])
+
+
 class RoomsTest(Fixture):
     def setUp(self):
         super().setUp()
@@ -293,12 +497,15 @@ class RoomsTest(Fixture):
             text, refs, _ = self.use(shelf, name, **args)
             self.assertIn(hidden, refs, name)
         self.assertNotIn(('doc', self.named), refs)
-        self.assertEqual(self.use(self.shelf(ALL), 'ls')[1], [])
+        public = self.use(self.shelf(ALL), 'ls')[1]
+        self.assertEqual(public, [('doc', self.open)])
+        self.assertEqual(public.evidence, [])
         self.put('只有附件/附件/12-图.pdf', 'x', room=LEADS, kind='file', number=12)
         text, refs, _ = self.use(self.shelf(ALL, LEADS), 'ls', path='只有附件')
         self.assertIn('12-图.pdf', text)
-        self.assertEqual(refs, [hidden])                             # 附件不能当出处，拿同一间的一份记着
-        self.assertEqual(self.use(self.shelf(ALL, LEADS), 'read', ref='只有附件/附件/12-图.pdf')[1], [hidden])
+        self.assertEqual(refs, [('file', 12)])                       # 记录附件本身的权限，不拿同一间的资料代替
+        self.assertEqual(refs.evidence, [])
+        self.assertEqual(self.use(self.shelf(ALL, LEADS), 'read', ref='只有附件/附件/12-图.pdf')[1], [('file', 12)])
         self.put('仓库盘点/提到.md', '借过暗处项目的架子')             # 公开的字里有这个名字，但只有看得到的人才知道它是个项目
         self.assertEqual(mission_find.opening(self.shelf(ALL), '架子', '仓库盘点')[0].count('可能有关'), 0)
         text, refs = mission_find.opening(self.shelf(ALL, LEADS), '架子', '仓库盘点')
@@ -558,6 +765,78 @@ def wants(*calls):
     return dict(content='', tool_calls=[dict(id=f'c{n}', type='function', function=dict(name=name, arguments=args if isinstance(args, str) else json.dumps(args))) for n, (name, args) in enumerate(calls)])
 
 
+class EvidenceTest(Fixture):
+    """在内存里走一遍查找、交给模型、报给网站，私有房间也能在没有 Landlock 的机器上测试。"""
+    def ask(self, question, project='', *calls, meaning=None, shelf=None):
+        shelf = shelf or self.shelf(ALL, LEADS)
+        steps = []
+
+        def post(method, path, data):
+            steps.extend(data['did'])
+            return dict(data=dict(more=True))
+
+        def lookup(**job):
+            return json.loads(json.dumps(mission_find.lookup(shelf, job)))
+
+        child = SimpleNamespace(open=lambda text, project: lookup(open=text, project=project),
+                                use=lambda name, arguments, meaning: lookup(name=name, arguments=arguments, meaning=meaning))
+        item = dict(id=1, turn=1, question=question, project=project)
+        replies = [('', wants(*calls)['tool_calls'])] if calls else []
+        replies.append(('七米 [资料 11]', []))
+        with patch.object(mission_librarian, 'complete', side_effect=replies):
+            text, _ = mission_librarian.converse(item, post, child, '', '', meaning=meaning)
+        return text, steps
+
+    def test_project_hint_and_directory_are_not_evidence(self):
+        self.put('甲项/甲文.md', '七米，参考 [[乙文]]', LEADS, number=11)
+        self.put('乙项/乙文.md', '乙正文', number=22)
+        for calls in ((), (('ls', {}),), (('ls', dict(path='甲项')),)):
+            text, steps = self.ask('资料 999', '甲项', *calls)
+            self.assertIn('不知道', text)
+            self.assertEqual({tuple(ref) for step in steps if step.get('context') for ref in step['refs']},
+                             {('doc', 11), ('doc', 22)})
+            self.assertFalse(any(step['refs'] for step in steps if not step.get('context')))
+        text, steps = self.ask('资料 999', '甲项', ('read', dict(ref='资料 11')))
+        self.assertIn('[资料 11]', text)
+        self.assertEqual([step['refs'] for step in steps if step['say']], [[['doc', 11]]])
+
+    def test_filtered_table_reports_choices_separately_from_rows(self):
+        self.put('盘点/甲.md', f'---\nstatus: {SECRET}\n---\n甲正文', LEADS, number=10)
+        self.put('盘点/乙.md', '---\nstatus: 校对中\n尺寸: 七米\n---\n乙正文', LEADS, number=11)
+        text, steps = self.ask('资料 999', '盘点', ('table', dict(where=['status:校对中'])))
+        self.assertIn('七米', text)
+        self.assertEqual([tuple(ref) for step in steps if step.get('context') for ref in step['refs']], [('doc', 10)])
+        self.assertEqual([tuple(ref) for step in steps if not step.get('context') for ref in step['refs']], [('doc', 11)])
+
+    def test_no_body_or_only_filter_choices_cannot_support_an_answer(self):
+        self.put('盘点/空白.md', '', LEADS, number=11)
+        self.put('盘点/资料.md', '---\nstatus: 校对中\n---\n正文', LEADS, number=12)
+        for call in (('read', dict(ref='资料 11')), ('table', dict(where=['status:没有']))):
+            text, steps = self.ask('资料 11', '盘点', call)
+            self.assertIn('不知道', text)
+            self.assertTrue(any(step.get('context') for step in steps))
+
+    def test_vector_retry_does_not_look_up_a_partial_number(self):
+        self.put('盘点/前缀.md', '无关', number=12)
+        model = Vectors()
+        text, steps = self.ask('背景说明。' * 39 + '资料 123', meaning=model)
+        self.assertIn('不知道', text)
+        self.assertFalse(any(step['refs'] for step in steps))
+        self.assertEqual(model.sent, [])
+        self.assertEqual(mission_find.vector_queries(['设备' * 120, '资料 12']), ['设备' * 100, '资料 12'])
+
+    def test_large_directory_is_reported_in_bounded_batches(self):
+        shelf = self.shelf()
+        shelf.items = [mission_find.Item(ref=('doc', n), project='盘点', room=ALL, path=f'盘点/{n}.md', text='正文')
+                       for n in range(1, 1003)]
+        text, steps = self.ask('资料 9999', '', ('ls', {}), shelf=shelf)
+        self.assertIn('不知道', text)
+        self.assertEqual(sum(bool(step['say']) for step in steps), 1)
+        self.assertTrue(all(len(step['refs']) <= 1000 for step in steps))
+        self.assertEqual({tuple(ref) for step in steps if step.get('context') for ref in step['refs']},
+                         {item['ref'] for item in shelf.items})
+
+
 class LibrarianTest(Fixture):
     """从取问题到交回答：网站是假的，记下每一步。"""
     def setUp(self):
@@ -616,6 +895,33 @@ class LibrarianTest(Fixture):
         self.assertIn('没有这个工具', results[2])
         self.assertIn('不是合法的 JSON', results[3])
         self.assertIn('一次最多查 4 样', results[4])
+
+    def test_no_example_number_or_unsupported_answer(self):
+        self.ask(dict(content='我猜这台机器是七米。'), question='资料 765', project='')
+        sent = self.server.seen[0]
+        for part in (sent['messages'][0]['content'], json.dumps(sent['tools'], ensure_ascii=False),
+                     mission_find.read(self.shelf(), '没找到')[0]):
+            self.assertNotRegex(part, r'(资料|任务|寄合|手帳) #?\d+')
+        self.assertIn('我不知道', self.posted('answer')[0]['answer'])
+        self.assertNotIn('七米', self.posted('answer')[0]['answer'])
+
+    def test_follow_up_needs_a_source_from_this_turn(self):
+        history = [dict(question='以前怎么说的？', answer='只有试用记录 [资料 1]')]
+        self.ask(dict(content='我猜永久使用'), question='资料 765 的有效期呢？', project='', before=history)
+        self.assertEqual(self.posted('step')[0]['did'][0]['refs'], [])
+        self.assertIn('我不知道', self.posted('answer')[0]['answer'])
+        self.assertNotIn('永久使用', self.posted('answer')[0]['answer'])
+
+    def test_current_read_after_a_plan_is_reported(self):
+        self.task(73, '托盘尺寸收集', body='初稿说还没有上传')
+        self.ask(wants(('read', dict(ref='资料 1'))), dict(content='本轮已读到 42 厘米 [资料 1]'),
+                 question='资料 1 现在能读吗', before=[dict(question='上传了吗', answer='待上传 [任务 73]')])
+        current = self.server.seen[-1]['messages']
+        self.assertIn('历史记录', current[-3]['content'])
+        self.assertIn('本轮可读的资料正文', current[-3]['content'])
+        self.assertIn('42 厘米', current[-1]['content'])
+        self.assertEqual(self.posted('step')[-1]['did'][0]['refs'], [['doc', 1]])
+        self.assertEqual(self.posted('answer')[0]['answer'], '本轮已读到 42 厘米 [资料 1]')
 
     def test_meaning_goes_along_with_the_question(self):
         theirs = self.put('训练平台/踩过的坑.md', '报 OOM 时调小样本数。')

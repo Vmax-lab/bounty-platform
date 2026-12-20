@@ -2,6 +2,7 @@
 发布者发任务时从表里挑，表里没有的也可以写一个新的，它会自动加进来，之后团队成员可以整理。
 大家选「想做的方向」时只能从这张表里点，不用自己想该输入什么。"""
 from .db import connect
+from .teams import can_take
 from .private import see
 from .service import InvalidAction, now, parse_tags
 
@@ -10,14 +11,14 @@ NOTE_LIMIT = 40
 
 def listing(db, viewer=None):
     """The team's tags in the admin's order, with a note and how much each is used."""
-    ts, seen = now(), see(db, viewer)
+    seen = see(db, viewer)
     return [dict(row) for row in db.execute(f'''SELECT o.name,o.note,o.position,
             (SELECT COUNT(*) FROM task_tags x JOIN tasks t ON t.id=x.task_id
-             WHERE x.tag=o.name AND t.deleted_at IS NULL AND t.status='open' AND t.deadline>? AND {seen}) open,
+             WHERE x.tag=o.name AND t.status='open' AND {can_take(viewer)} AND {seen}) open,
             (SELECT COUNT(*) FROM task_tags x JOIN tasks t ON t.id=x.task_id
              WHERE x.tag=o.name AND t.deleted_at IS NULL AND {seen}) used,
             (SELECT COUNT(*) FROM interests i WHERE i.tag=o.name) fans
-        FROM org_tags o ORDER BY o.position,o.name''', (ts,))]
+        FROM org_tags o ORDER BY o.position,o.name''')]
 
 
 def names(db):

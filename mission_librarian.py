@@ -16,6 +16,7 @@ import http.client
 import io
 import ipaddress
 import json
+import math
 import posixpath
 import re
 import shutil
@@ -121,10 +122,12 @@ class Meaning:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 rows = sorted(json.loads(response.read())['data'], key=lambda row: row['index'])
             vectors = [[float(x) for x in row['embedding'][:1024]] for row in rows]
-        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError, http.client.HTTPException) as error:
             raise ModelError(f'向量模型没有正常回答：{type(error).__name__}') from error
         if len(vectors) != len(texts) or any(len(vector) < 128 for vector in vectors):
             raise ModelError('向量模型返回的数目不对。')
+        if any(not all(map(math.isfinite, vector)) for vector in vectors):
+            raise ModelError('向量模型返回了无效数值。')
         pack = lambda vector, top: bytes(round(x / top * 127) & 255 for x in vector)
         return [base64.b64encode(pack(vector, max(map(abs, vector)) or 1)).decode('ascii') for vector in vectors]
 
@@ -152,29 +155,53 @@ def converse(item, call, child, url, model, think=False, budget=90000, meaning=N
     """一个问题从头到尾；返回 (回答, 查了几轮)。child 是只看得见提问的人那几个房间的子进程。"""
     question, project, rounds, tools = item['question'], item.get('project') or '', 0, mission_find.TOOLS
 
+    reported, has_source = set(), False
+
+    def post(did):
+        return call('POST', f'/asks/{item["id"]}/step', dict(turn=item['turn'], did=did))['data']['more']
+
     def report(found):
         """查了什么、用到了哪几份，马上报给网站；返回还能不能再查。"""
-        return call('POST', f'/asks/{item["id"]}/step', dict(turn=item['turn'], did=[dict(say=one['say'], refs=one['refs']) for one in found]))['data']['more']
+        nonlocal has_source
+        did = [dict(say=one['say'], refs=one['evidence']) for one in found]
+        has_source = has_source or any(step['refs'] for step in did)
+        reported.update(tuple(ref) for step in did for ref in step['refs'])
+        context = {tuple(ref) for one in found for ref in one['refs']} - reported
+        if context:
+            did.append(dict(say='', refs=sorted(context), context=True))
+            reported.update(context)
+        # 一组最多 1000 份。大目录分批静默登记，工具的轮次只算一次。
+        for step in did:
+            refs = step['refs']
+            for at in range(1000, len(refs), 1000):
+                post([dict(step, say='', refs=refs[at:at + 1000])])
+            step['refs'] = refs[:1000]
+        return post(did)
 
     first = [child.open(question, project)]
     seed = first[0]['text']
-    if codes := meaning and meaning.of([question[:200]]):   # 先按字搜过一遍，这里补一遍按意思的
-        first.append(dict(child.use('find', dict(queries=[question[:200]], project=project), codes), say=''))
+    if codes := meaning and meaning.of(mission_find.vector_queries([question])):   # 先按字搜过一遍，这里补一遍按意思的
+        first.append(child.use('find', dict(queries=[question], project=project), codes))
         seed += f'\n\n连同按意思找的又搜了一遍：\n\n{first[1]["text"]}'
-    report([dict(say='', refs=[ref for one in first for ref in one['refs']])])
+    report([dict(say='', refs=[ref for one in first for ref in one['refs']],
+                 evidence=[ref for one in first for ref in one['evidence']])])
     messages = [dict(role='system', content=mission_find.RULES.format(today=item.get('today') or time.strftime('%Y-%m-%d')))]
     for old in item.get('before') or []:
         messages += [dict(role='user', content=old['question']), dict(role='assistant', content=old['answer'])]
     scope = f'（问的是项目「{project}」）' if project else ''
+    if item.get('before'):
+        scope += '（前面的回答是历史记录，涉及现状请重查本轮可见的原文。）'
     messages.append(dict(role='user', content=f'{question}{scope}\n\n---\n{seed}'))
     while True:
         text, calls = complete(url, model, fit(messages, budget), tools, think)
         if not calls:
+            if not has_source:
+                return '在这次能查到的内容里没有找到依据，我不知道。', rounds
             return text, rounds
         if not tools:
             raise ModelError('模型不停地要查东西，没有给出回答。')
         found = [look(child, one['function'], meaning) if index < mission_find.CALLS else
-                 dict(text=f'一次最多查 {mission_find.CALLS} 样，这一样没查。', refs=[], say='') for index, one in enumerate(calls)]
+                 dict(text=f'一次最多查 {mission_find.CALLS} 样，这一样没查。', refs=[], evidence=[], say='') for index, one in enumerate(calls)]
         rounds += 1
         more = report(found) and rounds < mission_find.ROUNDS
         messages.append(dict(role='assistant', content=text, tool_calls=calls))
@@ -189,7 +216,8 @@ def look(child, wanted, meaning):
     codes = None
     if meaning and wanted['name'] == 'find':
         try:
-            codes = meaning.of(mission_find.asked(mission_find.parse(wanted['arguments'])))
+            queries = mission_find.asked(mission_find.parse(wanted['arguments']))
+            codes = meaning.of(mission_find.vector_queries(queries))
         except ValueError:
             pass
     return child.use(wanted['name'], wanted['arguments'], codes)

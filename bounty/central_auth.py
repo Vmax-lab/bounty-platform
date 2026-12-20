@@ -12,6 +12,15 @@ from team_accounts import TeamAccounts, AccountError, COOKIE_SECONDS, IDLE_MS, T
 from .db import connect
 
 
+# One rule for login and current membership. A local profile may outlive either.
+_GRANTED = """FROM accounts a
+    JOIN identity_users i ON i.id=a.id
+    JOIN identity_access g ON g.user_id=a.id AND g.app_id='mission'
+    WHERE a.enabled=1 AND g.allowed=1 AND (g.expires IS NULL OR g.expires>?)"""
+_PROFILE = """INSERT INTO users(name,password,identity_id) VALUES(?,'!',?)
+    ON CONFLICT(identity_id) DO UPDATE SET name=excluded.name WHERE users.name<>excluded.name"""
+
+
 class CentralAccounts(TeamAccounts):
     def __init__(self, path):
         super().__init__(path)
@@ -34,12 +43,21 @@ class CentralAccounts(TeamAccounts):
     @staticmethod
     def access(db, user_id):
         CentralAccounts.check_fresh(db)
-        now = time.time()
-        access = db.execute("SELECT * FROM identity_access WHERE user_id=? AND app_id='mission'", (user_id,)).fetchone()
-        identity = db.execute('SELECT * FROM identity_users WHERE id=?', (user_id,)).fetchone()
-        if not identity or not access or not access['allowed'] or access['expires'] is not None and access['expires'] <= now:
-            return None
-        return identity
+        return db.execute('SELECT i.* ' + _GRANTED + ' AND a.id=?', (time.time(), user_id)).fetchone()
+
+    def roster(self, db):
+        """Provision only current members. Never relink by name or delete historical owners."""
+        with self.connection() as directory:
+            directory.execute('BEGIN')
+            self.check_fresh(directory)
+            granted = dict(directory.execute('SELECT a.id,a.name ' + _GRANTED, (time.time(),)))
+        existing = dict(db.execute('SELECT identity_id,name FROM users WHERE identity_id IS NOT NULL'))
+        changes = [(name, key) for key, name in granted.items() if existing.get(key) != name]
+        if changes:
+            db.executemany(_PROFILE, changes)
+        return [dict(id=row['id'], name=row['name']) for row in
+                db.execute('SELECT id,name,identity_id FROM users ORDER BY name,id')
+                if row['identity_id'] in granted]
 
     def oidc_login(self, claims):
         with self.connection(write=True) as db:
@@ -92,6 +110,7 @@ def install(app, accounts_path, config_path):
                       SESSION_COOKIE_SECURE=secure, SESSION_COOKIE_DOMAIN=None, SESSION_COOKIE_SAMESITE='Lax')
     accounts = CentralAccounts(config.get('projectionDatabase') or accounts_path)
     app.extensions['team_accounts'] = accounts
+    app.extensions['mission_roster'] = accounts.roster
     _profiles(app.config['DATABASE'])
     oauth = OAuth(app)
     client = oauth.register('central', client_id=config['clientId'], client_secret=config['clientSecret'],
@@ -100,8 +119,7 @@ def install(app, accounts_path, config_path):
 
     def profile(identity):
         with connect(app.config['DATABASE'], write=True) as db:
-            db.execute("INSERT OR IGNORE INTO users(name,password,identity_id) VALUES(?,'!',?)", (identity['name'], identity['id']))
-            db.execute('UPDATE users SET name=? WHERE identity_id=?', (identity['name'], identity['id']))
+            db.execute(_PROFILE, (identity['name'], identity['id']))
             return db.execute('SELECT id,name FROM users WHERE identity_id=?', (identity['id'],)).fetchone()
 
     def cli_principal(token):

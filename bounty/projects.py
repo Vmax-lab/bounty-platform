@@ -3,7 +3,7 @@
 谁能看是整个项目的事：给项目发第一个大任务时定，之后在大任务或项目页上改，任务、分工、讨论和资料一起变（见 private.py）。"""
 
 from . import private, teams
-from .db import connect
+from .db import connect, roster
 from .service import InvalidAction, list_tags, now, pick_people
 
 
@@ -74,7 +74,7 @@ def board(db, viewer, name=None, *, picks=(), filtered=False, mode='all'):
             r.project root_project,r.title big_title,r.owner_id lead,r.status root_status,u.name owner_name,
             (r.status<>'done' AND r.deadline<=:ts) archived,
             EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=:me) member,
-            CASE WHEN t.status IN ('open','active') THEN {teams.CAN_TAKE} ELSE 0 END available
+            CASE WHEN t.status IN ('open','active') THEN {teams.can_take(viewer)} ELSE 0 END available
         FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id) JOIN users u ON u.id=t.owner_id
         WHERE t.deleted_at IS NULL AND r.deleted_at IS NULL AND {scope} AND {private.see(db, viewer)}
         ORDER BY t.deadline,t.id''', params)]
@@ -86,6 +86,7 @@ def board(db, viewer, name=None, *, picks=(), filtered=False, mode='all'):
         t['check'] = t['status'] == 'review' and viewer in (t['owner_id'], t['lead'])
         t['retired'] = bool(t['parent_id']) and t['root_status'] == 'done' and t['status'] == 'open'
         t['late'] = t['deadline'] <= params['ts'] and t['status'] != 'done' and not t['retired']
+        t['overdue'] = t['late']
         t['join'] = t['available'] and not t['member'] and not t['archived']
         t['pick'] = t['id'] in rank and t['join']
         t['priority'] = (t['archived'], t['root_status'] == 'done', rank.get(t['id'], len(rank)),
@@ -339,7 +340,7 @@ def about(db, viewer, name):
     if inside is not None and viewer not in inside:
         return dict(name=name, private=True, member=False, people=[], can_change=False, keepers=[])
     fixed = _heads(db) | _doers(db, name)
-    people = [dict(id=row['id'], name=row['name'], fixed=row['id'] in fixed) for row in db.execute('SELECT id,name FROM users ORDER BY name')
+    people = [dict(id=row['id'], name=row['name'], fixed=row['id'] in fixed) for row in roster(db)
               if inside is not None and row['id'] in inside]
     return dict(name=name, private=inside is not None, member=True, people=people, can_change=runs(db, viewer, name), keepers=private.keepers(db, name), was=_spell(inside))
 

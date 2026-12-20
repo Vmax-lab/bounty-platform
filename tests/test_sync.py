@@ -1903,6 +1903,25 @@ class CommandTest(Fixture):
         self.run_cli('vault', 'sync', folder, '--at', at or project, '--yes')
         return big['id'], folder
 
+    def test_delegated_create_and_split_carry_notes_once_but_calendar_does_not(self):
+        _, folder = self.carrying('清单.md')
+        save(folder / '清单.md', '更新清单')
+        root = self.run_cli('task', 'create', '--kind', 'team', '--assignee', WORKER,
+                            '--title', '准备会场', '--project', '仓库', '--tag', '讲解',
+                            '--deadline', self.data['deadline'], '--requirements', '交清单')
+        self.assertEqual([m['id'] for m in root['members']], [WORKER])
+        self.assertEqual(root['notes']['sent'], 1)
+        save(folder / '场地.md', '今天量了场地')
+        piece = self.run_cli('task', 'split', root['id'], '--member', WORKER, '--title', '量高度',
+                             '--tag', '讲解', '--kind', 'light-normal', '--body', '记录')
+        self.assertEqual([m['id'] for m in piece['members']], [WORKER])
+        self.assertEqual(piece['notes']['sent'], 1)
+        save(folder / '尺寸.md', '高度为三米')
+        self.assertNotIn('notes', self.run_cli('task', 'calendar', '--project', '仓库'))
+        self.assertNotIn('仓库/尺寸', self.titles())
+        result = self.run_cli('note', '测量完成', '--task', piece['id'])
+        self.assertEqual(result['notes']['sent'], 1)
+
     def test_the_task_is_done_whatever_happens_to_the_notes(self):
         big, folder = self.carrying('尺寸.md')
         store = self.base / f'{OWNER}.d' / 'library.json'

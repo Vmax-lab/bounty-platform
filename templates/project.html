@@ -9,7 +9,8 @@
 {% block content %}
 <div class="wrap m project-page">
   <div class="project-top"><nav class="trail" aria-label="当前位置"><a href="{{ url_for('index') }}#need">{{ icon('back') }}发现</a><span>项目</span></nav>
-    {% if project.name %}<a class="btn btn-line btn-sm" href="{{ url_for('library.board', project=project.name) }}">{{ icon('book') }}资料</a>{% endif %}
+    {% if project.name %}<a class="btn btn-line btn-sm" href="{{ url_for('index', cal='month', project=project.name) }}">{{ icon('calendar') }}日历</a>
+    <a class="btn btn-line btn-sm" href="{{ url_for('library.board', project=project.name) }}">{{ icon('book') }}资料</a>{% endif %}
     {% if not level or level.member %}<a class="btn btn-line btn-sm" href="{{ url_for('new_task', kind='team', project=project.name) }}">{{ icon('plus') }}发大任务</a>{% endif %}
   </div>
   {{ panorama(project, true) }}

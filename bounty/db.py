@@ -383,6 +383,14 @@ CREATE INDEX IF NOT EXISTS attachments_by_doc ON attachments(doc_id);
 
 
 
+def roster(db, *, exclude=None):
+    """Current members for new work. Historical lookups still use users by ID."""
+    from flask import current_app, has_app_context
+    directory = current_app.extensions.get('mission_roster') if has_app_context() else None
+    people = directory(db) if directory else db.execute('SELECT id,name FROM users ORDER BY name,id')
+    return [dict(person) for person in people if person['id'] != exclude]
+
+
 @contextmanager
 def connect(path, write=False):
     db = sqlite3.connect(path, timeout=10)

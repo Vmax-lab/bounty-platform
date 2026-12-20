@@ -730,7 +730,7 @@ class UpkeepTest(Fixture):
         self.assertTrue(all(len(row) == 5 for row in self.machine('/vault/list')['entries']))
 
     def test_the_written_way_back_really_works(self):
-        notes = (Path(__file__).parents[1] / 'deploy/README.md').read_text(encoding='utf-8').split('## 升级到 0.9.0')[1]
+        notes = (Path(__file__).parents[1] / 'deploy/README.md').read_text(encoding='utf-8').split('## 升级到 0.10.0')[1]
         task, _, doc_id = self.file(text='字' * 9000, project='仓库盘点')
         self.split(doc_id, '私密的')
         self.make_private(task)

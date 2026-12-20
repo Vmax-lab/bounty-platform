@@ -2,6 +2,7 @@
 {% from 'components/icon.html' import icon %}
 {% from 'components/medal.html' import medal %}
 {% from 'components/ui.html' import big_tag, csrf %}
+{% from 'components/plain.html' import purge_menu %}
 {% from 'components/sections.html' import tabs with context %}
 {% block title %}回收站 · 結 YUI{% endblock %}
 {% block body_class %}page-mine page-trash{% endblock %}
@@ -34,7 +35,7 @@
       </a>
       <div class="trash-ops">
         <form method="post" action="{{ url_for('archive.restore_task', task_id=task.id) }}">{{ csrf() }}<button class="btn btn-line btn-sm">{{ icon('undo') }}恢复</button></form>
-        <form method="post" action="{{ url_for('archive.purge_task', task_id=task.id) }}">{{ csrf() }}<button class="btn btn-danger btn-sm">{{ icon('trash') }}彻底删除</button></form>
+        {{ purge_menu(task) }}
       </div>
     </div>
     {% endfor %}

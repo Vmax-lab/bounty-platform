@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from .honors import MEDALS, medal_key
 from .private import see
 from .service import WORK_LOG, is_cold, now, plain_title, waited_days
-from .teams import CAN_TAKE
+from .teams import can_take, SQL_NOW
 
 
 def _parse(value):
@@ -16,12 +16,12 @@ def _parse(value):
 def open_tasks(db, user_id):
     """What this user could take on right now: small tasks, shares of a running big task that nobody has taken,
     and big tasks that still have room for them."""
-    return db.execute(f'''SELECT t.*,u.name owner_name,p.title big_title,
+    return db.execute(f'''SELECT t.*,u.name owner_name,p.title big_title,t.deadline<={SQL_NOW} overdue,
             (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people
         FROM tasks t JOIN users u ON u.id=t.owner_id LEFT JOIN tasks p ON p.id=t.parent_id
-        WHERE {CAN_TAKE} AND {see(db, user_id)} AND t.owner_id<>? AND t.deadline>?
+        WHERE {can_take(user_id)} AND {see(db, user_id)} AND t.owner_id<>?
           AND NOT EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=?)
-        ORDER BY t.deadline,t.id''', (user_id, now(), user_id)).fetchall()
+        ORDER BY t.deadline,t.id''', (user_id, user_id)).fetchall()
 
 
 def earned_keys(db, user_id):
@@ -187,7 +187,7 @@ def due_text(left):
 def directions(db, chosen=(), viewer=None):
     """What the direction picker offers: the team's own tag list (in the admin's order, with their notes),
     each with how many open tasks carry it and one example."""
-    rows = db.execute(f"SELECT id,title FROM tasks t WHERE {CAN_TAKE} AND {see(db, viewer)} ORDER BY created_at DESC,id DESC").fetchall()
+    rows = db.execute(f"SELECT id,title FROM tasks t WHERE {can_take(viewer)} AND {see(db, viewer)} ORDER BY created_at DESC,id DESC").fetchall()
     tags_of = tags_by_task(db, [row['id'] for row in rows])
     count, example = Counter(), {}
     for row in rows:

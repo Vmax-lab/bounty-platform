@@ -55,6 +55,83 @@ class Fixture(unittest.TestCase):
 
 
 class APITest(Fixture):
+    def test_calendar_uses_local_deadlines_including_dst_and_empty_days(self):
+        path = '/tasks/calendar?date=2026-03-08&tz=America/Los_Angeles'
+        # Spring forward. The local day runs from 08:00Z until 07:00Z, end excluded.
+        with connect(self.path, write=True) as db:
+            for at in ('2026-03-08T07:59:59', '2026-03-08T08:00:00', '2026-03-09T06:59:59', '2026-03-09T07:00:00'):
+                db.execute("""INSERT INTO tasks(title,description,category,importance,urgency,deadline,requirements,owner_id,created_at)
+                    VALUES ('到期','','代码','light','normal',?,'',1,'2025-01-01T00:00:00+00:00')""", (at + '+00:00',))
+        with patch('bounty.agenda.now', return_value='2026-03-08T08:00:00+00:00'):
+            day = self.call(path + '&view=day')
+        self.assertEqual([item['id'] for item in day['items']], [2, 3])
+        self.assertEqual([item['local_deadline'][-6:] for item in day['items']], ['-08:00', '-07:00'])
+        self.assertEqual(day['days'], [dict(date='2026-03-08', total=2, open=2, active=0, review=0, done=0, overdue=1)])
+        week = self.call(path)
+        self.assertEqual((week['start'], week['end'], len(week['days']), week['total']), ('2026-03-02', '2026-03-09', 7, 3))
+        month = self.call('/tasks/calendar?view=month&date=2028-02-29')
+        self.assertEqual((len(month['days']), month['end'], month['total']), (29, '2028-03-01', 0))
+        week = self.call('/tasks/calendar?date=2027-01-01')
+        self.assertEqual((week['start'], week['end']), ('2026-12-28', '2027-01-04'))
+
+    def test_calendar_uses_root_project_and_current_assignments_without_leaking_counts(self):
+        path = '/tasks/calendar?view=day&date=2099-01-01&tz=Asia/Shanghai'
+        task = self.call('/tasks', data=dict(self.data, deadline='2098-12-31T16:00:00Z', project='新项目',
+                                             private=True, kind='team', assignee=2, members=[2]), status=201)
+        tid = task['id']
+        self.assertEqual([m['id'] for m in task['members']], [2])
+        piece = dict(title='写测试', tag='讲解', kind='standard-normal', members=[2, 2])
+        for bad in ([3], [1], [2, 3], [999], '2'):
+            self.call(f'/tasks/{tid}/pieces', data=dict(piece, members=bad), status=400)
+        sub = self.call(f'/tasks/{tid}/pieces', data=piece, status=201)
+        self.assertEqual((sub['status'], sub['deadline']), ('active', task['deadline']))
+        self.assertEqual([e['kind'] for e in sub['events']], ['assign'])
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE tasks SET project='旧项目' WHERE parent_id=?", (tid,))
+        filtered = path + '&project=新项目&assignee_id=2&tag=讲解'
+        result = self.call(filtered + '&mine=1', uid=2)
+        self.assertEqual((result['total'], result['days'][0]['active']), (2, 2))
+        self.assertEqual([r['project'] for r in result['items']], ['新项目', '新项目'])
+        self.assertEqual(self.call(filtered + f'&parent_id={tid}&q=测试')['total'], 1)
+        self.assertEqual(self.call('/tasks?project=新项目')['total'], 1)
+        self.assertEqual(self.call(filtered, uid=3)['days'][0]['total'], 0)
+        self.assertEqual(self.call(path, uid=3)['items'], [])
+        self.call(f'/tasks/{tid}/extensions/push', data=dict(deadline='2099-01-02T00:00:00Z', body='改期'))
+        self.assertEqual([r['id'] for r in self.call(path)['items']], [sub['id']])
+        self.assertEqual(self.call(path.replace('01-01', '01-02'))['total'], 1)
+        from bounty import archive
+        archive.soft_delete(self.path, tid, 1)
+        self.assertEqual(self.call(path)['total'], 0)
+
+    def test_calendar_counts_the_entire_period_while_paging_and_respects_archive(self):
+        with connect(self.path, write=True) as db:
+            db.executemany("""INSERT INTO tasks(title,description,category,importance,urgency,deadline,requirements,owner_id,created_at,status)
+                VALUES ('同一天','','代码','light','normal','2020-01-01T00:00:00+00:00','',1,'2019-01-01T00:00:00+00:00',?)""",
+                           [('open',)] * 100 + [('review',), ('done',)])
+        path = '/tasks/calendar?view=day&date=2020-01-01&tz=UTC&limit=100'
+        first, last = self.call(path), self.call(path + '&offset=100')
+        self.assertEqual((first['total'], first['next_offset'], last['next_offset']), (102, 100, None))
+        self.assertEqual([i['id'] for i in first['items'] + last['items']], list(range(1, 103)))
+        self.assertEqual(first['days'], last['days'])
+        self.assertEqual(first['days'][0]['overdue'], 101)
+        self.assertEqual(self.call(path + '&archived=0')['total'], 1)
+        self.assertEqual(self.call(path + '&archived=1&status=review')['total'], 1)
+        self.assertEqual(self.call(path + '&mine=1', uid=2)['total'], 0)
+
+    def test_calendar_web_login_and_bearer_stay_separate_and_validate_inputs(self):
+        path = '/tasks/calendar?view=day&date=2099-01-01'
+        self.assertEqual(self.api.get(path).status_code, 401)
+        self.assertEqual(self.browser.get('/api/v1' + path).status_code, 401)
+        self.browser.set_cookie('tz', 'America%2FLos_Angeles')
+        response = self.browser.get(path)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.assertEqual(response.json['data']['tz'], 'America/Los_Angeles')
+        self.assertEqual(response.json, dict(ok=True, data=self.call(path + '&tz=America/Los_Angeles', uid=3)))
+        for query in ('date=2027-02-29', 'date=9999-12-31', 'date=20270101', 'view=year', 'tz=Other/Zone',
+                      'mine=5', 'limit=101', 'offset=-1', 'archived=bad', 'status=oops', 'parent_id=bad'):
+            self.call('/tasks/calendar?' + query, status=400)
+        self.assertEqual(self.browser.get('/tasks/calendar?view=bad').status_code, 400)
+
     def test_activity_filters_private_tasks_pieces_and_topics_without_marking_read(self):
         project = '小组_%'
         path = '/activity?project=小组_%25'
@@ -247,6 +324,34 @@ class CLITest(Fixture):
                 patch('sys.stdin', io.StringIO(stdin)), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = main(['--server', self.url, '--config', str(self.config), *args, '--json'])
         return code, json.loads(out.getvalue()), err.getvalue()
+
+    def test_calendar_cli_with_team_and_assigned_share(self):
+        def run(*args):
+            code, result, _ = self.command('task', *args, token=self.tokens[1])
+            self.assertEqual(code, 0, result)
+            return result['data']
+        task = run('create', '--kind', 'team', '--title', '整理', '--tag', '讲解', '--project', '故事 & 书',
+                   '--assignee', '2', '--member', '3', '--deadline', '2099-01-01T18:00:00+08:00', '--requirements', '文档')
+        self.assertEqual(sorted(m['id'] for m in task['members']), [2, 3])
+        piece = run('split', str(task['id']), '--title', '图表', '--tag', '讲解', '--kind', 'standard-normal', '--member', '2')
+        result = run('calendar', '--date', '2099-01-01', '--view', 'month', '--tz', 'Asia/Shanghai', '--mine',
+                     '--project', '故事 & 书', '--assignee-id', '2', '--parent-id', str(task['id']))
+        self.assertEqual([r['id'] for r in result['items']], [piece['id']])
+        from mission_cli import display
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            display(dict(ok=True, data=result), False)
+        for expected in ('2099-01-01', '18:00', '故事 & 书', '图表', 'worker', '进行中'):
+            self.assertIn(expected, out.getvalue())
+
+    def test_older_server_cannot_silently_drop_split_assignment(self):
+        with patch.object(Client, 'call', return_value=dict(ok=True, data=dict(id=83, members=[]))) as send:
+            code, result, _ = self.command('task', 'split', '12', '--title', '图表', '--tag', '讲解',
+                                           '--kind', 'standard-normal', '--assignee', '2', token=self.tokens[1])
+        self.assertEqual((code, result['error']['code']), (4, 'assignment_missing'))
+        self.assertIn('#83', result['error']['message'])
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(send.call_args.args[2]['members'], [2])
 
     def test_activity_from_cli(self):
         project = '算法 & 数据'
