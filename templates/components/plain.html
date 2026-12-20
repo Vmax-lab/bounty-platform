@@ -22,6 +22,12 @@
 </div>
 {%- endmacro %}
 
+{# 回收站里的「更多」：彻底删除收不回来，不和「恢复」并排放 #}
+{% macro purge_menu(task) -%}
+<details class="row-more"><summary class="btn btn-line btn-sm" aria-label="更多：{{ plain_title(task) }}">更多{{ icon('down') }}</summary>
+  <form class="row-menu" method="post" action="{{ url_for('archive.purge_task', task_id=task.id) }}">{{ csrf() }}<button>{{ icon('trash') }}<span>彻底删除<small>马上删，找不回来</small></span></button></form></details>
+{%- endmacro %}
+
 {# 一张任务海报：上面是这件事的构图（点＝半天、线＝一两天、面＝一周），下面一句话。首页「缺人手」、找任务和归档都用它 #}
 {% macro need_card(task, hide=false, i=0) -%}
 {%- set left = due_label(task.deadline) -%}{%- set team = task.kind == 'team' -%}{%- set look = big_field(task) -%}{%- set key = medal_key(task) -%}
@@ -33,8 +39,8 @@
   {{ medal(key, 'need-medal', label='做完得「' ~ medals[key].name ~ '」') }}
   <h3>{{ plain_title(task) }}</h3>
   <p class="need-of">{% if team %}大任务 · {{ task.people or 0 }} 人在做{% elif task.big_title %}{{ task.big_title|crumb }}{% elif task.project %}{{ task.project }}{% endif %}</p>
-  <footer>{{ ava(task.owner_name, task.owner_id) }}<span>{% if task.status == 'done' %}做完了{% elif task.status == 'review' %}等验收{% else %}{{ effort_labels[task.importance] }} · <span class="{{ 'soon' if left[1] }}">{{ left[0] }}</span>{% if not team and task.people %} · {{ task.people }} 人在做{% endif %}{% endif %}</span>
-    {% if task.member %}<small class="in">你在做</small>{% elif task.status in ('open', 'active') and left[0] != '已截止' %}<form method="post" action="{{ url_for('task_action', task_id=task.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-sm{{ ' btn-line' if task.people }}">{{ '一起做' if task.people or team else '我来' }}</button></form>{% endif %}</footer>
+  <footer>{{ ava(task.owner_name, task.owner_id) }}<span>{% if task.status == 'done' %}做完了{% elif task.status == 'review' %}等验收{% else %}{{ effort_labels[task.importance] }} · <span class="{{ 'soon' if left[1] }}">{{ '已过期' if task.overdue else left[0] }}</span>{% if not team and task.people %} · {{ task.people }} 人在做{% endif %}{% endif %}</span>
+    {% if task.member %}<small class="in">你在做</small>{% elif task.status in ('open', 'active') and (task.available if task.available is defined else left[0] != '已截止') %}<form method="post" action="{{ url_for('task_action', task_id=task.id, action='join') }}" data-quick-claim>{{ csrf() }}<button class="btn btn-sm{{ ' btn-line' if task.people }}">{{ '一起做' if task.people or team else '我来' }}</button></form>{% endif %}</footer>
 </article>
 {%- endmacro %}
 

@@ -1,4 +1,5 @@
-"""同秒删除、清理重试和可接的过期分工。"""
+"""同秒删除、清理重试和可接的过期分工，以及它们在页面上的样子。"""
+import re
 import sqlite3
 from unittest.mock import patch
 
@@ -107,3 +108,48 @@ class Review121(Fixture):
             self.assertIn(piece, [t['id'] for t in discover.open_tasks(db, 2)])
         with self.assertRaises(InvalidAction):
             act(self.path, piece, 3, 'join')
+
+
+class Review121Pages(Fixture):
+    def page(self, query, uid=1):
+        with self.browser.session_transaction() as session:
+            session['user_id'] = uid
+        return self.browser.get(query).text
+
+    def test_purge_is_behind_more(self):
+        made = self.call('/tasks', data=self.data, status=201)['id']
+        archive.soft_delete(self.path, made, 1)
+        for where in ('/tasks/trash', f'/tasks/{made}'):
+            html = self.page(where)
+            menu = re.search(r'<details class="row-more">.*?</details>', html, re.S)[0]
+            self.assertIn(f'/tasks/{made}/purge', menu)
+            self.assertEqual(html.count(f'/tasks/{made}/purge'), 1)
+            self.assertNotIn(f'/tasks/{made}/restore', menu)
+
+    def team(self, **options):
+        root = self.call('/tasks', data=dict(self.data, kind='team', project='分享', members=[2], join_self=True,
+                                             deadline='2099-01-01T12:00:00Z', **options), status=201)['id']
+        piece, = teams.split_many(self.path, root, 1, ['晚了的一份'], dict(tag='讲解', kind='light-normal', place='desk'))
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE tasks SET deadline='2001-01-01T12:00:00+00:00' WHERE id=?", (piece,))
+        return root, piece
+
+    def test_late_share_says_so_and_can_be_taken(self):
+        root, piece = self.team()
+        take = f'/tasks/{piece}/join'
+        html = self.page(f'/tasks/{root}', 3)
+        self.assertIn('已过期', html)
+        self.assertIn(take, html)
+        html = self.page('/?status=open&q=晚了', 3)
+        self.assertIn('已过期', html)
+        self.assertIn(take, html)
+        self.assertNotIn('已截止', html)
+
+    def test_full_team_offers_shares_to_its_crew_only(self):
+        root, piece = self.team(team_size=2)
+        self.assertNotIn(f'/tasks/{piece}/join', self.page(f'/tasks/{root}', 3))
+        self.assertIn(f'/tasks/{piece}/join', self.page(f'/tasks/{root}', 2))
+        self.assertIn('只有已经加入的人能接', self.page(f'/tasks/{root}', 3))
+        html = self.page(f'/tasks/{piece}', 3)
+        self.assertIn('大任务的人已经够了', html)
+        self.assertNotIn('已经截止，不再加人', html)

@@ -48,7 +48,7 @@
     <div class="p-crew{{ ' packed' if p.waiting and p.available and p.late }}">{% if p.members %}{{ faces(p.members, 4) }}<span>{{ p.members|length }} 人参与</span>{% endif %}
       {% if p.waiting %}<span class="waiting">{{ p.waiting }} 待验收</span>{% endif %}
       {% if p.available %}<span>{{ p.available }} 缺人</span>{% endif %}
-      {% if p.late %}<span class="late">{{ p.late }} 逾期</span>{% endif %}
+      {% if p.late %}<span class="late">{{ p.late }} 过期</span>{% endif %}
       {% if not p.units %}<span>{{ p.archived }} 件已归档</span>{% endif %}
     </div>
   </div>
@@ -66,7 +66,7 @@
 <div class="branch-line {{ t.status }}"{% if result or not preview or t.pick %} data-task="{{ t.id }}"{% endif %}>
   <a href="{{ link }}" class="line-name">{{ medal(medal_key(t)) }}<span><b>{% if t.kind == 'team' %}大任务 · {% endif %}{{ plain_title(t) }}{{ lock(t) }}</b>
     <small>{% if t.crew %}{{ t.crew|map(attribute='name')|join('、') }}{% elif t.people %}{{ t.people }} 人参与{% else %}{{ t.owner_name }} 发布{% endif %}
-      {% if cold_days(t) %} · 冷门 +20%{% endif %}{% if t.place %} · {{ places[t.place] }}{% endif %}{% if t.status != 'done' and not t.retired %} · <span{% if due[1] %} class="soon"{% endif %}>{{ due[0] }}</span>{% endif %}</small>
+      {% if cold_days(t) %} · 冷门 +20%{% endif %}{% if t.place %} · {{ places[t.place] }}{% endif %}{% if t.status != 'done' and not t.retired %} · <span{% if due[1] %} class="soon"{% endif %}>{{ '已过期' if t.overdue else due[0] }}</span>{% endif %}</small>
   </span></a>
   {% if join %}{{ take(t) }}
   {% else %}<a class="line-state" href="{{ link }}">{% if t.retired or (result and t.parent_id and t.root_status == 'done' and t.status == 'open') %}已收尾{% elif t.archived %}已归档{% elif t.status == 'open' and not t.available %}暂不认领{% elif t.check %}去验收{% elif t.member and t.status == 'active' %}交成果{% else %}{{ {'open':'待认领','active':'在做','review':'等验收','done':'已完成'}[t.status] }}{% endif %}{{ icon('arrow') }}</a>{% endif %}
