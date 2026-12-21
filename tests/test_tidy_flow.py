@@ -134,6 +134,7 @@ class Fixture(test_vault_flow.Fixture):
 
     def idle(self):
         with connect(self.path) as db:
+            db.execute('BEGIN')        # 三条在同一刻读：附件刚变成资料的那一下，分开读会两头都看不到
             return not ([row for row in tidy._queue(db) if row['tries'] < tidy.TRIES] or db.execute('SELECT 1 FROM asks WHERE answered_at IS NULL').fetchone()
                         or db.execute("SELECT 1 FROM attachments a LEFT JOIN tasks t ON t.id=a.task_id WHERE a.deleted_at IS NULL AND a.filing='waiting' AND COALESCE(t.private,0)=0").fetchone())
 
