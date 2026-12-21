@@ -113,9 +113,25 @@ mission task calendar --view day --date 2027-01-20 --limit 100 --offset 100 --js
 
 - 所选区间由 `view`、`date`、`today`、`tz`、`start` 和 `end` 表示，含起始日，不含结束日。
 - `total` 是整个区间的条数。`days` 包含每一天和空日，列出 `date`、`total`、`open`、`active`、`review`、`done` 和 `overdue`。过期数与未完成状态重叠。
-- `items` 按截止时刻和任务编号排序，返回 `date`、`deadline`、含偏移的 `local_deadline`、`parent_id`、`members`、`project`、`status`、`archived` 等任务摘要。每页默认 50 条，最多 100 条。按 `next_offset` 翻到 `null`，日期格数量直接取 `days`。
+- `items` 按截止时刻和任务编号排序，返回 `date`、`deadline`、含偏移的 `local_deadline`、`parent_id`、`big_title`、`members`、`project`、`status`、`overdue`、`archived` 等任务摘要。每页默认 50 条，最多 100 条。按 `next_offset` 翻到 `null`，日期格数量直接取 `days`。
 
 CLI 用 Bearer 凭据访问 `/api/v1/tasks/calendar`。网页用登录会话访问 `/tasks/calendar`，默认采用浏览器时区。两者返回相同结构，均需服务端支持。
+
+## 项目
+
+```bash
+mission project                                   # 看得到的项目，各有几个任务、几篇资料
+mission project 仓库盘点                           # 开工先看：谁能看、还开着的任务、资料；本机的笔记也顺手对好
+mission project 仓库盘点 --private --with 小满 老周   # 整个项目只给主负责人、在做的人和这两个人看
+mission project 仓库盘点 --with 小林                 # 再加一个人，原来的人还在；--without 去掉人
+mission project 仓库盘点 --public                  # 改回大家都能看
+```
+
+项目跟着大任务走。给新项目发的第一个大任务写了 `private`，整个项目就只给这些人看，之后的任务、分工、附件和资料都一样。已有的项目用上面的命令改，任务和资料一起变；能改的是主负责人和最早给它发大任务的人；主负责人、发布的和在做的人一直在里面，去不掉。返回的 `changed` 写着跟着变的有几个任务、几篇资料，加了谁、去掉了谁，和写过里面的资料、没在名单里所以看不到了的是谁。发布或改一个大任务时，项目里只有它，项目就跟着变，返回里会有 `whole_project`；不想这样就加 `--no-whole-project`，项目里还有别的、想一起变就加 `--whole-project`。外面的人看不到，也不能往里面发任务、写资料。自己另外选过人的任务、写明只给主负责人的资料比项目更窄，不跟着变。
+
+选人只列当前获授权的成员。撤权后不能登录、被新指定或被加入可见名单。历史署名和已保存的归属不删。未改名单时，恢复授权后按原编号保留原范围。明确重选并保存整份名单时，未选的额外成员移除，已有作者和参与者的归属不变。
+
+**笔记跟着任务走。** 一个项目在这台电脑上用 `mission vault sync` 对过一次文件夹，以后发任务、拆分工（包括指定成员）、记挂在任务上的非私密进展、交成果、提交、验收、收尾和写上下文时，改过的笔记会一起传，队友写的会一起拿回来，结果写在返回的 `notes` 里：`sent`、`fetched` 各几篇，`to` 是新传的给谁看，`left` 是没动的和原因（最多五篇，其余的数目在 `more`），`next` 是还没对过文件夹时要运行的命令。网断了会写明，下次接着传，不会重复。笔记没对成，任务那边照样算办好了，不要再写一遍。
 
 ## 发布和多人协作
 
@@ -161,7 +177,7 @@ mission task delete 15                                          # 移入回收�
 
 `brief` 是给人看的一句话，页面上先显示它：小任务和分工 40 字以内，说要做什么、做完是什么样；大任务 80 字以内，说这件事是干嘛的、现在缺什么。不带编号、代码名和路径。标题不超过 30 字时可以不写，超过就必须写。`place` 可选 `onsite`（要到现场）或 `desk`（在电脑前）。`description` 可以不填，背景、链接和细节放在这里。用命令行发的评论收在任务页的「工作记录」里，和大家在网页上的讨论分开。
 
-`private` 为 `true` 时是私密任务：只有发布者、`viewers` 里的成员编号和在做的人看得到，其他人的列表、搜索、寄合、手帳和命令行里都没有它。只写 `viewers` 也算私密；都不写就是所有人可见。分工跟着大任务走，不能单独设。修改时 `viewers` 会换掉原来的名单；改成公开后，之前的讨论和成果也会公开。查询看不到的任务，和任务不存在一样返回 404。和私密任务有关的话题、手帳和待办，用 `--task` 挂到它上面，就会一起隐藏。
+`private` 为 `true` 时是私密任务：只有发布者、`viewers` 里的成员编号和在做的人看得到，其他人的列表、搜索、寄合、手帳和命令行里都没有它。只写 `viewers` 也算私密；都不写就是所有人可见，放进私密项目的就是项目里的人可见。分工跟着大任务走，不能单独设。修改时 `viewers` 会换掉原来的名单；改成公开后，之前的讨论和成果也会公开。查询看不到的任务，和任务不存在一样返回 404。和私密任务有关的话题、手帳和待办，用 `--task` 挂到它上面，就会一起隐藏。
 
 小任务不限人数，`claim` 和 `join` 都是加入。在做的人都能提交，提交前可以 `leave` 退出。验收时用 `--credit` 指定获奖人，默认给所有在做的人发奖。`--team-size` 只对大任务有效。
 
@@ -270,29 +286,49 @@ mission work --user 5 --period term      # 一个人的每一笔，和每枚勋�
 ### 把文件夹同步到本机
 
 ```bash
-mission vault sync ~/笔记/仓库盘点 --at 仓库盘点 --to 全员        # 先列出会动哪些，什么都不动
-mission vault sync ~/笔记/仓库盘点 --at 仓库盘点 --to 全员 --yes  # 看过没问题再真的动，设置也记下来
-mission vault sync --yes                                       # 以后：把记住的都对一遍
+mission vault sync ~/笔记/仓库盘点 --at 仓库盘点                  # 先列出会动哪些，什么都不动
+mission vault sync ~/笔记/仓库盘点 --at 仓库盘点 --yes            # 看过没问题再真的动，设置也记下来；以后做任务时自动带上
+mission vault sync --yes                                       # 想马上对：把记住的都对一遍
 mission vault sync ~/团队的库 --at /                            # 最外层每个文件夹是一个项目
 ```
 
 - `--at` 写项目，或者项目里的一个文件夹（`仓库盘点/现场`）。本地改的传上去，队友改的拿回来，子文件夹照原样；在哪边改名、挪位置，另一边跟着改。
-- `--to` 是新传的给谁看：`全员`，或者 `主负责人`；写名字就是主负责人加上这几个人，例如 `--to 小满 老周`。不写就是主负责人。已经在线上的不会因为同步改掉。
-- 一篇笔记要单独定，在开头的属性里写 `share: all`（全员）、`share: leads`（主负责人）或 `share: false`（不传）。认不出的写法先不传。要传给更多人的笔记里有只给部分人看的那篇的内容（改名又改了内容、复制、拆开、盖在别的名字上都算），会先停下来：弄混了就把名字改回去，真要给就写明 `share`。不想传也不想拿的文件夹或笔记用 `--skip 名字`，可以写几次。
+- 新传的给谁看跟着项目：公开的项目是全员，私密的项目是项目里的人。想更窄就写 `--to 主负责人`，后面可以再加名字。已经在线上的不会因为同步改掉。
+- 一篇笔记要单独定，在开头的属性里写 `share: all`（全员；私密项目里就是项目里的人）、`share: leads`（主负责人）或 `share: false`（不传）。认不出的写法先不传。要传给更多人的笔记里有只给部分人看的那篇的内容（改名又改了内容、复制、拆开、盖在别的名字上都算），会先停下来：弄混了就把名字改回去，真要给就写明 `share`。不想传也不想拿的文件夹或笔记用 `--skip 名字`，可以写几次。
 - 两边都改过的不动，会告诉你怎么看线上那一版；并好后加 `--mine` 用本机的，线上的旧版还能找回。线上有同名、内容不同的也不动，本机那篇换个名字，或者把内容并进去；线上那篇看得到的人更多时，`--mine` 也不会直接换掉它。改成了另一篇已有的名字也不动，换个名字再来。
 - 本机删掉的只提醒，不收线上的；想拿回来，`--forget` 断开再重新对一次。线上收起来的、不再给你看的，本机那份留着，以后也不再传。
-- 空的、太长的、有密码或公网地址的、文件名不是正常文字的不传，会说明是哪一篇、第几行。只对 `.md`，图片不传。
-- 对应关系记在 `~/.config/mission/library.json`，不往笔记里写东西。换 `--at` 之前先 `--forget`；它只是不再对这个文件夹，两边的东西都不动。断了网再运行一次就接着来。
+- 空的、有密码或公网地址的、文件名不是正常文字的不传，会说明是哪一篇、第几行。只对 `.md`，图片不传，要传就用 `mission vault drop`。
+- 超过 6 万字的也能传（最大 20 MB），不用先拆：它当原件传上去，图书管理员有空就拆成几篇、写好导读。本机那份照旧是你写的样子，接着改、接着同步就是换新的一版，改短了也一样。换下来的原件留 7 天。
+- 别人的长文和原件不下载，只列出来；要看就 `mission vault read <编号>`，要原件就 `mission attachment get <编号>`。线上换了一份长的，本机的也不动，会告诉你怎么下载。两边都改了，先下载到别处合好，再加 `--mine`。
+- 图书管理员整理出来的那些默认不下载，单子末尾会说有几篇；想要就加 `--made`，写一次就记住，`--no-made` 改回来。
+- 放在 `待整理` 里的笔记，图书管理员理好会在线上换名字、换文件夹，本机的不跟着挪，以后改了照样传上去；换一台电脑再对，也认得出是同一篇。
+- 对应关系记在 `~/.config/mission/library.json`，传过的长文在旁边的 `长文/` 里留一份压缩的，用来比改了哪几句；不往笔记里写东西。换 `--at` 之前先 `--forget`；它只是不再对这个文件夹，两边的东西都不动。断了网再运行一次就接着来。
+
+### 乱的、长的，直接扔进来
+
+```bash
+mission vault drop 会议录音稿.txt 标定报告.pdf 一堆旧笔记/ --at 仓库盘点    # 放进仓库盘点的「待整理」
+mission vault drop 报价单.xlsx --at 仓库盘点/采购 --to 主负责人           # 写了文件夹就放那里，名字也不改
+mission vault tidy 仓库盘点/现场                                        # 请图书管理员整理这个文件夹里还没理的；--never 不用整理，--auto 让它自己看着办
+mission vault tidy 12                                                  # 写编号就是这一篇从头再理一遍
+```
+
+- 什么文件都行，单个最大 20 MB，不用先自己理。文件夹会连里面的一起传，点开头的不传。不写 `--to` 就跟着项目：公开的项目是全员，私密的是项目里的人；传完会写明给谁看。
+- 图书管理员闲着时把它读完：长的拆成几篇，每篇有标题和要点，后面附着原文；原文另放着，一个字不改。只讲一件事的不拆，只写一段导读。给谁看都跟着原文走。
+- 它自己会理的：超过 8000 字的，和放在 `待整理` 里的。`mission vault ls` 和 `read` 会写排到没有、理好没有；没理成的具体原因在机器的日志里。
+- 写「项目/文件夹/标题」碰到两篇同名的，会停下来列出编号，写编号再来。
+- 想找什么不用自己翻，直接 `mission ask`。
+- 文本文件先在本机查一遍，像有密码的不传。传到一半断了，再运行一次同一条命令会接着来，没改过的不会重复传。
 
 ### 直接在库里读写
 
 ```bash
 mission vault                                  # 看得到哪些文件夹，各多少篇，谁能看
 mission vault ls 仓库盘点/现场                   # 加 --shelved 看收起来的
-mission vault read 仓库盘点/现场/托盘尺寸 12       # 写位置或编号，一次可以几篇；--rev 3 看旧版
+mission vault read 仓库盘点/现场/托盘尺寸 12       # 写位置或编号，一次可以几篇；--rev 3 看旧版；整理过的只读一篇时先给导读
 mission vault search 托盘 --at 仓库盘点
 mission vault table 仓库盘点 --where 状态:在做 --sort=-updated_at   # 按笔记开头的属性排成表，写 status 也行
-mission vault write 仓库盘点/现场/托盘尺寸 --body-file 尺寸.md --to 全员   # 新写一篇
+mission vault write 仓库盘点/现场/托盘尺寸 --body-file 尺寸.md             # 新写一篇
 mission vault write 12 --rev 4 --body-file 尺寸.md                   # 改：说清是在第几版上改的
 mission vault move 12 --at 巡检小车/测量 --title 托盘大小
 mission vault share 12 仓库盘点/现场 --to 全员      # 写文件夹就把里面的都改了
@@ -300,9 +336,9 @@ mission vault put-away 12                      # 收起来，不删；--back 放
 mission leads                                  # 主负责人是谁；--set 名字 … 整份换掉
 ```
 
-- 谁能看只有两档，加点名：**全员**；**主负责人**，也就是主负责人、写它的人和点了名的人。能改给谁看的是写它的人和主负责人，看得到的人都能改正文。一次改几篇时，有一篇你不能改，就都不动，会说是哪一篇。改成全员时，前面的旧版也一起公开。看不到的当作没有这一篇。
+- 谁能看只有两档，加点名：**全员**（私密项目里是项目里的人）；**主负责人**，也就是主负责人、写它的人和点了名的人。能改给谁看的是写它的人和主负责人，看得到的人都能改正文。一次改几篇时，有一篇你不能改，就都不动，会说是哪一篇。改成全员时，前面的旧版也一起公开。看不到的当作没有这一篇。
 - 主负责人看得到资料库里只给主负责人的全部资料，名单里的人能改名单。私密任务的上下文和附件整理出来的那篇跟着任务走，主负责人也不例外。
-- `vault write` 新写的不带 `--to` 就是主负责人；改已有的不带就不动。
+- `vault write` 新写的不带 `--to` 就跟着项目；改已有的不带就不动。
 - 正文最多 60000 字。改的时候版本对不上会被拒绝：先读最新的，把改动并进去再传。旧版留最近 30 份，超过了先去掉同一个人十分钟内接着存的。
 - 像密码、密钥、私钥和公网地址的行会被拒收，只告诉你第几行。这个检查拦不全，上传前自己也要看一遍。局域网地址可以写。
 - `[[名字]]`、`[[文件夹/名字|别名]]` 和指向别的笔记的相对链接，在网页上能点；每篇下面列出哪些资料提到它。改名以后，别处写的旧名字不会自动改，会列出是哪几篇。
@@ -405,9 +441,9 @@ mission --server https://mission.example.test keeper --key-file librarian.key --
 - 一个文件夹只给一个网站用，同时只能跑一个保管员，靠里面的 `.网站` 认。换了网站或数据库就换个空文件夹。附件早就取来过、文件夹却是空的，多半是硬盘没挂上，会停下来不动；确定要从头来，就照提示自己建 `.网站`。
 - 从 0.6.0 升级：`--dir` 还写原来那个文件夹，`归档/` 和 `暂存/` 里的原件会自己挪到位，不用搬。
 - `--interval` 是多久看一次附件，默认 10 秒；`--once` 只看一次就退出。
-- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_vault.py`、`mission_find.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
+- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_vault.py`、`mission_find.py`、`mission_tidy.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
 
-图书管理员也会顺手整理附件：先答问题，再整理附件，最后才算编码。
+图书管理员也会整理附件和长的资料：先答问题，再整理附件，再算编码，都没有了才走一步长文的整理，走完一步马上回头看有没有人提问。不想让它理长文就加 `--no-tidy`。
 
 - 附件只存放和抽文字，不执行。抽文字时限制解压大小，读不了的当没有文字。`pdftotext` 没装，PDF 就只存原件。
 - 模型只写标题、文件夹、摘要和要点；写错了让它重来一次，还不行就放回去，最多试三次。模型没开或正在加载时先不取，不算次数。
@@ -463,14 +499,16 @@ mission task create --input - --json < task.json
 | --- | --- |
 | `GET /me`、`/mine`、`/members`、`/tags` | 身份、待办、成员、标签 |
 | `GET /activity` | 项目最新编号，必填 project，limit 默认 100，offset 默认 0 |
-| `GET /tasks` | 分页查询，参数见 CLI list（支持 archived=0/1/all，默认隐藏归档且不列分工） |
-| `GET /tasks/calendar` | 任务日历；参数 view（day/week/month，默认 week）、date（YYYY-MM-DD，默认今天）、tz（IANA 时区名，CLI 默认团队时区）、mine（0/1）、archived（0/1/all，默认 all）及 tasks 同名筛选与 limit/offset 分页；返回 view、date、today、tz、start、end（不含）、days、items、total、limit、offset、next_offset（网页会话用站内 `GET /tasks/calendar`，鉴权分开，默认浏览器时区） |
+| `GET /projects`、`GET /project?name=` | 看得到的项目；一个项目谁能看（private、people、can_change、keepers；member 为假是只被单独选进了其中的任务）、还开着的任务 tasks、资料 docs（brief=1 只要谁能看） |
+| `POST /project` | 整个项目谁能看：name、private、viewers（整份名单，不写就照现在的）；任务和资料一起变，返回 changed。带上 `GET /project` 给的 was，中间有人改过就会停下 |
+| `GET /tasks` | 分页查询，参数见 CLI list（支持 archived=0/1/all，默认隐藏归档且不列分工）。overdue 表示本条未完成且已过截止时间，archived 和归档筛选按所属大任务判断（无上级时按自身）。HTTP 另支持 place（onsite / desk）和 importance（light / standard / major） |
+| `GET /tasks/calendar` | 任务日历；参数 view（day/week/month，默认 week）、date（YYYY-MM-DD，默认今天）、tz（IANA 时区名，CLI 默认团队时区）、mine（0/1）、archived（0/1/all，默认 all）及 tasks 同名筛选与 limit/offset 分页。items 的 big_title 是分工所属大任务的标题，其他任务为 null。返回 view、date、today、tz、start、end（不含）、days、items、total、limit、offset、next_offset（网页会话用站内 `GET /tasks/calendar`，鉴权分开，默认浏览器时区；网页月视图另用只认网页会话的 `GET /tasks/calendar/flow`） |
 | `GET/POST /notes`、`POST /notes/{id}/solve` | 手帳记录：查（user_id、limit、before）、记一笔（body、kind、task_id、private、effort）、标成解决 |
 | `GET /team` | 卡住的问题和每个人在做的事（scope=crew 只看一起做任务的人） |
 | `GET/POST /todos`、`POST /todos/{id}` | 自己的待办：列、加（title、task_id、private）、改状态（todo、doing、done、dropped） |
 | `GET /tasks/{id}`、`/tasks/{id}/events` | 详情和交付历史 |
 | `POST /tasks` | 发布；字段见上面的 JSON，deadline 须带时区；支持 members、assignee（小任务和大任务均可用，合并去重）、team_size、join_self、private、viewers |
-| `PATCH /tasks/{id}` | 发布者修改 title、brief、place、description、requirements、project、tags、private、viewers，只传要改的 |
+| `PATCH /tasks/{id}` | 发布者修改 title、brief、place、description、requirements、project、tags、private、viewers，只传要改的；改大任务谁能看时带 whole_project（true 或 false），说明整个项目要不要一起改；分工不能改 project |
 | `POST /tasks/{id}/actions` | `action` 为 claim/join/leave/submit/accept/return/comment，正文为 body，发奖名单为 credit，submit 可带一起做的人 people |
 | `POST /tasks/{id}/deliveries` | 交阶段成果：body，可选 people；返回任务和 reward |
 | `POST /tasks/{id}/phase` | 大任务收一期：deadline，可选 body、credit；返回下一期任务 |
@@ -480,7 +518,7 @@ mission task create --input - --json < task.json
 | `POST /tasks/{id}/extensions/{move}` | move 为 ask/approve/reject/push，字段 deadline、body |
 | `POST /tasks/{id}/pieces` | 拆分工：title、note、tag、kind，可选 brief、place、deadline（须带时区，留空沿用未过期的大任务截止时间）、members、assignee（仅限已加入该大任务的成员，不可指定自己） |
 | `GET /docs` | 资料列表，不带正文：project、at（`项目/文件夹`）、q、task_id、shelved；每篇带 closed、seen_by（谁能看） |
-| `POST /docs` | 保存：body（长的可以换成 body_gz，gzip 后 base64），新写带 project、title（可选 folder）或 task_id，改带 id、rev；给谁看 to（all 或 leads）、people（编号），新写不带就是全员，改旧的不带就不动 |
+| `POST /docs` | 保存：body（长的可以换成 body_gz，gzip 后 base64），新写带 project、title（可选 folder）或 task_id，改带 id、rev；给谁看 to（all 或 leads）、people（编号），新写不带就跟着项目，改旧的不带就不动 |
 | `POST /docs/read` | 一次读几篇：ids 最多 100 个，返回 docs 和没装下的 more |
 | `POST /docs/share`、`POST /docs/{id}/move` | 改给谁看：ids、to、people；换位置或改名：project、folder、title |
 | `GET /docs/table` | 按属性列表：at、where（`键:值`，可以几个）、sort；返回 columns、rows、choices |
@@ -494,7 +532,7 @@ mission task create --input - --json < task.json
 | `GET /attachments/{id}`、`GET /attachments/{id}/bytes?at=N`、`POST /attachments/{id}/want` | 状态；取一块（响应头 `X-Size` 是总大小）；原件不在网站时请机器送回来，返回 here、keeper（机器在不在） |
 | `DELETE /attachments/{id}`、`POST /attachments/{id}/restore`、`POST /tasks/{id}/attachments` | 删掉、恢复；给已有的任务补附件（ids）。`POST /tasks` 和 `/pieces` 也收 `attachments`（编号列表） |
 | `POST /keeper/next`、`GET/POST /keeper/{id}/bytes`、`POST /keeper/{id}/stored`、`/gone` | 存文件的机器用：问有什么要取、要送、要删（room 是还能放多少字节，without 是现在找不到原件、先跳过的编号）；取和送；收齐了；删掉了 |
-| `POST /filing/next`、`POST /filing/{id}/text`、`/done`、`/release` | 整理附件用：取一个；交摘录 text 和全文字数 total，返回 messages、tools；交 title、folder、summary、points，返回 doc_id；放回去 |
+| `POST /filing/next`、`POST /filing/{id}/text`、`/done`、`/release` | 整理附件用：取一个，own 是直接放进资料库的原件，rules 是要先在机器上去掉的写法；交摘录 text 和全文字数 total，返回 messages、tools；交 title、folder、summary、points，返回 doc_id；放回去 |
 | `POST /tasks/{id}/clap` | 鼓掌 |
 | `GET /news` | 新动静；`after` 填上次的 `cursor`，返回 items（寄合）、notices（任务、到期、手帳）和新的 cursor |
 | `GET /inbox` | 只有寄合未读，给 0.2 及以前的命令行用 |

@@ -9,7 +9,7 @@
   <form class="editor panel book shut" method="post">{{ csrf() }}
     <i class="book-back s0" aria-hidden="true">{{ icon('lock') }}</i>
     <h1>主负责人名单</h1>
-    <p class="intro">他们看得到全部资料，也能改每一篇给谁看。私密任务里的不算。</p>
+    <p class="intro">他们看得到全部资料和每个私密项目，也能改给谁看。单独选了人的私密任务不算。</p>
     <div class="tag-pick assign-pick" role="group" aria-label="主负责人">{% for person in people %}<label class="chip"><input type="checkbox" name="leads" value="{{ person.id }}"{% if person.id in leads %} checked{% endif %}>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}</div>
     <div><button class="btn btn-big">{{ icon('check') }}保存</button></div>
   </form>

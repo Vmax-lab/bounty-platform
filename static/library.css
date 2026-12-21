@@ -16,7 +16,7 @@
 .awake .glow{fill:var(--yellow);fill-opacity:.16}
 .lib-ask{display:grid;gap:6px;max-width:620px}
 .lib-ask h1{font-size:34px;line-height:1.25}
-.lib-ask p{font-size:14px;font-weight:700}
+.lib-ask p{font-size:14px;font-weight:700;text-wrap:balance}
 .lib-line{display:flex;gap:8px;margin-top:14px}
 .lib-line input,.lib-again input[name=question]{flex:1;min-width:0;height:48px;padding:0 18px;border:0;border-radius:999px;background:#fff;color:var(--ink);font-size:15px}
 .lib-line .btn{height:48px;padding:0 26px}
@@ -282,6 +282,114 @@ html:not([data-motion="off"]) .wait-books i:nth-child(3){animation-delay:.3s}
 @keyframes lib-lift{0%,55%,100%{transform:none}25%{transform:translateY(var(--lift))}}
 html:not([data-motion="off"]) .lib-wait i{--lift:-8px}
 
+/* 矮一格的书架：拆出来的几篇、最近理好的 */
+.shelf.low{height:206px}
+.low .shelf-row{height:170px;padding:0 20px}
+.low .shelf-note,.low .spine small{padding:0 20px}
+.shelf.low::before{width:96px;height:96px;top:20px}
+.roomy .shelf-row{gap:5px}
+.roomy .spine{width:62px}
+.roomy .spine b{display:-webkit-box;-webkit-box-orient:block-axis;-webkit-line-clamp:2;max-width:2.6em;white-space:normal;text-align:start;overflow-wrap:anywhere}
+.set-list{display:none}
+.set-list a{display:flex;align-items:center;gap:12px;min-height:44px;border-bottom:1px solid var(--line);font-size:14px;font-weight:700}
+.set-list li:last-child a{border-bottom:0}
+.set-list span{min-width:0;overflow-wrap:anywhere}
+.set-list [aria-current]{color:var(--sub)}
+.spine[aria-current]>i{transform:translateY(-12px);box-shadow:inset 0 0 0 3px var(--paper),inset 0 0 0 5px var(--ink)}
+.lib-set{padding-top:4px}
+
+/* 导读：灯下面写着，灯亮着就是照最新那一版写的 */
+.guide{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.guide-top{position:relative;display:grid;align-content:center;gap:8px;min-height:138px;padding:22px 180px 22px 26px;border-radius:18px;background:#0B6B62;color:#fff;overflow:hidden;isolation:isolate}
+.guide-art{position:absolute;right:20px;bottom:0;z-index:-1;width:150px;height:130px}
+.guide-art .glow{fill:none}
+.guide-art .lamp{fill:#fff;fill-opacity:.28}
+.guide-art rect{fill:var(--c)}
+.lit .lamp{fill:var(--yellow);fill-opacity:1}
+.lit .glow{fill:var(--yellow);fill-opacity:.16}
+.guide-by{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:12.5px;font-weight:600;color:#CFE6E2}
+.guide-by b{color:#fff;font-weight:900}
+.guide-sum{font-size:16px;font-weight:800;line-height:1.75;overflow-wrap:anywhere}
+.guide-points li{border-bottom:1px solid var(--line)}
+.guide-points li:last-child{border-bottom:0}
+.guide-points li>*{display:flex;align-items:center;gap:12px;min-height:48px;padding:9px 6px;font-size:14.5px;line-height:1.6}
+.guide-points span{min-width:0;overflow-wrap:anywhere}
+.guide-points small{display:block;font-size:12.5px;color:var(--sub)}
+.guide-points a:hover span{text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px}
+.guide-points a:hover .ridge{transform:scaleY(1.14)}
+.guide-points .dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--c)}
+html:not([data-motion="off"]) .guide-art rect{animation:lib-land 420ms var(--pop) both}
+html:not([data-motion="off"]) .guide-art rect:nth-of-type(2){animation-delay:60ms}
+html:not([data-motion="off"]) .guide-art rect:nth-of-type(3){animation-delay:120ms}
+html:not([data-motion="off"]) .guide-art rect:nth-of-type(n+4){animation-delay:180ms}
+
+/* 先收着的长正文：底下露出几层纸边 */
+.lib-full{--edge:0 5px 0 -1px var(--paper),0 5px 0 0 var(--line-2);border-radius:14px;box-shadow:0 0 0 1px var(--line-2),var(--edge);margin-bottom:6px;background:var(--paper)}
+.lib-full.t2{--edge:0 5px 0 -1px var(--paper),0 5px 0 0 var(--line-2),0 10px 0 -1px var(--paper),0 10px 0 0 var(--line-2);margin-bottom:11px}
+.lib-full.t3{--edge:0 5px 0 -1px var(--paper),0 5px 0 0 var(--line-2),0 10px 0 -1px var(--paper),0 10px 0 0 var(--line-2),0 15px 0 -1px var(--paper),0 15px 0 0 var(--line-2);margin-bottom:16px}
+.lib-full summary{display:flex;align-items:center;gap:10px;min-height:52px;padding:0 20px;border-radius:14px;font-size:15px;cursor:pointer;list-style:none}
+.lib-full summary::-webkit-details-marker,.raws summary::-webkit-details-marker{display:none}
+.lib-full summary:hover{background:var(--ground)}
+.lib-full summary>:is(b,svg){flex:none}
+.lib-full summary .num{font-size:13px;font-weight:700;color:var(--sub)}
+:is(.lib-full,.raws) summary>svg:last-child{width:18px;height:18px;margin-left:auto;color:var(--faint);transition:transform 220ms var(--pop)}
+:is(.lib-full,.raws)[open] summary>svg:last-child{transform:rotate(180deg)}
+.lib-full>.rt{padding:6px 20px 22px}
+
+/* 整理到哪一步了 */
+.by-keeper{display:inline-flex;align-items:center;gap:4px;padding:0 10px 0 7px;border-radius:999px;background:#0B6B62;color:#fff;font-size:12px;font-weight:800;line-height:24px}
+.by-keeper svg{width:14px;height:14px;color:var(--yellow)}
+.lib-doc header>p>a.by-raw{display:inline-flex;align-items:center;gap:7px;min-height:28px;overflow-wrap:anywhere}
+.by-raw .ridge{width:6px;height:18px}
+.by-raw .ridge::after{left:1px}
+.tidy-note{display:flex;align-items:center;gap:12px;min-height:46px;padding:10px 16px;border-radius:12px;background:var(--ground);font-size:14px;font-weight:700;line-height:1.6;color:var(--ink-2)}
+.tidy-note span{min-width:0;overflow-wrap:anywhere}
+.tidy-note.bad{color:var(--red-text)}
+.tidy-note .wait-books{width:18px;height:18px}
+.put-away>form{position:absolute;left:0;bottom:calc(100% + 6px);z-index:20;display:grid;width:max-content;max-width:calc(100vw - 48px);padding:6px;border-radius:16px;background:var(--paper);box-shadow:0 0 0 1px var(--line),0 20px 44px -12px rgba(27,29,42,.32)}
+.put-away button{min-height:44px;padding:4px 16px;border:0;border-radius:10px;background:none;font:700 14px var(--sans);color:var(--ink);text-align:left;cursor:pointer}
+.put-away button:hover{background:var(--ground)}
+.put-away summary:hover{background:var(--paper);color:var(--ink)}
+.raws{border-top:1px solid var(--line)}
+.raws summary{display:flex;align-items:center;gap:8px;min-height:48px;font-size:14px;color:var(--ink-2);cursor:pointer;list-style:none}
+.raws summary>svg:first-child{width:16px;height:16px;color:var(--sub)}
+.raws .num{font-size:13px;font-weight:700;color:var(--sub)}
+.raws li{display:flex;align-items:center;gap:12px;border-top:1px solid var(--line)}
+.raws li>a{flex:1;min-width:0;display:grid;padding:10px 0}
+.raws :is(li b,li small){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.raws li small{font-size:12.5px;color:var(--sub)}
+
+/* 左边扔进来，右边是理好的 */
+.desk{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:18px;align-items:start;padding:18px;scroll-margin-top:calc(var(--top) + 16px)}
+.desk.solo{grid-template-columns:minmax(0,1fr)}
+.desk-in{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.desk .drop{min-height:206px;align-items:flex-start;align-content:flex-start;padding:20px;border-radius:18px}
+.desk .drop-art{right:28px;bottom:-8px}
+.desk .drop-art .sheet{width:58px;height:74px;margin-left:-14px}
+.desk .files-open{display:none}
+.desk-say{display:grid;gap:2px;font-size:13px;pointer-events:none}
+.desk-say a{justify-self:start;display:inline-flex;align-items:center;min-height:32px;color:var(--blue-text);font-weight:700;text-decoration:underline;text-underline-offset:3px;pointer-events:auto}
+.desk:not(.solo) .desk-say{position:absolute;left:20px;top:74px;max-width:min(58%,15em)}
+.desk .desk-more{display:none;gap:16px}
+.desk-in:has([data-files-picked] [data-picked]) .desk-more{display:grid}
+.desk-in:has([data-files-picked] [data-picked]) .drop{min-height:72px;align-items:center;padding:14px 18px}
+.desk-in:has([data-files-picked] [data-picked]) .drop-art .sheet{width:42px;height:54px}
+.desk-in:has([data-files-picked] [data-picked]) .files-open{display:block}
+.desk-in:has([data-files-picked] [data-picked]) .desk-say,.desk.solo .desk-say br{display:none}
+.desk.solo .drop{min-height:72px;align-items:center;padding:14px 18px}
+.desk.solo .drop-art .sheet{width:42px;height:54px}
+.desk.solo .desk-say{display:flex;flex-wrap:wrap;align-items:center;gap:0 14px;padding:0 4px}
+.lots .shelf-row{gap:20px}
+.lot{display:flex;flex:none;align-items:flex-end;gap:4px;height:100%}
+.lot-raw{flex:none;margin-right:3px;outline:0}
+.lot-raw .sheet{width:40px;height:52px;transition:transform 300ms var(--pop)}
+.lot-raw small{position:absolute;inset:auto 0 0;z-index:1;display:flex;align-items:center;gap:12px;height:36px;padding:0 20px;font-size:13px;font-weight:700;color:#fff;background:var(--ink);white-space:nowrap;opacity:0;pointer-events:none;transition:opacity 140ms}
+.lot-raw em{font:600 12px var(--num);color:#C9CBD6}
+.lot-raw:is(:hover,:focus-visible) small{opacity:1}
+.lot-raw:is(:hover,:focus-visible) .sheet{transform:translateY(-8px)}
+.lot-raw>span{display:block}
+.lot-raw:focus-visible>span{filter:drop-shadow(2px 0 0 var(--ink)) drop-shadow(-2px 0 0 var(--ink)) drop-shadow(0 -2px 0 var(--ink)) drop-shadow(0 2px 0 var(--ink))}
+
 /* 任务页里的上下文 */
 .ctx{padding-bottom:16px;margin-bottom:16px;border-bottom:1px solid var(--line)}
 .ctx:last-child{margin-bottom:0;border-bottom:0}
@@ -294,14 +402,17 @@ html:not([data-motion="off"]) .lib-wait i{--lift:-8px}
 .ctx-docs small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--sub)}
 
 @media(max-width:1060px){.lib-body{grid-template-columns:226px minmax(0,1fr);gap:16px}.slim .lib-ask{max-width:calc(100% - 150px);gap:2px 20px}}
+@media(max-width:1060px){.desk{grid-template-columns:minmax(0,1fr)}.desk .drop{min-height:164px}.desk:not(.solo) .desk-say{top:72px}}
 /* 窄屏：树收进按钮，从下面拉出来 */
 @media(max-width:860px){
+  .set-list{display:block}
   .tree-btn{display:inline-flex}
   .lib-body{grid-template-columns:minmax(0,1fr);gap:18px}
   .lib-side{position:static;max-height:none;overflow:visible;gap:0}
   .lib-side:not(:has(.lib-asked)){display:contents}
   .lib-tree:not(:popover-open){display:none}
   .lib-tree:popover-open{position:fixed;inset:auto 0 0;width:100%;max-height:78vh;padding:8px 16px calc(20px + env(safe-area-inset-bottom,0px));border-radius:26px 26px 0 0;overflow-y:auto;overscroll-behavior:contain}
+  .raws summary{min-height:48px}
   .lib-tree::backdrop{background:rgba(27,29,42,.5)}
   html:not([data-motion="off"]) .lib-tree:popover-open{animation:lib-sheet 320ms var(--arrive)}
   .lib-tree header{position:sticky;top:-8px;z-index:1;display:flex;align-items:center;justify-content:space-between;margin:-8px -16px 4px;padding:12px 16px 8px 28px;background:var(--paper);font-size:17px}
@@ -354,6 +465,21 @@ html:not([data-motion="off"]) .lib-wait i{--lift:-8px}
   .book-back.s1::after{left:6px}
   .book-back svg{left:1px;width:14px;height:14px}
   .props>div,.props dd>*{min-height:44px}
+  .guide-top{min-height:0;padding:20px 18px 118px}
+  .guide-art{right:50%;width:120px;height:104px;margin-right:-60px}
+  .guide-points li>*{padding:9px 0}
+  .lib-doc header>p>a.by-raw{min-height:44px}
+  .desk{padding:14px}
+  .desk-more .btn{height:44px}
+  .desk .drop-say{display:none}
+  .desk .drop{min-height:162px;padding:16px}
+  .desk:not(.solo) .desk-say{left:16px;top:72px;max-width:56%}
+  .desk .drop-art{right:14px}
+  .desk .drop-art .sheet{width:42px;height:54px}
+  .desk-say a{min-height:44px}
+  .raws time{display:none}
+  .low .shelf-row{padding:0 16px}
+  .low .shelf-note,.low .spine small{padding:0 16px}
   .lib-from .chip{height:auto;min-height:44px;padding-block:8px;white-space:normal}
   .library .two{grid-template-columns:minmax(0,1fr)}
   .library .assign-pick .chip{height:44px}
@@ -383,6 +509,9 @@ html:not([data-motion="off"]) .lib-wait i{--lift:-8px}
   .picks{position:relative}
   .facet{position:static}
   .facet>div{right:0;max-width:none}
+  .manage:has(.put-away){position:relative}
+  .put-away>form{bottom:auto;top:calc(100% + 6px)}
   .facet>div a{min-height:44px}
 }
-@media(prefers-reduced-motion:reduce){.lib-art .stack rect,.spine,.shelf::before,.wait-books i,.book-back::after,.lib-tree,.twigs-top ul,.who-list{animation:none!important}}
+@media(max-width:360px){.desk:not(.solo) .drop-art{right:6px}.desk:not(.solo) .drop-art .sheet{width:34px;height:44px}}
+@media(prefers-reduced-motion:reduce){.lib-art .stack rect,.spine,.shelf::before,.wait-books i,.book-back::after,.lib-tree,.twigs-top ul,.who-list,.guide-art rect{animation:none!important}}

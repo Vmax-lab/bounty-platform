@@ -6,7 +6,7 @@ import re
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 
 from . import private
-from .db import connect
+from .db import connect, roster
 from .richtext import render  # noqa: F401  (正文排版在 richtext.py)
 from .service import InvalidAction, now
 
@@ -45,7 +45,7 @@ def _named(db, body, to, author, task_id=None):
     to = list(to or [])
     if len(to) > MAX_TO:
         raise InvalidAction(f'一次最多点 {MAX_TO} 个人。')
-    users = db.execute('SELECT id,name FROM users').fetchall()
+    users = roster(db)
     known = {row['id'] for row in users}
     missing = [uid for uid in to if uid not in known]
     if missing:
@@ -243,8 +243,8 @@ def install(app):
     def people(db, task_id=None):
         """能点名的人：挂在私密任务上时，只有看得到它的人。"""
         chosen = private.people(db, task_id) if task_id and private.can_see(db, g.user['id'], task_id) else None
-        rows = chosen or db.execute('SELECT id,name FROM users ORDER BY name,id').fetchall()
-        return [row for row in rows if row['id'] != g.user['id']]
+        inside = None if chosen is None else {p['id'] for p in chosen}
+        return [row for row in roster(db, exclude=g.user['id']) if inside is None or row['id'] in inside]
 
     def named_note(db, named):
         if named:

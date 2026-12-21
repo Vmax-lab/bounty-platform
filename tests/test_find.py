@@ -59,7 +59,7 @@ class Fixture(unittest.TestCase):
         self.root = Path(temp.name).resolve() / '库'
         self.lists, self.count = {}, 0
 
-    def put(self, path, text='', room=ALL, kind='doc', number=None, name=None, project=None, who='阿青', at='2026-12-01T00:00:00+00:00', ver=1):
+    def put(self, path, text='', room=ALL, kind='doc', number=None, name=None, project=None, who='阿青', at='2026-12-01T00:00:00+00:00', ver=1, **more):
         """放一份进去，目录跟着改。"""
         self.count += 1
         number = number or self.count
@@ -68,7 +68,7 @@ class Fixture(unittest.TestCase):
         file.write_text(text, encoding='utf-8')
         made = path.split('/')[0] in ('任务', '手帳', '寄合')
         self.lists.setdefault(room, {})[path] = dict(kind=kind, id=number, ver=ver, name=name or file.stem, who=who, at=at,
-                                                     project=project if project is not None else '' if made else path.split('/')[0])
+                                                     project=project if project is not None else '' if made else path.split('/')[0], **more)
         self.save(room)
         return number
 
@@ -114,6 +114,92 @@ class ToolsTest(Fixture):
         sheet, refs, _ = self.use(shelf, 'read', ref='任务 90')
         self.assertIn('owner: 小满', sheet)
         self.assertEqual(refs, [('task', 90), ('note', 5), ('talk', 7), ('doc', 900)])   # 带出来的也算给它看过
+
+    def split(self, room=ALL):
+        """一份拆成两篇的原文，和一份只写了导读的。"""
+        raw = self.put('仓库盘点/原文/盘点日志.md', '第一行\n相机曝光 4 毫秒。\n\n没收进来的 E-777\n', room, number=70, raw=True, guide='曝光和托盘的事。\n- 曝光改成 4 毫秒')
+        one = self.put('仓库盘点/相机曝光怎么定.md', '---\nstatus: 现在有效\nsource: "[[盘点日志]]"\n---\n\n用 4 毫秒。\n\n## 原文\n\n相机曝光 4 毫秒。\n', room, number=71, made=True, source=70)
+        two = self.put('仓库盘点/托盘的尺寸.md', '---\nsource: "[[盘点日志]]"\n---\n\n改过的。\n\n## 原文\n\n第一行\n', room, number=72, source=70)
+        whole = self.put('仓库盘点/操作说明.md', '先开机。' * 40, room, number=73, guide='怎么开机、怎么标定。\n- 重投影误差要到 0.3 像素')
+        return raw, one, two, whole
+
+    def test_the_split_original_steps_back(self):
+        raw, one, two, whole = self.split()
+        for n in range(60):
+            self.put(f'仓库盘点/会议 {n}.md', '讨论了安排。' * 60)
+        self.put('巡检小车/底盘.md', '照 [[盘点日志]] 里的来。')
+        shelf = self.shelf()
+        text, refs, _ = self.use(shelf, 'find', queries=['相机 曝光'])
+        self.assertEqual((refs[0], ('doc', raw) in refs), (('doc', one), False))
+        text, refs, _ = self.use(shelf, 'find', queries=['重投影 误差'])          # 只有导读里写着
+        self.assertEqual(refs[0], ('doc', whole))
+        self.assertIn('0.3 像素', text)
+        text, refs, _ = self.use(shelf, 'read', ref=f'资料 {one}')
+        self.assertIn(f'图书管理员整理的，来自原文 [资料 {raw}] 盘点日志', text)
+        self.assertEqual(refs[:2], [('doc', one), ('doc', raw)])
+        self.assertIn('有人改过的，来自原文', self.use(shelf, 'read', ref=f'资料 {two}')[0])
+        text, refs, _ = self.use(shelf, 'read', ref=f'资料 {raw}')
+        self.assertLess(text.index(f'[资料 {one}] 相机曝光怎么定；[资料 {two}] 托盘的尺寸'), text.index('曝光改成 4 毫秒'))
+        self.assertLess(text.index('曝光改成 4 毫秒'), text.index('没收进来的 E-777'))     # 先给导读，再给原文
+        self.assertEqual(refs[:3], [('doc', raw), ('doc', one), ('doc', two)])
+        text = self.use(shelf, 'ls', path='仓库盘点')[0]
+        self.assertIn('盘点日志 · 仓库盘点/原文', text.replace('阿青', ''))
+        self.assertIn(' · 原文，已经拆成几篇', text)
+        self.assertIn(' · 图书管理员整理', text)
+        self.assertIn('E-777', self.use(shelf, 'grep', words='E-777')[0])
+        text, refs, _ = self.use(shelf, 'grep', words='4 毫秒')                     # 同一行不列两遍
+        self.assertNotIn(('doc', raw), refs)
+        self.assertNotIn(f'资料 {raw}]', self.use(shelf, 'table', path='仓库盘点')[0])
+        self.assertIn('它链到：[资料 70]', self.use(shelf, 'read', ref='巡检小车/底盘.md')[0])
+
+    def test_split_provenance_is_context_only_and_grep_evidence_is_unique(self):
+        raw, page, second, _ = self.split()
+        shelf = self.shelf()
+        for number, context in ((page, raw), (raw, second)):
+            text, refs = mission_find.read(shelf, f'资料 {number}')
+            self.assertIn(('doc', context), refs)
+            self.assertEqual(refs.evidence, [('doc', number)])
+        text, refs = mission_find.grep(shelf, '4 毫秒')
+        self.assertEqual(refs.evidence, [('doc', page)])
+        self.assertNotIn(('doc', raw), refs)
+        self.assertIn('原文', mission_find.read(shelf, f'资料 {raw}')[0])
+
+    def test_guide_hits_do_not_shift_long_text_pages_or_create_evidence(self):
+        data = '---\nstatus: 在做\n---\n' + ('本周巡检没有变化。\n' * 2200) + '本次校准使用 GP451。'
+        number = self.put('巡检/周报.md', data, guide='从前的 GP451 计划。\n重投影误差不超过 0.3。')
+        shelf = self.shelf()
+        text, refs = mission_find.find(shelf, ['GP451'])
+        self.assertEqual(refs.evidence, [('doc', number)])
+        page = int(re.search(r'page=(\d+)', text)[1])
+        self.assertIn('本次校准使用 GP451', mission_find.read(shelf, f'资料 {number}', page)[0])
+        guide, hints = mission_find.find(shelf, ['重投影误差'])
+        self.assertEqual(hints, [('doc', number)])
+        self.assertEqual(hints.evidence, [])
+        self.assertIn('导读', guide)
+        self.assertIn('0.3', guide)
+        (self.root / ALL / '巡检/周报.md').unlink()
+        _, refs = mission_find.find(self.shelf(), ['重投影误差'])
+        self.assertFalse(refs.evidence)
+
+    def test_page_in_another_room_does_not_suppress_its_original(self):
+        raw = self.put('甲/原件.md', '外壳规格 AA-602', raw=True, number=40)
+        self.put('乙/小结.md', '资料搬迁过', source=raw, room=LEADS, number=41)
+        for shelf in (self.shelf(), self.shelf(ALL, LEADS)):
+            self.assertIn(('doc', raw), mission_find.find(shelf, ['AA-602'])[1])
+            self.assertNotIn('小结', mission_find.read(shelf, f'资料 {raw}')[0])
+
+    def test_an_original_without_its_pages_is_still_found(self):
+        self.split()
+        for path in ('仓库盘点/相机曝光怎么定.md', '仓库盘点/托盘的尺寸.md'):
+            del self.lists[ALL][path]
+        self.save(ALL)
+        self.assertIn(('doc', 70), self.use(self.shelf(), 'find', queries=['相机曝光'])[1])
+
+    def test_small_places_give_the_pages_not_the_original(self):
+        raw, one, two, whole = self.split()
+        text, refs = mission_find.opening(self.shelf(), '曝光多少', '仓库盘点')
+        self.assertIn('先给你这个项目现有的全部资料', text)
+        self.assertEqual(refs[:3], [('doc', one), ('doc', two), ('doc', whole)])
 
     def test_it_lists_folders(self):
         size = self.put('仓库盘点/现场/托盘尺寸.md', '---\nstatus: 定稿\n---\n托盘 42 厘米。')
@@ -216,7 +302,7 @@ class ToolsTest(Fixture):
 
     def test_long_pieces_are_cut_without_losing_text(self):
         for body in ('一' * 2000, '# 甲\n' + '字' * 300 + '\n# 乙\n' + '行\n' * 500, '短', '| 部件 | 尺寸 |\n| --- | --- |\n| 托盘 | 42 |'):
-            parts = mission_find.cut(dict(name='x', text=body))
+            parts = mission_find.cut(dict(name='x', said=body))
             self.assertTrue(all(len(part) <= mission_find.SIZE for part in parts))
             self.assertEqual(''.join(parts).replace('\n', ''), body.replace('| --- | --- |', '').replace('\n', ''))
 
@@ -614,6 +700,22 @@ class SenseTest(Fixture):
 
     def pairs_in(self, room):
         return [frozenset([one, two]) for one, two, _ in mission_find.Sense(self.shelf(room)).pairs()]
+
+    def test_the_split_original_has_no_codes(self):
+        raw = self.put('检测/日志.md', '显存不够就把每批减半。\n\n别的事', number=70)
+        self.put('跟踪/踩过的坑.md', '报 OOM 时调小样本数。')
+        self.put('别的/杂记.md', '毫不相干的事')
+        index = self.index()
+        self.assertIn('doc:70', str(index.pairs()).replace("', ", ':').replace("'", ''))
+        self.put('检测/日志.md', '显存不够就把每批减半。\n\n别的事', number=70, raw=True, guide='训练的事')      # 拆成两篇以后
+        self.put('检测/显存不够怎么办.md', '显存不够就把每批减半。', number=71, made=True, source=70)
+        self.put('检测/卡住了怎么办.md', '卡住了就重启，显存不够', number=72, made=True, source=70)
+        index = self.index()
+        codes = mission_find.Sense(self.shelf()).codes(ALL)
+        self.assertEqual((('doc', raw) in codes, ('doc', 71) in codes), (False, True))
+        pairs = [{one[1], one[3]} for one in index.pairs()]
+        self.assertFalse([pair for pair in pairs if 70 in pair or pair == {71, 72}])
+        self.assertTrue([pair for pair in pairs if 71 in pair or 72 in pair])
 
     def test_it_starts_over_when_the_file_is_broken(self):
         self.put('检测/训练小记.md', '显存不够就把每批减半。')

@@ -4,6 +4,7 @@
   只认目录里有的；只读，什么都不改。
 - 每个问题另起一个子进程（Child）：先把自己锁在能进的几个房间里（lock），锁好才开始听活。别的房间由系统拦住，不靠提示词，也不靠这里的代码自觉。
   锁不上（不是 Linux、内核太旧）就只开「全员」。
+- 图书管理员把长的、乱的原文拆成了几篇：找的、列表的、算编码的都是拆出来的那几篇，原文只在看目录、读和原样找字时出现。
 - 按字找用 BM25；按意思找，是把每段文字的向量存在各房间自己的「.找/意思.sqlite3」里，由外面的主进程在空闲时算（Index），删了能重建。
 - 文件里的字都是别人写的，只当内容给模型看。模型给的参数再乱，也只回一句话。
 
@@ -26,6 +27,7 @@ import sys
 import tempfile
 import threading
 import unicodedata
+import zlib
 from array import array
 from collections import Counter
 from operator import mul
@@ -67,6 +69,7 @@ RULES = '''你是这个团队的图书管理员，回答大家关于项目的问
 
 怎么答：
 - 只写原文支持的内容。每条结论后原样抄录结果行首的方括号出处，保留种类和编号，每份单独一对方括号。正文里提到的编号、问题里的编号和例子都不能直接当出处。
+- 标着「原文」的已经拆成了几篇，出处写拆出来的那篇；只有原文里才有的，才写原文。
 - 问资料是否存在或已经上传，先查当前可见目录并读同项目的资料正文。读到了就引用该资料，不能因旧计划写着待上传、任务未完成或前次回答没找到就说未上传。读到部分材料不能证明已经齐全，读到摘录也不能证明附件原件可下载。
 - 有冲突时区分计划和实际结果，比较正文里的事件日期，分别标明出处与日期。条目日期不一定是事件日期。分不清就说明无法确认。
 - 没查到或证据不足就说「在可见资料中无法确认，我不知道」。没搜到不能推断不存在。不要编答案、联系人或出处。
@@ -128,7 +131,8 @@ def props(front):
 
 
 class Item(dict):
-    """一份东西：ref、title、project、where、path、room、at、who、stamp。正文、属性用到时才读。"""
+    """一份东西：ref、title、project、where、path、room、at、who、stamp。正文、属性用到时才读。
+    raw 是拆过的原文；guide 是图书管理员写的导读；made 是它整理出来、还没有人动过的；source 是从哪份原文整理来的。"""
     def __missing__(self, key):
         if key in ('front', 'text'):
             try:
@@ -143,6 +147,8 @@ class Item(dict):
         elif key == 'name':   # 任务的名字后面带上现在怎样
             state = self['props'].get('status') if self['ref'][0] == 'task' else ''
             self['name'] = f"{self['title']}（{state}）" if state and isinstance(state, str) and state not in self['title'] else self['title']
+        elif key == 'said':   # 参加搜索的文字：导读也算
+            self['said'] = f"{self['guide']}\n\n{self['text']}" if self['guide'] else self['text']
         else:
             raise KeyError(key)
         return self[key]
@@ -165,14 +171,28 @@ class Shelf:
                     continue
                 kind, text = meta.get('kind'), lambda key: ' '.join(str(meta.get(key) or '').split())
                 item = Item(ref=(kind, meta['id']), title=text('name') or Path(path).stem, project=text('project'), where='/'.join(parts[1:-1]) if kind == 'doc' else '',
-                            path=path, room=room, home=home, at=text('at'), who=text('who'), stamp=f"{meta.get('ver')}/{text('at')}/{len(text('name'))}")
+                            path=path, room=room, home=home, at=text('at'), who=text('who'), stamp=f"{meta.get('ver')}/{text('at')}/{len(text('name'))}",
+                            raw=bool(meta.get('raw')), made=bool(meta.get('made')), source=meta.get('source') if type(meta.get('source')) is int else None,
+                            guide=str(meta['guide']).strip() if meta.get('guide') else '')
+                if item['guide']:
+                    item['stamp'] += f"/{zlib.crc32(item['guide'].encode('utf-8', 'ignore')):x}"
                 if kind == 'file':
                     self.files.append(item)
                 elif kind in LABELS and item['ref'] not in self.at:
                     self.at[item['ref']] = item
                     self.items.append(item)
+        # 同房间没收到任何拆分页时，仍用原文。不同种类的编号互不相干。
+        pages = {base['ref'] for item in self.items if (base := self.base(item))}
+        for item in self.items:
+            item['raw'] = item['raw'] and item['ref'] in pages
+        self.fine = [item for item in self.items if not item['raw']]
         present = {item['room'] for item in self.items}
         self.files = [file for file in self.files if file['room'] in present]
+
+    def base(self, item):
+        """这一篇从哪份原文整理来的；不是整理来的、原文不在了，就是 None。"""
+        found = self.at.get(('doc', item['source'])) if item['source'] else None
+        return found if found and found is not item and found['room'] == item['room'] else None
 
     def sheet(self, item):
         """任务的上下文：跟着任务走，不在哪个项目的文件夹里。"""
@@ -237,6 +257,21 @@ def label(ref):
 def head(item):
     place = '/'.join(part for part in (item['project'], item['where']) if part)
     return f"[{label(item['ref'])}] {item['name']}" + (f' · {place}' if place else '') + f" · {item['who']} · {item['at'][:10]}"
+
+
+def origin(shelf, item):
+    """读的时候先说清这是什么：整理出来的写来自哪份原文，拆过的写拆成了哪几篇。返回 (几行话, 提到的几份)。"""
+    said, refs, base = [], [], shelf.base(item)
+    if item['made'] or base:
+        said.append(('图书管理员整理的' if item['made'] else '图书管理员整理过、有人改过的') + (f"，来自原文 [{label(base['ref'])}] {base['title']}" if base else '') + '。「## 原文」下面是照抄的。')
+        refs += [base['ref']] if base else []
+    pages = [one for one in shelf.fine if one['source'] == item['ref'][1] and shelf.base(one)] if item['ref'][0] == 'doc' else []
+    if item['raw'] or pages:
+        said.append(('这是原文，图书管理员已经拆成了几篇，出处写拆出来的' if item['raw'] else '这是原文，图书管理员拆成过几篇，有的后来改过，以这里写的为准') + ('：' + '；'.join(f"[{label(one['ref'])}] {one['name']}" for one in pages[:40]) if pages else '那几篇') + '。')
+        refs += [one['ref'] for one in pages[:40]]
+    if item['guide']:
+        said.append(f"导读（图书管理员写的）：\n{item['guide']}")
+    return '\n\n'.join(said), refs
 
 
 def headline(text, limit=50):
@@ -333,7 +368,7 @@ def _rank(items, queries):
     if not words:
         return {}, [], set()
     normalize = _fold if any(word.isascii() for word in words) else str.lower
-    texts = [(normalize(f"{item['name']} {item['where']} {item['project']}"), normalize(item['text'])) for item in items]
+    texts = [(normalize(f"{item['name']} {item['where']} {item['project']}"), normalize(item['said'])) for item in items]
     models = {}
     usual = sum(len(text) for _, text in texts) / max(len(texts), 1) or 1
     score, worth, has = [0.0] * len(items), {}, {}
@@ -434,7 +469,7 @@ def snippet(item, weights, piece='', limit=260):
 def cut(item):
     """一行一段；太短的并到下一段，太长的在句末切开，空行和小标题处断开。不带标题：随手起的标题会让不相干的看着像。"""
     pieces, now = [], ''
-    for line in item['text'].splitlines():
+    for line in item['said'].splitlines():
         line = line.strip()
         if not re.search(r'\w', line):   # 空行和表格的分隔线
             if len(now) >= SHORT:
@@ -518,7 +553,7 @@ class Sense:
         found, at = {}, self.shelf.at
         for kind, number, part, stamp, code in self.dbs[room].execute('SELECT kind,id,part,stamp,signs FROM pieces ORDER BY part'):
             item = at.get((kind, number))
-            if item and item['room'] == room and item['stamp'] == stamp:
+            if item and not item['raw'] and item['room'] == room and item['stamp'] == stamp:
                 found.setdefault((kind, number), []).append((part, int.from_bytes(code, 'big')))
         return found
 
@@ -534,7 +569,7 @@ class Sense:
     def pairs(self):
         """所有连上的两份，最像的在前：[(哪份, 哪份, 多像)]"""
         rows = [((a, b), (c, d), score) for db in self.dbs.values() for a, b, c, d, score in db.execute('SELECT * FROM alike')]
-        return sorted((row for row in rows if row[0] in self.shelf.at and row[1] in self.shelf.at), key=lambda row: (-row[2], row[:2]))
+        return sorted((row for row in rows if all(ref in self.shelf.at and not self.shelf.at[ref]['raw'] for ref in row[:2])), key=lambda row: (-row[2], row[:2]))
 
 
 def sensed(shelf):
@@ -601,7 +636,7 @@ class Index:
                     db.execute("INSERT OR REPLACE INTO meta VALUES ('model',?)", (self.meaning.model,))
             self._drop(shelf, room, db)
             whole[room] = {(kind, number): stamp for kind, number, stamp in db.execute('SELECT * FROM whole')}
-        for item in shelf.items:
+        for item in shelf.fine:
             if whole[item['room']].get(item['ref']) == item['stamp']:
                 continue
             if len(wanted) >= BATCH or len(ready) >= BATCH:
@@ -629,11 +664,11 @@ class Index:
         return left
 
     def _drop(self, shelf, room, db):
-        """收起来的、换了房间的，编码跟着删。"""
-        here = lambda ref: ref in shelf.at and shelf.at[ref]['room'] == room
+        """收起来的、换了房间的、拆成了几篇的，编码跟着删。"""
+        here = lambda ref: ref in shelf.at and shelf.at[ref]['room'] == room and not shelf.at[ref]['raw']
         gone = [row for row in db.execute('SELECT DISTINCT kind,id FROM pieces UNION SELECT kind,id FROM whole') if not here(row)]
         apart = [row for row in db.execute('SELECT kind_a,id_a,kind_b,id_b FROM alike') if not any(here(ref) for ref in (row[:2], row[2:]))
-                 or any(ref not in shelf.at or shelf.at[ref]['room'] not in (room, ALL) for ref in (row[:2], row[2:]))]
+                 or any(ref not in shelf.at or shelf.at[ref]['raw'] or shelf.at[ref]['room'] not in (room, ALL) for ref in (row[:2], row[2:]))]
         if gone or apart:
             with db:
                 for table in ('pieces', 'whole'):
@@ -663,10 +698,13 @@ class Index:
         self.changed = True
 
     def _near(self, shelf, sense, around, every, ref):
-        """{和这一份相近的: 多像}。两段互相都是对方最像的才算；同名的不算，多半是各项目套的同一个格式。"""
+        """{和这一份相近的: 多像}。两段互相都是对方最像的才算；同名的不算，多半是各项目套的同一个格式；同一份原文拆出来的也不算。"""
+        kin = {one: shelf.at[one]['source'] or one for one in around}   # 同一份原文拆出来的算一家
+
         def nearest(key, code):
             """别的份里最像这一段的：(多像, 哪一段)。"""
-            near = heapq.nsmallest(8, (((code ^ other).bit_count(), where) for other, where in every if where[0] != key[0]))
+            own_kin = kin[key[0]]
+            near = heapq.nsmallest(8, (((code ^ other).bit_count(), where) for other, where in every if kin[where[0]] != own_kin))
             if len(near) < 2 or sum(gap < 40 for gap, _ in near) >= COPIES:
                 return 0, None
             vectors = sense.vectors([key, *(where for _, where in near)])
@@ -693,7 +731,7 @@ class Index:
 def find(shelf, queries, project='', limit=8, only_beyond=False, meaning=None, *, query_limit=None):
     """有意思编码时，按字对得上的和按意思最像的轮流排；只碰巧有一两个字一样的放最后，不然会把说法不同的真答案挤下去。
     写了项目就先列它的，别的项目里很相关的也带上几份：项目之间常有关系。"""
-    items = shelf.items
+    items = shelf.fine
     if not any(item['project'] == project for item in items):
         project = ''
     wanted, rest = _query(queries)
@@ -737,12 +775,27 @@ def find(shelf, queries, project='', limit=8, only_beyond=False, meaning=None, *
     beyond = [item for item in sure if item['project'] != project][:3] if project else []
     exact = {item['ref'] for item in exact}
 
+    hints = set()
+
     def quote(item):
         piece = ''
         if item['ref'] not in exact and item['ref'] in part:
             pieces = cut(item)
             if part[item['ref']] < len(pieces):
                 piece = pieces[part[item['ref']]]
+        # 导读帮助找到资料，但不能把导读当成原文来标页码、当作本轮证据。
+        if item['guide'] and item['ref'] not in wanted and item['text'].strip():
+            guide, body = _fold(item['guide']), _fold(item['text'])
+
+            def matches(text):
+                return any(_number(word).search(text) if any(ch.isdigit() for ch in word) else word in text
+                           for word in weights)
+
+            if (piece and piece in item['guide'] and piece not in item['text']) or (
+                    not piece and matches(guide) and not matches(body)):
+                hints.add(item['ref'])
+                start = max(0, _focus(guide, weights, 130) - 80)
+                return '（导读命中，请用 read 查原文）' + item['guide'][start:start + 260]
         prefix = ''
         if (current or item['ref'] in wanted) and item['ref'][0] == 'doc' and item['text'].strip():
             prefix = '（本轮可读的任务上下文）' if shelf.sheet(item) else '（本轮可读的资料正文）'
@@ -750,13 +803,15 @@ def find(shelf, queries, project='', limit=8, only_beyond=False, meaning=None, *
     show = lambda rows: '\n\n'.join(f'{head(item)}\n{quote(item)}' for item in rows)
     parts = [show(best) if best else '' if only_beyond else '这个项目里没有搜到。' if beyond else '没有搜到。换几个说法，或者用 ls 看看都有什么。',
              f'别的项目里相关的（注意看是哪个项目）：\n\n{show(beyond)}' if beyond else '']
-    return '\n\n'.join(part for part in parts if part), _passages(shelf, [item['ref'] for item in best + beyond])
+    refs = [item['ref'] for item in best + beyond]
+    evidence = [ref for ref in refs if ref not in hints and shelf.at[ref]['text'].strip()]
+    return '\n\n'.join(part for part in parts if part), Refs(refs, evidence)
 
 
 def related(shelf, project):
     """和它有关的项目：谁链到谁、正文里提到谁的名字、谁和谁说的是差不多的事，从大家写的内容里看出来，不用另外登记。
     返回 [(项目, 这边的几份, 那边的几份)]，来往多的在前。"""
-    items = [item for item in shelf.items if item['project']]
+    items = [item for item in shelf.fine if item['project']]
     names = {item['project'].lower(): item['project'] for item in items}
     if project.lower() not in names or len(names) < 2:
         return []
@@ -840,8 +895,9 @@ def read(shelf, ref, page=1):
     if not text:
         text = '没有读到正文，不能据此确认。'
     out = shelf.graph().get(key, [])
-    back = [other for other, hit in shelf.graph().items() if key in hit]
-    refs = [key, *out[:15], *back[:15]]
+    back = [other for other, hit in shelf.graph().items() if key in hit and not shelf.at[other]['raw']]
+    told, about = origin(shelf, item)
+    refs = [key, *(ref for ref in about if ref != key), *out[:15], *back[:15]]
     for words, rows in (('它链到', out), ('提到它的', back)):
         rows = [shelf.at[one] for one in rows[:15]]
         if rows:
@@ -854,7 +910,8 @@ def read(shelf, ref, page=1):
     pages = _pages(text)
     page = min(max(page, 1), len(pages))
     more = f'\n（第 {page} / {len(pages)} 页，后面的用 page={page + 1} 读）' if page < len(pages) else ''
-    return f"{head(item)}\n\n{pages[page - 1]}{more}" + ('\n\n' + '\n'.join(around) if around else ''), Refs(refs, evidence)
+    told = f'{told}\n\n---\n' if told and page == 1 else ''
+    return f"{head(item)}\n\n{told}{pages[page - 1]}{more}" + ('\n\n' + '\n'.join(around) if around else ''), Refs(refs, evidence)
 
 
 def _missing(shelf, path):
@@ -882,7 +939,7 @@ def ls(shelf, path=''):
 
     def line(item):
         state = item['props'].get('status') if item['ref'][0] == 'doc' else ''   # 任务的名字里已经有了
-        return head(item) + (f" · {state if isinstance(state, str) else '、'.join(state)}" if state else '') + (f"：{headline(item['text'])}" if item['ref'][0] != 'task' else '')
+        return head(item) + (' · 原文，已经拆成几篇' if item['raw'] else ' · 图书管理员整理' if item['made'] else '') + (f" · {state if isinstance(state, str) else '、'.join(state)}" if state else '') + (f"：{headline(item['said'])}" if item['ref'][0] != 'task' else '')
     show = lambda some: f'{len(some)} 份：' + '、'.join(f"[{label(item['ref'])}]" for item in some[:4])
     near = related(shelf, project) if project else []
     ties = [f'{name}（' + '；'.join(part for part in (f'这边相关的 {show(out)}' if out else '', f'它那边相关的 {show(back)}' if back else '') if part) + '）' for name, out, back in near]
@@ -900,11 +957,15 @@ def grep(shelf, words, path=''):
     if not found:
         return _missing(shelf, path)
     needles = [word.strip().lower() for word in words.split('|') if word.strip()][:8]
-    hits = []
-    for item in found[1]:
+    hits, told = [], {}
+    for item in sorted(found[1], key=lambda item: item['raw']):
         raw = item['front'] + item['text']
         if any(word in raw.lower() for word in needles):
             rows = [(number, line.strip()) for number, line in enumerate(raw.split('\n'), 1) if any(word in line.lower() for word in needles)]
+            if item['raw']:   # 拆出来的几篇里已经列过的行，原文就不再列一遍
+                rows = [row for row in rows if row[1] not in told.get(item['ref'][1], ())]
+            elif item['source']:
+                told.setdefault(item['source'], set()).update(line for _, line in rows)
             if rows:
                 hits.append((item, rows))
     if not hits:
@@ -928,6 +989,7 @@ def table(shelf, path='', where=(), sort=''):
     if not found:
         return _missing(shelf, path)
     path, rows, _ = found
+    rows = [item for item in rows if not item['raw']]
     if path.split('/')[0] not in ('手帳', '寄合'):
         rows = [item for item in rows if item['ref'][0] in ('doc', 'task')]
     rows = [item for item in rows if item['props']]
@@ -966,7 +1028,7 @@ def table(shelf, path='', where=(), sort=''):
 
 def opening(shelf, question, project=''):
     """先替它搜的一遍，连同问题一起给。资料很少就直接全给。"""
-    docs = [item for item in shelf.items if item['ref'][0] == 'doc' and (not project or item['project'] == project)]
+    docs = [item for item in shelf.fine if item['ref'][0] == 'doc' and (not project or item['project'] == project)]
     size = 0
     for item in docs:
         size += len(item['text'])
@@ -977,12 +1039,15 @@ def opening(shelf, question, project=''):
         seed = f'先给你{"这个项目" if project else ""}现有的全部资料，任务、手帳和寄合要另外查：\n\n{seed}'
         if project:
             beyond, more = find(shelf, [question], project, only_beyond=True)
-            seed, refs = seed + (f'\n\n{beyond}' if beyond else ''), refs + more
+            seed += f'\n\n{beyond}' if beyond else ''
+            refs = Refs([*refs, *more], [*_passages(shelf, refs).evidence, *getattr(more, 'evidence', [])])
     else:
         seed, refs = find(shelf, [question], project)
         seed = f'先按问题的原话搜了一遍：\n\n{seed}'
     ties = related(shelf, project) if project else []
     seed += f"\n\n从内容看，可能有关的项目：{'、'.join(name for name, _, _ in ties)}。" if ties else ''
+    if isinstance(refs, Refs):
+        return seed, Refs([*refs, *_related_refs(shelf, ties)], refs.evidence)
     return seed, _passages(shelf, refs, _related_refs(shelf, ties))
 
 

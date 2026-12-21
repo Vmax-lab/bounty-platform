@@ -7,6 +7,7 @@
 import base64
 import errno
 import gzip
+import io
 import ipaddress
 import json
 import os
@@ -28,6 +29,8 @@ except ImportError:   # Windows
 
 UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
 BATCH, PLAIN = 100, 100_000      # 一次读几篇；正文编成 JSON 超过这么多字节就压缩了再传
+WHOLE = 20 * 1024 * 1024         # 一份原件最多多大，和网站一样
+HEAP = '待整理'                   # 扔在这里的，图书管理员理好会挪走
 
 
 class Trouble(Exception):
@@ -80,8 +83,8 @@ def write(path, text, mode=0o644):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.mission-', dir=path.parent)
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
-            handle.write(text)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(text if isinstance(text, bytes) else text.encode('utf-8'))
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(temporary, path.stat().st_mode & 0o777 if path.exists() else mode)
@@ -98,6 +101,12 @@ def read(path):
 def stamp(path):
     info = path.stat()
     return [info.st_mtime_ns, info.st_size]
+
+
+def prose(data):
+    """一份文件里的文字；不是文本就是 None。"""
+    import mission_librarian
+    return mission_librarian.decode(data)
 
 
 def flat(text):
@@ -155,7 +164,7 @@ def trouble(text, rules):
     if not text.strip():
         return '是空的'
     if len(text.strip()) > rules['limit']:
-        return f"有 {len(text.strip())} 字，超过 {rules['limit']} 字，挑协作要用的另写一篇"
+        return f"有 {len(text.strip())} 字，超过 {rules['limit']} 字。用 mission vault drop 当原件传，图书管理员会整理"
     patterns = [(name, re.compile(pattern)) for name, pattern in rules['secrets']]
     address = re.compile(rules['address'])
     for number, line in enumerate(text.strip().splitlines(), 1):
@@ -186,10 +195,18 @@ def shared(mine, theirs):
     return same if size and (size[-1] >= 10 or sum(n for n in size if n > 4) >= 20 or sum(map(len, theirs)) <= sum(size) * 2) else set()
 
 
-def alike(mine, theirs):
+class Pairs(dict):
+    """每篇的字两两一对，只算一次：长文要和很多篇比。"""
+    def of(self, key, found):
+        if key not in self:
+            self[key] = {line[n:n + 2] for line in found if len(line) > 4 for n in range(len(line) - 1)}
+        return self[key]
+
+
+def alike(one, two):
     """每句都改过，但大半还是那些字。"""
-    one, two = ({line[n:n + 2] for line in found if len(line) > 4 for n in range(len(line) - 1)} for found in (mine, theirs))
-    return len(one & two) * 5 >= len(one | two) > 0
+    same = len(one & two)
+    return same * 5 >= len(one) + len(two) - same > 0
 
 
 def parcel(text):
@@ -199,14 +216,14 @@ def parcel(text):
     return dict(body_gz=base64.b64encode(gzip.compress(text.encode('utf-8'), 9)).decode('ascii'))
 
 
-def bodies(call, ids):
-    """成批读正文：{编号: 资料}。看不到的就没有；旧网站没有这个接口，一篇篇读。"""
+def bodies(call, ids, brief=False):
+    """成批读正文：{编号: 资料}。看不到的就没有；旧网站没有这个接口，一篇篇读。brief 只问在不在、在哪儿，不要正文。"""
     found, left, one_by_one = {}, list(dict.fromkeys(ids)), False
     while left:
         batch, left = left[:BATCH], left[BATCH:]
         if not one_by_one:
             try:
-                data = call('POST', '/docs/read', dict(ids=batch))['data']
+                data = call('POST', '/docs/read', dict(ids=batch, **({'brief': True} if brief else {})))['data']
             except Exception as error:
                 if getattr(error, 'status', None) not in (404, 405):
                     raise
@@ -227,9 +244,90 @@ def bodies(call, ids):
     return found
 
 
+# ---------------- 太长的笔记：线上是一份原件，加一篇说明 ----------------
+class Kept:
+    """传过的长文各留一份压缩的在设置旁边：线上那篇只是说明，以后改了哪几句、去掉了哪几句，要靠这份来比。"""
+    def __init__(self, store, server):
+        self.folder = store.with_name('长文') / tidy(server)
+
+    def put(self, number, text):
+        write(self.folder / f'{number}.gz', gzip.compress(text.encode('utf-8')), 0o600)
+
+    def get(self, number):
+        try:
+            return gzip.decompress((self.folder / f'{number}.gz').read_bytes()).decode('utf-8') if number else ''
+        except (OSError, EOFError, ValueError):
+            return ''
+
+    def clear(self, used):
+        for path in self.folder.glob('*.gz'):
+            if path.stem not in used:
+                path.unlink(missing_ok=True)
+
+
+def status(call, number):
+    """一份原件现在怎么样；没有了就是 None。"""
+    try:
+        return call('GET', f'/attachments/{number}')['data']
+    except Exception as error:
+        if getattr(error, 'exit_code', None) != 4:
+            raise
+
+
+def haul(call, name, data, mark, going, keep):
+    """把一份原件传上去，返回编号。going 记着传到一半的：文件没再动过，就从断的地方接着传。"""
+    import mission_keeper
+    old = going.get(name)
+    item = status(call, old['file']) if old and old['stamp'] == mark else None
+    if not item or item['size'] != len(data) or item['doc_id'] or item['state'] == 'deleted':
+        item = call('POST', '/attachments', dict(name=name.rpartition('/')[2], size=len(data)))['data']
+        going[name] = dict(file=item['id'], stamp=mark)
+        keep()
+    if not item.get('here'):
+        mission_keeper.send(call, f"/attachments/{item['id']}/bytes", io.BytesIO(data), len(data), item.get('got') or 0)
+    return item['id']
+
+
+def landed(call, entry, scope):
+    """上次其实传到了、只是回话丢了的：认回来，不再传一遍。"""
+    files, online = entry['files'], {doc['id']: doc for doc in scope.docs}
+    for name, one in list(entry['sending'].items()):
+        item = status(call, one['file'])
+        if not item:
+            del entry['sending'][name]
+        elif item['doc_id']:
+            del entry['sending'][name]
+            doc = online.get(item['doc_id'])
+            for other in [other for other, known in files.items() if known['id'] == item['doc_id']]:
+                del files[other]
+            if name in files:
+                files[f"{name}/{files[name]['id']}"] = files[name]
+            files[name] = dict(id=item['doc_id'], rev=doc['rev'] if doc else 0, stamp=one['stamp'], home=scope.home(doc) if doc else name, file=one['file'])
+
+
+def identical(call, number, data):
+    """线上那份原件和本机的是不是一模一样；还没取到、没法比就是 None。"""
+    import mission_keeper
+    item = status(call, number)
+    if not item or item['size'] != len(data):
+        return False
+    if not item['here']:
+        try:
+            call('POST', f'/attachments/{number}/want', {})
+        except Exception as error:
+            if getattr(error, 'exit_code', None) != 4:
+                raise
+        return None
+    with tempfile.TemporaryFile() as handle:
+        mission_keeper.receive(call, f'/attachments/{number}/bytes', handle, item['size'])
+        handle.seek(0)
+        return handle.read() == data
+
+
 # ---------------- 成员电脑：自己选的一部分 ----------------
 SAYS = dict(new='新的，传上去', push='本机改的，传上去', move='本机改了名，线上跟着改', fetch='线上新的，拿回来', pull='线上改的，拿回来', moved='线上改了名，本机跟着改',
-            link='两边一样，认上', clash='两边都改了，没动', twin='名字撞了，没动', blocked='传不了', away='线上看不到了，没动', gone='本机没有了，没动', keep='不传，线上还有')
+            link='两边一样，认上', clash='两边都改了，没动', twin='名字撞了，没动', blocked='传不了', away='线上看不到了，没动', gone='本机没有了，没动', keep='不传，线上还有',
+            stale='线上换了一份长的，本机的没动', far='线上的长文和原件，只列出来，没有下载')
 MOVES = ('new', 'push', 'move', 'fetch', 'pull', 'moved', 'link')
 FRONT = re.compile(r'\A---[ \t]*\n(.*?)(?:^---[ \t]*$|\Z)', re.S | re.M)
 SHARE = re.compile(r'^share[ \t]*:[ \t]*["\']?([^\s"\'#]*)', re.I | re.M)
@@ -283,9 +381,11 @@ def spread(folder):
 
 class Scope:
     """本机文件夹对着库里的哪一段。project 是 None 时，最外层每个文件夹是一个项目。"""
-    def __init__(self, project, folder='', docs=()):
+    def __init__(self, project, folder='', docs=(), mine=()):
+        """mine 是已经对上的 {编号: 相对路径}：对着「待整理」的，理好以后线上挪走了，也还是它。"""
         self.project, self.folder = project, folder.strip('/')
-        self.docs = [doc for doc in docs if not doc['task_id'] and self.holds(doc)]
+        self.astray = {doc['id']: mine[doc['id']] for doc in docs if doc['id'] in mine and not self.holds(doc)} if self.folder.split('/')[0] == HEAP else {}
+        self.docs = [doc for doc in docs if not doc['task_id'] and (doc['id'] in self.astray or self.holds(doc))]
         self.projects = {tidy(doc['project']): doc['project'] for doc in self.docs if doc['project']}
         self.folders = {(doc['project'], '/'.join(spread(doc['folder']))): doc['folder'] for doc in self.docs}
 
@@ -296,6 +396,8 @@ class Scope:
 
     def home(self, doc):
         """线上的一篇放在本机哪里：不会写到文件夹外面。"""
+        if doc['id'] in self.astray:
+            return self.astray[doc['id']]
         folder = doc['folder'][len(self.folder):] if self.project is not None else doc['project'].replace('/', '-') + '/' + doc['folder']
         return '/'.join([*spread(folder), tidy(doc['title']) + '.md'])
 
@@ -310,9 +412,9 @@ class Scope:
         return project, self.folders.get((project, folder), folder), title
 
     def homes(self, mine):
-        """每篇在本机叫什么：{编号: 相对路径}。撞名的后面加编号，已经对上的优先用原名。"""
+        """每篇在本机叫什么：{编号: 相对路径}。撞名的后面加编号，已经对上的优先用原名，整理出来的排在最后。"""
         found, taken = {}, set()
-        for doc in sorted(self.docs, key=lambda doc: (doc['id'] not in mine, doc['id'])):
+        for doc in sorted(self.docs, key=lambda doc: (doc['id'] not in mine, bool(doc.get('source')), doc['id'])):
             name = self.home(doc)
             if name.casefold() in taken:
                 name = f"{name.removesuffix('.md')}（资料 {doc['id']}）.md"
@@ -321,10 +423,37 @@ class Scope:
         return found
 
 
-def audience(to, people=()):
+def audience(to, people=(), everyone=''):
+    """给谁看的一句。everyone 是私密项目里的「全员」：项目里的人。"""
     if to == 'all':
-        return '全员'
+        return everyone or '全员'
     return '主负责人' + ('和 ' + '、'.join(one['name'] for one in people) if people else '')
+
+
+def standing(call, entry):
+    """这个文件夹对着的项目现在怎样：名字照网站的写法，私密的记下「全员」是谁。旧网站、还没有的项目就是公开的。"""
+    try:
+        if entry['project'] is None:
+            here = [one for one in call('GET', '/projects')['data']['projects'] if one['private']]
+        else:
+            here = [call('GET', '/project?' + urllib.parse.urlencode(dict(name=entry['project'], brief=1)))['data']['project']] if entry['project'] else []
+            entry['project'] = here[0]['name'] if here else entry['project']
+    except Exception as error:
+        if getattr(error, 'status', None) != 404:
+            raise
+        here = []
+    entry['crowds'] = {tidy(one['name']): f"「{one['name']}」里的人" for one in here if one['private']}
+
+
+def given(entry, name, to=None, people=None):
+    """这一篇传上去给谁看。name 是它在文件夹里的位置：对着全部项目时，最外层的文件夹是项目。"""
+    top = tidy(entry['project']) if entry['project'] is not None else name.partition('/')[0]
+    return audience(to or entry['to'], (entry.get('people') or []) if to is None else people or [], entry.get('crowds', {}).get(top, ''))
+
+
+def said(note, who, seen):
+    """停下来问的那句话：给谁看随时会变，说的时候再填。"""
+    return note.replace('{to}', who).replace('{seen}', seen).replace('{share}', 'leads' if who.startswith('主负责人') else 'all')
 
 
 def real(name):
@@ -334,96 +463,132 @@ def real(name):
 
 def wider(to, seen):
     """要传给的人（to），是不是比原来能看的（seen）多。"""
-    return seen != '全员' and to != seen and not (to == '主负责人' and seen.startswith('主负责人'))
+    return seen != '全员' and to != seen and not (to == '主负责人' and (seen.startswith('主负责人') or seen.endswith('」里的人')))
 
 
-def remember(held, why, seen, words):
-    """停着的那篇没了、那几句删了，句子还记着：说不定挪到别的笔记里去了。"""
+def remember(held, why, seen, words, source=None):
+    """停着的那篇没了、那几句删了，句子还记着：说不定挪到别的笔记里去了。source 是原来那篇的编号。"""
     if words:
-        one = held.setdefault(why, dict(seen=seen, words=[]))
+        one = held.setdefault(f'{why} {source}' if source else why, dict(seen=seen, words=[], note=why, source=source))
         one['words'] = sorted({*one['words'], *words})
 
 
-def question(call, folder, entry, scope, going, fresh, others):
+def recheck(call, entry, online):
+    """停着的里面，原来那篇后来改了给谁看：照现在的算；已经给全员的不用再问。"""
+    waiting = [one for memory in (entry['asked'], entry['held']) for one in memory.values() if one.get('source')]
+    there = {**online, **(bodies(call, [one['source'] for one in waiting if one['source'] not in online], True) if waiting else {})}
+    for one in waiting:
+        one['seen'] = there.get(one['source'], one).get('seen_by', one['seen'])
+    for memory in (entry['asked'], entry['held']):
+        for key in [key for key, one in memory.items() if one['seen'] == '全员']:
+            del memory[key]
+
+
+def question(call, folder, entry, scope, going, fresh, others, copies):
     """要传给更多人的里面，有没有只给部分人看的内容：改名又改了内容、另存、拆开、盖在别的名字上、互换了名字，不猜是哪一种，停下来问。
     going 是要传的 (那一步, 给谁, 新添的句子)；fresh 是新冒出来、这次还传不了的 {名字: 时间和大小}。
     问过的记在 asked 里，那几句还在就一直等着：那篇自己的改动这时可能已经传上去了，再比就比不出来。写明给谁看才放行。"""
     asked, shut = entry['asked'], entry['shut']
 
-    def hold(name, mark, seen, words, note):
-        asked[name] = dict(stamp=mark, seen=seen, words=sorted(words), note=note)
+    def hold(name, mark, seen, words, note, source=None):
+        asked[name] = dict(stamp=mark, seen=seen, words=sorted(words), note=note, source=source)
 
-    waiting = [*asked.values(), *(dict(one, note=note) for note, one in entry['held'].items())]     # 停着的可能互换了名字、删了又写在别处，记下的句子在哪篇里都算
+    waiting = [*asked.values(), *(dict(one, note=one.get('note') or note) for note, one in entry['held'].items())]     # 停着的可能互换了名字、删了又写在别处，记下的句子在哪篇里都算
     for step, who, words in going:
         own = asked.get(step['file'])
         one = own if own and (not own['words'] or words & set(own['words'])) else next((one for one in waiting if shared(words, set(one['words'])) and wider(who, one['seen'])), None)
         if one and wider(who, one['seen']):
-            hold(step['file'], step['mark'], one['seen'], one['words'], one['note'])
-            step.update(kind='blocked', note=one['note'])
+            hold(step['file'], step['mark'], one['seen'], one['words'], one['note'], one.get('source'))
+            step.update(kind='blocked', note=said(one['note'], who, one['seen']))
         elif own := asked.pop(step['file'], None):
-            remember(entry['held'], own['note'], own['seen'], own['words'])
+            remember(entry['held'], own['note'], own['seen'], own['words'], own.get('source'))
     seens = {int(number): one['seen'] for memory in (*(other.get('shut', {}) for _, other in others), shut) for number, one in memory.items()}
     seens.update((doc['id'], doc['seen_by']) for doc in scope.docs)
-    base = audience(entry['to'], entry.get('people') or [])
-    guard = {number: seen for number, seen in seens.items() if any(wider(who, seen) for who in [*(who for _, who, _ in going), *([base] if fresh else [])])}
-    here = {}                                         # 本机现在的：{编号: (正文, 是不是没动过)}
+    aims = {*(who for _, who, _ in going), *(given(entry, name) for name in fresh)}
+    guard = {number: seen for number, seen in seens.items() if any(wider(who, seen) for who in aims)}
+    here, whole = {}, {}                              # 本机现在的：{编号: (正文, 是不是没动过)}；是长文的，线上那份原件的编号
     for root, one in ((folder, entry), *others) if guard else ():
         for name, known in one['files'].items():
             if known['id'] in guard:
+                whole[known['id']] = known.get('file')
                 with suppress(OSError, UnicodeError):
                     here[known['id']] = read(Path(root) / name), stamp(Path(root) / name) == known['stamp']
-    there = bodies(call, [number for number in guard if not here.get(number, ('', False))[1]]) if guard else {}
+    guided = {doc['id'] for doc in scope.docs if (doc.get('tidy') or {}).get('state') in ('done', 'stale')}      # 有导读的，本机没动过也要取：抄的可能是导读里的话
+    listed = {doc['id'] for doc in scope.docs}                   # 收起来的不在里面，也去取一次：导读还在
+    there, pairs = bodies(call, [number for number in guard if number in guided or number not in listed or not here.get(number, ('', False))[1]]) if guard else {}, Pairs()
     for number, seen in guard.items():
         memory, doc, (text, same) = shut.get(str(number), {}), there.get(number), here.get(number, ('', False))
-        theirs = lines(text) | lines(doc['body'] if doc else '') | set(memory.get('words', ()))
+        if memory and doc and (heard := lines(told(dict(doc, body='')))):      # 导读会重写，见过的都记着
+            memory['guide'] = sorted({*memory.get('guide', ()), *heard})
+        theirs = lines(text) | lines(told(doc) if doc else '') | set(memory.get('words', ())) | set(memory.get('guide', ()))
+        if not same:                                  # 长文在线上只有一篇说明，原来的句子看留底
+            theirs |= lines(copies.get(whole.get(number) or memory.get('file')))
         name, seen = doc['title'] if doc else memory.get('name') or f'资料 {number}', doc['seen_by'] if doc else seen
         blind = bool(memory) and not doc and not same and not memory.get('words') and not memory.get('told')   # 线上看不到了，本机也没有原样的，没法比
         for step, who, words in going:
             if step['kind'] == 'blocked' or step.get('id') == number or not wider(who, seen):
                 continue
-            found = shared(words, theirs) or (words if not same and alike(words, theirs) else set())
+            found = shared(words, theirs) or (words if not same and alike(pairs.of(step['file'], words), pairs.of(number, theirs)) else set())
+            if found and not doc and not blind and number not in {one['id'] for one in scope.docs}:     # 记着的是上次对的时候，别的文件夹里的：要停之前先看它现在给谁看
+                if fresh_look := bodies(call, [number], True).get(number):
+                    doc, name, seen = fresh_look, fresh_look['title'], fresh_look['seen_by']
+                if not wider(who, seen):
+                    continue
             if found:
-                note = f"里面有「{name}」的内容，那篇只给{seen}看，这篇要给{who}看"
+                note = f'里面有「{name}」的内容，那篇只给{{seen}}看，这篇要给{{to}}看'
             elif blind and step['kind'] == 'new':
-                found, note = words, f'「{name}」线上看不到了，它只给{seen}看，这篇说不定是它改的'
+                found, note = words, f'「{name}」线上看不到了，它只给{{seen}}看，这篇说不定是它改的'
             else:
                 continue
-            step.update(kind='blocked', note=f"{note}。真要给，就在开头写明 share: {'all' if who == '全员' else 'leads'}；弄混了名字就改回去")
-            hold(step['file'], step['mark'], seen, found, step['note'])
+            note += '。真要给，就在开头写明 share: {share}；弄混了名字就改回去'
+            step.update(kind='blocked', note=said(note, who, seen))
+            hold(step['file'], step['mark'], seen, found, note, number)
         if blind and (fresh or any(step['file'] in asked for step, _, _ in going)):     # 这一批都问到了，以后新写的不再为它停
             memory['told'] = True
             for other, mark in fresh.items():
-                if other not in asked and wider(base, seen):
-                    hold(other, mark, seen, (), f'「{name}」线上看不到了，它只给{seen}看，这篇说不定是它改的。真要给别人，就在开头写明 share: all 或者 share: leads')
+                if other not in asked and wider(given(entry, other), seen):
+                    hold(other, mark, seen, (), f'「{name}」线上看不到了，它只给{{seen}}看，这篇说不定是它改的。真要给别人，就在开头写明 share: all 或者 share: leads', number)
     held = [(step, words) for step, _, words in going if step['kind'] == 'blocked']
     for source, theirs in held:                       # 从停着的那几篇里抄出来、拆出来的，也停
         seen = asked[source['file']]['seen']
         for step, who, words in going:
             if step['kind'] != 'blocked' and wider(who, seen) and (found := shared(words, theirs)):
-                step.update(kind='blocked', note=f"和停着的「{place(source['file'])[1]}」有一样的内容。真要给{who}看，就在开头写明 share: {'all' if who == '全员' else 'leads'}")
-                hold(step['file'], step['mark'], seen, found, step['note'])
+                note = f"和停着的「{place(source['file'])[1]}」有一样的内容。真要给{{to}}看，就在开头写明 share: {{share}}"
+                step.update(kind='blocked', note=said(note, who, seen))
+                hold(step['file'], step['mark'], seen, found, note, asked[source['file']].get('source'))
                 held.append((step, words))
 
 
-def plan(call, folder, entry, mine=False, others=()):
+def told(doc):
+    """一篇里所有能读的：正文，加上图书管理员写的导读。"""
+    guide = doc.get('guide') or {}
+    return '\n'.join([doc['body'], guide.get('summary') or '', *(point['text'] for point in guide.get('points') or ())])
+
+
+def plan(call, folder, entry, mine, others, copies):
     """两边比一遍，列出每篇该怎么办；不改任何东西。others 是这台电脑上别的文件夹：(文件夹, 记着的)。"""
     entry.setdefault('asked', {})
+    entry.setdefault('sending', {})                   # 传到一半的长文
     entry.setdefault('held', {})                      # 停下来问过、后来文件没了的那几句
     entry.setdefault('shut', {})                      # 对过的里面只给部分人看的：线上看不到了、本机哪个文件都不是它了，也记着
     files, people = entry['files'], entry.get('people') or []
+    standing(call, entry)
     rules = call('GET', '/docs/rules')['data']
     query = '' if entry['project'] is None else '?' + urllib.parse.urlencode(dict(project=entry['project']))
-    scope = Scope(entry['project'], entry.get('folder', ''), call('GET', '/docs' + query)['data']['docs'])
+    every = call('GET', '/docs' + query)['data']['docs']
+    scope = Scope(entry['project'], entry.get('folder', ''), every, {known['id']: real(name) for name, known in files.items()})
     online = {doc['id']: doc for doc in scope.docs}
+    landed(call, entry, scope)
     tracked = {known['id']: name for name, known in files.items()}
     homes = scope.homes(tracked)
     exact, folded = {name: doc_id for doc_id, name in homes.items()}, {name.casefold(): doc_id for doc_id, name in homes.items()}
     found, kept, odd = local(folder, entry['skip'])
-    steps, matched, unsure, going, fresh = [], set(), [], [], {}
+    steps, matched, unsure, going, fresh, made = [], set(), [], [], {}, 0
     for name, known in files.items():
         seen = online[known['id']]['seen_by'] if known['id'] in online else None
         if seen and seen != '全员':
-            entry['shut'][str(known['id'])] = dict(seen=seen, name=place(name)[1])
+            heard = entry['shut'].get(str(known['id']), {}).get('guide')
+            entry['shut'][str(known['id'])] = dict(seen=seen, name=place(name)[1], **({'file': known['file']} if known.get('file') else {}), **({'guide': heard} if heard else {}))
         elif seen:
             entry['shut'].pop(str(known['id']), None)
 
@@ -445,13 +610,28 @@ def plan(call, folder, entry, mine=False, others=()):
         if tuple(one['stamp']) in at:
             asked.setdefault(at[tuple(one['stamp'])], one)
         else:
-            remember(entry['held'], one['note'], one['seen'], one['words'])
+            remember(entry['held'], one['note'], one['seen'], one['words'], one.get('source'))
+    recheck(call, entry, online)
 
-    def send(kind, name, text, want, note='', **more):
-        """能传就列成要传的，不能传的写明为什么。"""
-        why = trouble(text, rules)
-        add('blocked' if why else kind, name, why or note, **more, **({} if why else dict(text=text, mark=marks[name0], **want)))
+    def send(kind, name, text, want, note='', whole=False, **more):
+        """能传就列成要传的，不能传的写明为什么。太长的，和线上已经是原件的（whole），当原件传。"""
+        whole = whole or len(text.strip()) > rules['limit']
+        why = trouble(text, dict(rules, limit=float('inf')) if whole else rules)
+        if whole and marks[name0][1] > WHOLE:
+            why = f'超过 {WHOLE >> 20} MB，拆小一点再传'
+        if whole:
+            note = '，'.join(part for part in ('太长，当原件传，图书管理员会整理' if kind == 'new' or len(text.strip()) > rules['limit'] else '线上是原件，换一份新的', note) if part)
+        add('blocked' if why else kind, name, why or note, **more, **({} if why else dict(text=text, mark=marks[name0], whole=whole, **want)))
         return not why
+
+    def settled(name, text, path):
+        """「待整理」里的一篇，线上早就有、理好挪走了（换了电脑，或者断开又重新对）：同一个项目里同名、内容也一样的就是它，不再传一遍。"""
+        project, at, title = scope.target(name)
+        for doc in every if at.split('/')[0] == HEAP else ():
+            if (doc['project'] == project and tidy(doc['title']) == title and doc['folder'].split('/')[0] != HEAP and not doc['task_id'] and not doc.get('source')
+                    and doc['id'] not in tracked and homes.get(doc['id']) not in found):
+                if identical(call, doc['file'], path.read_bytes()) is not False if doc.get('file') else flat(bodies(call, [doc['id']]).get(doc['id'], {}).get('body', '')) == flat(text):
+                    return doc
 
     for name0, path in found.items():
         name, old = name0, was.get(name0)
@@ -481,18 +661,18 @@ def plan(call, folder, entry, mine=False, others=()):
             add('blocked', name, '开头的 share 认不出来，只认 false、leads、all')
             continue
         if known and not doc:
-            add('away', name, '', id=known['id'], text=text, **(dict(old=old) if old else {}))
+            add('away', name, '', id=known['id'], text=text, changed=marks[name0] != known['stamp'], **(dict(old=old) if old else {}))
             continue
         if not known:
             doc_id = exact.get(name) or folded.get(name.casefold())
             if doc_id and (tracked.get(doc_id) in found or tracked.get(doc_id) in kept or homes[doc_id] != name and homes[doc_id] in found):
                 doc_id = None
-            doc = online.get(doc_id)
+            doc = online.get(doc_id) or settled(name, text, path)
         if not doc:
             to = share or entry['to']
-            who = audience(to, [] if share else people)
+            who = given(entry, name, to, [] if share else people)
             if name in left and not share and wider(who, seen := entry['shut'].get(str(files[name]['id']), {}).get('seen', '全员')):
-                asked.setdefault(name, dict(stamp=marks[name], seen=seen, words=[], note=f"这个名字原来是只给{seen}看的那篇，它现在叫「{place(left[name])[1]}」了。这篇要给谁看，在开头写明：share: leads 或者 share: all"))
+                asked.setdefault(name, dict(stamp=marks[name], seen=seen, words=[], source=files[name]['id'], note=f"这个名字原来是只给{{seen}}看的那篇，它现在叫「{place(left[name])[1]}」了。这篇要给谁看，在开头写明：share: leads 或者 share: all"))
             if entry['project'] is None and '/' not in name:
                 add('blocked', name, '最外层的文件夹是项目，把它放进一个项目的文件夹里')
             elif send('new', name, text, dict(to=to, people=[] if share else people), who=who) and not share:
@@ -501,7 +681,7 @@ def plan(call, folder, entry, mine=False, others=()):
             continue
         fresh.pop(name, None)
         matched.add(doc['id'])
-        want = dict(to=share, people=[]) if share and (share == 'leads') != bool(doc.get('closed')) else {}
+        want = dict(to=share, people=[]) if share and (share == 'leads') != bool(doc.get('closed')) else {}   # 跟着私密项目的，closed 是假的
         if known:
             home, base = homes[doc['id']], known.get('home') or homes[doc['id']]
             other = exact.get(name) or folded.get(name.casefold())
@@ -515,7 +695,9 @@ def plan(call, folder, entry, mine=False, others=()):
                     add('clash', name, f'两边都改了名，线上叫 {home}。本机改成一样的，或者加 --mine 用本机的', id=doc['id'], old=old)
                     continue
             elif old:
-                add('link', name, '', old=old, id=doc['id'], rev=known['rev'], mark=known['stamp'])
+                add('link', name, '', old=old, id=doc['id'], rev=known['rev'], mark=known['stamp'], original=known.get('file'))
+            elif home != base and home != name and HEAP in base.split('/')[:-1] and HEAP not in home.split('/')[:-1]:
+                known['home'] = home        # 图书管理员理好挪走的，本机的不跟着挪
             elif home != base and home != name:
                 if (folder / home).exists() and not same_file(folder / home, path):
                     add('clash', name, f'线上改名叫 {home}，本机已经有一篇叫这个的。把本机的 {home} 改个名字，再运行两次', id=doc['id'])
@@ -523,32 +705,59 @@ def plan(call, folder, entry, mine=False, others=()):
                 add('moved', home, f'原来叫 {name}', old=name, id=doc['id'])
                 name = home
             same, changed = known['rev'] == doc['rev'], marks[name0] != known['stamp']
-            if same and not changed:
+            if same and not changed and known.get('file') == doc.get('file'):
                 continue
-            if not changed:
-                add('pull', name, f"{doc['writer']} 改到了第 {doc['rev']} 版", id=doc['id'])
+            if not changed and not known.get('file') and not doc.get('file'):
+                add('pull', name, f"{'图书管理员更新' if doc.get('made') else doc['writer'] + ' 改'}到了第 {doc['rev']} 版", id=doc['id'])
                 continue
+        far, near = doc.get('file'), known.get('file') if known else None
+        if far or near:                               # 线上那篇只是说明，不拿它和本机的比，更不拿它盖掉本机的：只看原件换没换过
+            changed = not known or marks[name0] != known['stamp']
+            if known and near == far:
+                known['rev'] = doc['rev']             # 说明改了几版都没关系
+                if not changed:
+                    continue
+            elif known and not changed:
+                add('stale', name, f"{doc['writer']} 传的。看新的：{fetched(far, name)}，要用它就换掉本机这份" if far else f"现在是一篇普通的。看线上的：mission vault read {doc['id']}", id=doc['id'])
+                continue
+            else:
+                same = identical(call, far, path.read_bytes()) if far else False
+                if same and not want:
+                    add('link', name, id=doc['id'], rev=doc['rev'], mark=marks[name0], text=text, original=far)
+                    continue
+                if not same and not (mine and near):
+                    how = ('正在把线上那份取回来比，过一会儿再运行一次' if same is None else
+                           f"要合在一起，先把线上那份下载到别处：{fetched(far, name)}。" + ('并好后加 --mine 用本机的' if near else '不是同一件事就换个名字') if far else
+                           f"线上现在是一篇普通的：mission vault read {doc['id']}。并好后加 --mine 用本机的")
+                    add('clash' if known else 'twin', name, how if known or same is None else f"资料 {doc['id']} 是一份长文原件，{doc['writer']} 传的。{how}", id=doc['id'])
+                    continue
+            over = f"换掉线上的，{'那份原件过 7 天清掉' if far else '旧版还能找回'}" if near != far else ''
+            if send('push', name, text, want, over, whole=True, id=doc['id'], rev=doc['rev'], **(dict(who=given(entry, name, want['to'])) if want else {})) and not share:
+                going.append((steps[-1], doc['seen_by'], lines(text) - lines(copies.get(near))))
+            continue
         unsure.append((name0, name, text, doc, want, known))
 
-    texts, base = bodies(call, [doc['id'] for _, _, _, doc, _, _ in unsure]), audience(entry['to'], people)
+    texts = bodies(call, [doc['id'] for _, _, _, doc, _, _ in unsure])
     for name0, name, text, doc, want, known in unsure:
-        number, there = doc['id'], texts.get(doc['id'])
+        number, there, base = doc['id'], texts.get(doc['id']), given(entry, name)
         if not there:
             add('away', name, '刚刚收起来了，或者不再给你看', id=number)
         elif flat(there['body']) == flat(text) and not want:
             add('link', name, id=number, rev=there['rev'], mark=marks[name0])
+        elif not known and doc.get('source') and not entry.get('made'):
+            add('twin', name, f'图书管理员整理出来的一篇也叫这个（资料 {number}），换个名字就能传', id=number)
         elif mine and not known and not wish(text) and wider(doc['seen_by'], base):
             add('twin', name, f"线上有一篇同名的（资料 {number}），{doc['seen_by']}看得到，这个文件夹只传给{base}。换个名字；真要换掉它，就在开头写明 share: {'all' if doc['seen_by'] == '全员' else 'leads'}", id=number)
         elif mine or known and known['rev'] == there['rev'] or flat(there['body']) == flat(text):
             over = not (known and known['rev'] == there['rev'] or flat(there['body']) == flat(text))
             if send('push', name, text, want, f"用本机的换掉第 {there['rev']} 版，旧版还能找回" if over else '', id=number, rev=there['rev'],
-                    **(dict(who=audience(want['to'])) if want else {})) and not wish(text):
+                    **(dict(who=given(entry, name, want['to'])) if want else {})) and not wish(text):
                 going.append((steps[-1], doc['seen_by'], lines(text) - lines(there['body'])))
         else:
             how = f"看线上的：mission vault read {number}。并好后加 --mine 用本机的"
             add('clash' if known else 'twin', name, f"线上是第 {there['rev']} 版。{how}" if known else f"线上有一篇同名的（资料 {number}），内容不一样。{how}，或者改个名字", id=number)
 
-    question(call, folder, entry, scope, going, fresh, others)
+    question(call, folder, entry, scope, going, fresh, others, copies)
     for name, known in before.items():
         if name not in left and known['id'] not in matched and known['id'] in online:
             matched.add(known['id'])
@@ -556,33 +765,41 @@ def plan(call, folder, entry, mine=False, others=()):
     for number, name in homes.items():
         if number in matched or number in tracked or name in kept or skipped(name, entry['skip']):
             continue
-        if (folder / name).exists() or not inside(folder, folder / name):
+        if online[number].get('source') and not entry.get('made'):
+            made += 1
+        elif online[number].get('file'):
+            kind = Path(online[number].get('file_name') or '.md').suffix        # 照片、PDF 按原来的样子说，别写成 .md
+            add('far', name if kind == '.md' else name.removesuffix('.md') + kind, f"{online[number]['writer']} 传的，资料 {number}", id=number, original=online[number]['file'])
+        elif (folder / name).exists() or not inside(folder, folder / name):
             add('blocked', name, f'本机这个位置有别的了，没有拿回资料 {number}。把本机的 {name} 改个名字再运行')
         else:
-            add('fetch', name, f"{online[number]['writer']} 写的", id=number)
-    for step in steps:
-        if step['kind'] == 'away' and not step['note']:
-            step['note'], gone = whereabouts(call, step['id'])
-            if gone and (memory := entry['shut'].get(str(step['id']))):     # 以后没法和线上比了，记下本机这份里的句子
-                memory['words'] = sorted(lines(step['text']) | set(memory.get('words', ())))
+            add('fetch', name, '图书管理员整理的' if online[number].get('made') else f"{online[number]['writer']} 写的", id=number)
+    lost = [step for step in steps if step['kind'] == 'away' and not step['note']]
+    there = bodies(call, [step['id'] for step in lost], True) if lost else {}
+    for step in lost:
+        step['note'], gone = whereabouts(step['id'], there.get(step['id']))
+        if gone and (memory := entry['shut'].get(str(step['id']))):     # 以后没法和线上比了，记下本机这份里的句子
+            memory['words'] = sorted(lines(step['text']) | set(memory.get('words', ())))
+        if not gone and step.get('changed'):
+            step['note'] += '。本机后来改的没有传'
     steps.sort(key=lambda step: step['kind'] != 'move')       # 先把名字让出来，再传占了那个名字的
-    return steps, scope, homes
+    return steps, scope, homes, made
 
 
-def whereabouts(call, number):
-    """线上看不到的一篇哪去了：(说给人听的, 是不是真的再也读不到)"""
-    try:
-        doc = call('GET', f'/docs/{number}')['data']['doc']
-    except Exception as error:
-        if getattr(error, 'exit_code', None) != 4:
-            raise
+def fetched(number, name):
+    return f"mission attachment get {number} --out '{place(name)[1]}（线上）.md'"
+
+
+def whereabouts(number, doc):
+    """清单里没有的一篇哪去了：(说给人听的, 是不是真的再也读不到)"""
+    if not doc:
         return f'资料 {number} 不在了，或者不再给你看。本机的留着，不会再传', True
     if doc.get('shelved'):
         return f'资料 {number} 收起来了，放回来用 mission vault put-away {number} --back', False
     return f"资料 {number} 挪到了 {'/'.join(part for part in (doc['project'] or '未归项目', doc['folder']) if part)}", False
 
 
-def apply(call, folder, entry, steps, scope, homes, keep):
+def apply(call, folder, entry, steps, scope, homes, keep, copies):
     """照单子做；被网站拒绝的改成「传不了」，其余照常。每做完一篇就记下来。"""
     files = entry['files']
     texts = bodies(call, [step['id'] for step in steps if step['kind'] in ('fetch', 'pull')])
@@ -595,23 +812,34 @@ def apply(call, folder, entry, steps, scope, homes, keep):
         files[name] = known
         keep()
 
-    def record(name, doc, mark):
-        track(name, dict(id=doc['id'], rev=doc['rev'], stamp=mark, home=homes.get(doc['id']) or scope.home(doc)))
+    def record(name, doc, mark, original=None):
+        track(name, dict(id=doc['id'], rev=doc['rev'], stamp=mark, home=homes.get(doc['id']) or (scope.home(doc) if 'folder' in doc else name), **({'file': original} if original else {})))
         seen = doc.get('seen_by') or next((one['seen_by'] for one in scope.docs if one['id'] == doc['id']), '全员')
         if seen != '全员':
-            entry['shut'][str(doc['id'])] = dict(seen=seen, name=doc.get('title') or place(name)[1])
+            heard = entry['shut'].get(str(doc['id']), {}).get('guide')
+            entry['shut'][str(doc['id'])] = dict(seen=seen, name=doc.get('title') or place(name)[1], **({'file': original} if original else {}), **({'guide': heard} if heard else {}))
 
     for step in steps:
         kind, name, path = step['kind'], step['file'], folder / step['file']
+        step['done'] = False
         try:
             if kind in ('new', 'push'):
-                data = dict(parcel(step['text']), **({'to': step['to'], 'people': [one['id'] for one in step['people']]} if 'to' in step else {}))
+                number = None
+                if step['whole']:
+                    data = path.read_bytes()
+                    if stamp(path) != step['mark']:
+                        step.update(kind='clash', note='刚才又改了，再运行一次')
+                        continue
+                    number = haul(call, name, data, step['mark'], entry['sending'], keep)
+                    copies.put(number, step['text'])
+                data = dict(dict(file=number) if number else parcel(step['text']), **({'to': step['to'], 'people': [one['id'] for one in step['people']]} if 'to' in step else {}))
                 if kind == 'push':
                     data.update(id=step['id'], rev=step['rev'])
                 else:
                     data.update(zip(('project', 'folder', 'title'), scope.target(name)))
                 doc = call('POST', '/docs', data)['data']['doc']
-                record(name, doc, step['mark'])
+                entry['sending'].pop(name, None)
+                record(name, doc, step['mark'], number)
                 step['id'] = doc['id']
             elif kind == 'move':
                 new, was = (dict(zip(('project', 'folder', 'title'), scope.target(one))) for one in (name, step['old']))
@@ -638,16 +866,20 @@ def apply(call, folder, entry, steps, scope, homes, keep):
                 if kind == 'pull' and (name not in files or stamp(path) != files[name]['stamp']) or kind == 'fetch' and path.exists():
                     step.update(kind='clash', note='刚才本机又改了，再运行一次')
                     continue
-                write(path, doc['body'] + '\n')
+                if kind == 'fetch' or flat(read(path)) != flat(doc['body']):     # 只是换过名字的，不重写
+                    write(path, doc['body'] + '\n')
                 record(name, doc, stamp(path))
             elif kind == 'link':
-                record(name, step, step['mark'])
+                if 'text' in step:
+                    copies.put(step['original'], step['text'])
+                record(name, step, step['mark'], step.get('original'))
             elif kind == 'away' and 'old' in step:   # 改了名也记得是它，不会当成新的再传
                 track(name, tracked[step['id']])
+            step['done'] = kind in MOVES
         except OSError as error:
             step.update(kind='blocked', note=f'本机写不进去（{error.strerror or type(error).__name__}）')
         except Exception as error:
-            if getattr(error, 'exit_code', None) != 4:
+            if getattr(error, 'exit_code', None) != 4 and not isinstance(error, Trouble):
                 raise
             step.update(kind='blocked', note=str(error))
 
@@ -676,16 +908,21 @@ def place_text(entry):
     return '/' if entry['project'] is None else '/'.join(part for part in (entry['project'], entry.get('folder')) if part)
 
 
-def sync(call, server, store, folder=None, yes=False, mine=False, forget=False, **given):
-    """返回每个文件夹的单子。不写文件夹就把记住的都对一遍。given 是这次写明的 project、folder_at、to、people、skip，没写的照记住的。"""
+def spell(project):
+    """同一个项目，大小写写得不一样也认得出来。"""
+    return project if project is None else project.casefold()
+
+
+def sync(call, server, store, folder=None, yes=False, mine=False, forget=False, **now):
+    """返回每个文件夹的单子。不写文件夹就把记住的都对一遍。now 是这次写明的 project、at_folder、to、people、skip、made，没写的照记住的。"""
     if not yes and not forget:
-        return _sync(call, server, store, folder, False, mine, False, given)
+        return _sync(call, server, store, folder, False, mine, False, now)
     store.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with alone(store.with_suffix('.lock'), '这台电脑上另一个同步正在跑，等它完了再运行。'):
-        return _sync(call, server, store, folder, yes, mine, forget, given)
+        return _sync(call, server, store, folder, yes, mine, forget, now)
 
 
-def _sync(call, server, store, folder, yes, mine, forget, given):
+def _sync(call, server, store, folder, yes, mine, forget, now):
     state = load(store)
     mapped = state.setdefault(server, {})
     keep = lambda: write(store, json.dumps(state, ensure_ascii=False, indent=1), 0o600)
@@ -703,46 +940,201 @@ def _sync(call, server, store, folder, yes, mine, forget, given):
             near = next((other for other in mapped if root.is_relative_to(other) or Path(other).is_relative_to(root)), None)
             if near:
                 raise Trouble(f'这个文件夹和已经对过的 {near} 套在一起，同一篇会传两份。只留一个，另一个用 --forget。')
-            if 'project' not in given:
+            if 'project' not in now:
                 raise Trouble('第一次要写 --at，说明对着库里的哪里，例如 --at 仓库盘点 或 --at 仓库盘点/现场；--at / 表示最外层每个文件夹是一个项目。')
-            old = dict(project=given['project'], folder=given.get('at_folder', ''), to=given.get('to', 'leads'), people=given.get('people', []), skip=given.get('skip') or [], files={})
-        elif 'project' in given and (given['project'], given.get('at_folder', '')) != (old['project'], old.get('folder', '')):
+            old = dict(project=now['project'], folder=now.get('at_folder', ''), to=now.get('to') or ('leads' if now.get('people') else 'all'), people=now.get('people', []), skip=now.get('skip') or [], made=bool(now.get('made')), files={})
+        elif 'project' in now and (spell(now['project']), now.get('at_folder', '')) != (spell(old['project']), old.get('folder', '')):
             raise Trouble(f'这个文件夹已经对着 {place_text(old)} 了。要换地方，先用 --forget 断开，再重新对。')
         else:
-            old = dict(old, **{key: given[key] for key in ('to', 'people', 'skip') if given.get(key) is not None})
+            old = dict(old, **{key: now[key] for key in ('to', 'people', 'skip', 'made') if now.get(key) is not None})
         mapped[str(root)] = old
         wanted = [str(root)]
     else:
         wanted = list(mapped)
-    result = []
+        for entry in mapped.values() if now.get('made') is not None else ():
+            entry['made'] = now['made']
+    result, copies = [], Kept(store, server)
     for key in wanted:
         entry, root = mapped[key], Path(key)
         entry.setdefault('to', 'all')   # 0.6.0 记下的都是传给全员的
-        shown = dict(folder=key, project=entry['project'], at=place_text(entry), to=audience(entry['to'], entry.get('people') or []))
+        shown = lambda: dict(folder=key, project=entry['project'], at=place_text(entry),
+                             to=given(entry, '') + ('（私密项目里的只给项目里的人）' if entry['project'] is None and entry['to'] == 'all' and entry.get('crowds') else ''))
         if not root.is_dir():
-            result.append(dict(shown, steps=[], missing=True))
+            result.append(dict(shown(), steps=[], missing=True))
             continue
         if yes:
             sweep(root)
-        steps, scope, homes = plan(call, root, entry, mine, [(other, mapped[other]) for other in mapped if other != key])
+        steps, scope, homes, made = plan(call, root, entry, mine, [(other, mapped[other]) for other in mapped if other != key], copies)
         if yes:
             keep()
             try:
-                apply(call, root, entry, steps, scope, homes, keep)
+                apply(call, root, entry, steps, scope, homes, keep, copies)
+            except Exception as error:
+                error.steps = steps
+                raise
             finally:
                 keep()
-        hide = ('text', 'mark', 'people', 'to')
-        result.append(dict(shown, steps=[{k: v for k, v in step.items() if k not in hide} for step in steps]))
+        hide = ('text', 'mark', 'people', 'to', 'done', 'whole', 'original', 'changed')
+        result.append(dict(shown(), made=made, steps=[{k: v for k, v in step.items() if k not in hide} for step in steps]))
+    if yes:
+        copies.clear({str(one.get('file')) for entry in mapped.values() for part in ('files', 'shut', 'sending') for one in entry.get(part, {}).values()})
     return dict(sync=result, done=yes)
+
+
+def carry(call, server, store, project):
+    """做这个项目的事，它的笔记也跟着走：对过的文件夹顺手对一遍。没对成也不影响前面办好的事，只说一声。"""
+    done, left = dict(sent=0, fetched=0, left=[]), []
+    tell = lambda file, note: left.append(dict(file=file, note=note))
+
+    def count(steps):
+        for step in steps:
+            if step['kind'] in ('new', 'push', 'move'):
+                done['sent'] += 1
+                if step['kind'] == 'new':
+                    done['to'] = sorted({*done.get('to', ()), step['who']})
+            elif step['kind'] in ('fetch', 'pull', 'moved'):
+                done['fetched'] += 1
+
+    try:
+        pairs = load(store).get(server, {})
+    except (Trouble, OSError) as error:
+        return dict(done, left=[dict(file=str(store), note=str(error))])
+    folders = [key for key, entry in pairs.items() if entry['project'] is None or spell(entry['project']) == spell(project)]
+    if not folders:
+        return dict(next=f'这台电脑还没有对上「{project}」的笔记文件夹。对一次，以后发任务、记进展时就自动跟着走：mission vault sync <本机文件夹> --at {project}')
+    for folder in folders:
+        try:      # 整个空了、打不开，多半是硬盘没挂上：一句话说完，不一篇篇劝人收起来
+            why = '现在是空的' if not any(Path(folder).iterdir()) and pairs[folder].get('files') else ''
+        except OSError as error:
+            why = '不在了' if isinstance(error, FileNotFoundError) else '打不开'
+        if why:
+            tell(folder, f'文件夹{why}，没有动线上的')
+            continue
+        try:
+            items = sync(call, server, store, folder, True)['sync']
+        except Exception as error:   # 任务那边已经写好了，这里不能让人以为没写成
+            count([step for step in getattr(error, 'steps', ()) if step.get('done')])
+            if getattr(error, 'exit_code', None) == 5:
+                tell(folder, '网断了，没有对完。做好的都记下了，下次会接着来，不会重复传')
+                break
+            tell(folder, str(error) if isinstance(error, (Trouble, OSError)) or hasattr(error, 'exit_code') else '没有对完，再运行一次 mission vault sync --yes')
+            continue
+        for item in items:
+            count(item['steps'])
+            for step in item['steps']:
+                if step['kind'] not in (*MOVES, 'keep', 'far'):
+                    tell(step['file'], step['note'] or SAYS[step['kind']])
+    return dict(done, left=left[:5], **(dict(more=len(left) - 5) if len(left) > 5 else {}))
+
+
+# ---------------- 把文件扔进来 ----------------
+def gather(paths, folder):
+    """要扔的文件：[(路径, 放进哪个文件夹)]。文件夹里的照原来的样子放，点开头的和链接不要。"""
+    found = []
+    for path in paths:
+        if path.is_dir():
+            found += [(one, '/'.join([folder, path.name, *one.relative_to(path).parent.parts])) for one in sorted(walk(path))]
+        elif path.is_file():
+            found.append((path, folder))
+        else:
+            raise Trouble(f'没有这个文件：{path}')
+    return found
+
+
+def drop(call, server, store, paths, at='', to='', people=()):
+    """什么文件都能扔，原样当原件传；图书管理员读完再起名字、归类、整理。记着传到哪了，断了再运行一次会接着来。"""
+    store.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    log = store.with_name('drops.json')
+    with alone(log.with_suffix('.lock'), '这台电脑上正有一批在传，等它完了再运行。'):
+        return _drop(call, server, store, log, [Path(path).expanduser().resolve() for path in paths], at, to, list(people))
+
+
+def _drop(call, server, store, log, paths, at, to, people):
+    from mission_librarian import extract
+    spot = where(call, at)
+    if not spot['project']:
+        raise Trouble('写上是哪个项目的，例如 --at 仓库盘点。放在项目里的哪里不用管。')
+    entry = dict(project=spot['project'], files={}, shut={}, asked={}, held={}, to=to or ('leads' if people else 'all'), people=people)
+    standing(call, entry)
+    project, folder, to = entry['project'], spot['at_folder'] or HEAP, entry['to']
+    state, result = load(log), []
+    going = state.setdefault(server, {})
+    for key in [key for key, one in going.items() if time.time() - one.get('at', 0) > 30 * 86400]:
+        del going[key]
+    keep = lambda: write(log, json.dumps(state, ensure_ascii=False, indent=1), 0o600)
+    rules = dict(call('GET', '/docs/rules')['data'], limit=float('inf'))
+    scope = Scope(project, '', call('GET', '/docs?' + urllib.parse.urlencode(dict(project=project)))['data']['docs'])
+    taken = {(doc['folder'], doc['title']) for doc in scope.docs}
+    steps, sending = [], []
+    for path, goal in gather(paths, folder):
+        step = dict(kind='new', file=str(path), note='', folder=goal, key=f'{project}/{goal}\n{path}')
+        steps.append(step)
+        try:
+            step['mark'] = stamp(path)
+            why = '是空的' if not step['mark'][1] else f'超过 {WHOLE >> 20} MB，拆小一点再传' if step['mark'][1] > WHOLE else ''
+            text = '' if why else prose(path.read_bytes())
+        except OSError:
+            why, text = '读不出来', ''
+        if not readable(path.name):
+            why = '文件名不是正常的文字，改个名字再传'
+        note = path.suffix.lower() in PROSE
+        share = wish(text) if text and note else ''
+        why = why or (trouble('|' + text, rules) if text and text.strip() else '') or ('开头写了 share: false' if share == 'no' else '开头的 share 认不出来，只认 false、leads、all' if share is None else '')
+        if why:
+            step.update(kind='blocked', note=why)
+            continue
+        step.update(to=share or to, people=[] if share else people)
+        step['who'], old = given(entry, '', step['to'], step['people']), going.get(step['key'])
+        item = status(call, old['file']) if old and old['stamp'] == step['mark'] else None
+        if item and item['doc_id']:                   # 上次传过了，文件没再动过
+            step.update(kind='same', id=item['doc_id'], note=f"已经传过了，资料 {item['doc_id']}")
+            continue
+        if not share and step['who'] != '主负责人':     # 给更多人看的，Word 这些也读出来查一遍
+            sending.append((step, step['who'], lines(text if note else extract(path) or text or '')))
+    mapped = list(load(store).get(server, {}).items())
+    for _, one in mapped:
+        entry['shut'].update({number: dict(shut, told=True) for number, shut in one.get('shut', {}).items()})
+        for held in one.get('asked', {}).values():
+            remember(entry['held'], held['note'], held['seen'], held['words'], held.get('source'))
+        for note, held in one.get('held', {}).items():
+            remember(entry['held'], held.get('note') or note, held['seen'], held['words'], held.get('source'))
+    recheck(call, entry, {})
+    question(call, Path('/'), entry, scope, sending, {}, mapped, Kept(store, server))
+    for step in steps:
+        if step['kind'] == 'blocked' and 'who' in step and not step['file'].lower().endswith(PROSE):
+            step['note'] = step['note'].split('。真要')[0] + '。真要给，先传给主负责人，再用 mission vault share 改'
+        path, title = Path(step['file']), Path(step['file']).stem
+        if step['kind'] == 'new':
+            try:
+                data = path.read_bytes()
+                if stamp(path) != step['mark']:
+                    raise Trouble('刚才又改了，再运行一次')
+                title = next(name for name in (title, *(f'{title} ({n})' for n in range(2, len(taken) + 3))) if (step['folder'], name) not in taken)
+                number = haul(call, step['key'], data, step['mark'], going, keep)
+                going[step['key']]['at'] = time.time()
+                doc = call('POST', '/docs', dict(file=number, project=project, folder=step['folder'], title=title, to=step['to'], people=[one['id'] for one in step['people']]))['data']['doc']
+                taken.add((step['folder'], title))
+                step.update(id=doc['id'], who=doc.get('seen_by') or step['who'])
+            except OSError as error:
+                step.update(kind='blocked', note=f'读不出来（{error.strerror or type(error).__name__}）')
+            except Exception as error:
+                if getattr(error, 'exit_code', None) != 4 and not isinstance(error, Trouble):
+                    raise
+                step.update(kind='blocked', note=str(error))
+        result.append({key: step[key] for key in ('kind', 'file', 'note', 'folder', 'id', 'who') if key in step})
+    keep()
+    return dict(dropped=result, at='/'.join(part for part in (project, folder) if part), to=given(entry, ''))
 
 
 # ---------------- 存文件的机器：整个库 ----------------
 ROOM = re.compile(r'全员|主负责人|点名/(?:\d+(?:-\d+)*|\d+ 人 [0-9a-f]+)')   # 人太多的房间，名字是人数加一串记号
 MADE = ('任务', '手帳', '寄合')          # 从 Mission 生成的，只读
 LOOSE = '未归项目'
+PROSE = ('.md', '.markdown', '.txt')
 CATALOG, STATE, ASIDE, WAITING, OLD = '.目录.json', '.状态.json', '.对不上', '暂存', '归档'
 SETTLE = 5                              # 几秒内刚动过的可能还没写完，等下一轮
 FACTS = ('name', 'project', 'who', 'at')
+MORE = ('raw', 'guide', 'made', 'source')   # 图书管理员整理过的才有：拆过的原文、导读、它写的、来自哪份原文
 _told = {}
 
 
@@ -773,6 +1165,12 @@ def aside(root, path):
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.rename(path, target)
     return target.relative_to(root).as_posix()
+
+
+def edition(ver):
+    """第几版。资料的 ver 里除了版本，还可能带着导读的记号。"""
+    found = re.match(r'\d+', str(ver))
+    return int(found[0]) if found else None
 
 
 def rooms(root):
@@ -948,7 +1346,7 @@ class _Mirror:
         """清单里能放的：{'doc:12': …}。路径不对的跳过，说一声。"""
         folds = (self.root / STATE.upper()).exists()
         found, taken = {}, set()
-        for kind, number, room, rel, ver in entries:
+        for kind, number, room, rel, ver, *_ in entries:
             parts = rel.split('/')
             if not ROOM.fullmatch(room) or any(not part or part.startswith('.') or re.search(r'[\\\x00-\x1f]', part) or len(part.encode('utf-8')) > 255 for part in parts):
                 self.wait(f'bad {kind}:{number}', f'网站给的位置不能用，跳过了：{kind} {number}')
@@ -1021,7 +1419,7 @@ class _Mirror:
         if data is None:
             return False
         doc = data.get('doc') or {}
-        if 'rev' in doc and self.want[f"doc:{one['id']}"]['ver'] == one['ver']:   # 正文没变过才算跟上了
+        if 'rev' in doc and edition(self.want[f"doc:{one['id']}"]['ver']) == edition(one['ver']):   # 正文没变过才算跟上了
             one.update(ver=doc['rev'], name=doc['title'], project=doc['project'] or '', who=doc['writer'], at=doc['updated_at'])
         self.done['sent'].append(name)
         self.say(f'{name}：线上跟着改了名。')
@@ -1054,6 +1452,9 @@ class _Mirror:
             one = self.items[key]
             name = one['path']
             try:
+                if name in self.here and one['kind'] != 'file' and room_of(name) != '全员' and self.mode != 'aside':
+                    with suppress(UnicodeError):    # 这一会儿可能已经有人把它抄进别处了：句子留到查过为止
+                        self.state.setdefault('left', {})[key] = [one['name'], room_of(name), sorted(lines(read(self.here[name])) | lines(one.get('guide') or ''))]
                 if name in self.here and one['kind'] == 'file':
                     self.shelter(name)
                 elif name in self.here and self.touched(key):
@@ -1069,6 +1470,8 @@ class _Mirror:
             except OSError:
                 self.stuck.append(name)
                 continue
+            if one['kind'] == 'doc':        # 整理到一半、理好以后留着的几步里也有它的话
+                (self.root / '.整理' / f"{one['id']}.json").unlink(missing_ok=True)
             del self.items[key]
             self.done['removed'] += 1
 
@@ -1208,21 +1611,26 @@ class _Mirror:
                 if self.state['asked'][name][1]:
                     held[name] = lines(text)
         places = {room for _, room, _ in going.values()}
-        guard = [key for key, want in self.want.items() if want['kind'] != 'file' and any(self.wider(room, want['room']) for room in places)]
+        guard = [key for key, want in self.want.items() if (want['kind'] != 'file' or want['path'].lower().endswith(PROSE)) and any(self.wider(room, want['room']) for room in places)]
         whole = lambda key: key in self.items and key not in self.dirty and self.items[key]['path'] in self.here
-        there = self.online([*(key for key in guard if not whole(key)), *(key for key, *_ in going.values() if key)]) if guard else {}
+        fresh = lambda key: whole(key) and self.items[key]['ver'] == self.want[key]['ver']      # 版本对不上的，导读可能刚换过
+        there = self.online([*(key for key in guard if not fresh(key) and self.want[key]['kind'] != 'file'), *(key for key, *_ in going.values() if key)]) if guard else {}
         mine = {name: lines(text) - lines(there.get(key, '')) for name, (key, _, text) in going.items()}
+        pairs = Pairs()
         waiting = [[None, why, one['words'], one['seen']] for why, one in self.state.get('held', {}).items()]      # 停着的可能互换了名字、删了又写在别处，记下的句子在哪篇里都算
+        waiting += [[None, f'里面有「{name}」的内容，那篇刚收起来，不是这里的人都能看的', words, room] for name, room, words in self.state.get('left', {}).values()]
         for name, (_, here, _) in going.items():
             if one := next((one for one in waiting if self.wider(here, one[3]) and shared(mine[name], set(one[2]))), None):
                 self.state['asked'][name][1:], held[name] = one[1:], mine[name]
         for other in guard:
             theirs, room = lines(there.get(other, '')), self.want[other]['room']
             with suppress(OSError, UnicodeError, KeyError):
-                theirs |= lines(read(self.here[self.items[other]['path']]))
+                theirs |= lines(self.items[other].get('guide') or '')
+                path = self.here[self.items[other]['path']]
+                theirs |= lines(prose(path.read_bytes()) or '' if self.want[other]['kind'] == 'file' else read(path))     # 长文的原件还没整理完时，句子只在原件里有
             for name, (key, here, _) in going.items():
                 if key != other and not self.state['asked'][name][1] and self.wider(here, room):
-                    found = shared(mine[name], theirs) or (mine[name] if not whole(other) and alike(mine[name], theirs) else set())
+                    found = shared(mine[name], theirs) or (mine[name] if not whole(other) and alike(pairs.of(name, mine[name]), pairs.of((other,), theirs)) else set())
                     if found:
                         self.state['asked'][name][1:] = [f"里面有「{place(self.want[other]['path'])[1]}」的内容，那篇不是这里的人都能看的", sorted(found), room]
                         held[name] = mine[name]
@@ -1233,13 +1641,14 @@ class _Mirror:
                 if not self.state['asked'][name][1] and self.wider(here, room) and (found := shared(mine[name], theirs)):
                     self.state['asked'][name][1:] = [f'和停着的「{place(source)[1]}」有一样的内容', sorted(found), room]
                     queue.append((name, mine[name]))
+        self.state.pop('left', None)
 
     def online(self, keys):
-        """线上现在的正文：{'doc:12': 正文}"""
+        """线上现在的正文，带着导读：{'doc:12': 正文}"""
         found, left = {}, list(dict.fromkeys(keys))
         while left:
             data = self.call('POST', '/vault/read', dict(want=[[self.want[key]['kind'], self.want[key]['id']] for key in left[:BATCH]]))['data']
-            found.update({f"{page['kind']}:{page['id']}": page['text'] for page in data['items']})
+            found.update({f"{page['kind']}:{page['id']}": f"{page['text']}\n{page.get('guide') or ''}" for page in data['items']})
             more = [f'{kind}:{number}' for kind, number in data.get('more') or []]
             if more and not data['items']:
                 raise Trouble('网站没有把内容给全，过一会儿再来。')
@@ -1263,9 +1672,9 @@ class _Mirror:
                 continue
             if one and one['path'] in self.here and one['path'] != want['path']:
                 continue                    # 没挪成，说过了
-            if one and want['path'] in self.here and one['ver'] == want['ver']:
-                if key not in self.dirty and not one.get('stale'):
-                    continue
+            if one and want['path'] in self.here and (one['ver'] == want['ver'] or want['kind'] == 'doc' and one['ver'] is not None and edition(one['ver']) == edition(want['ver'])):
+                if key not in self.dirty and not one.get('stale') and one['ver'] == want['ver']:
+                    continue                # 只有导读变了的也重新取一遍，正文一样就不重写
                 if key in self.dirty and want['kind'] == 'doc' and self.mode != 'aside' and self.here[want['path']].stat().st_size:
                     self.send(one, want['path'])
                     continue
@@ -1309,7 +1718,7 @@ class _Mirror:
                 write(path, text if text.endswith('\n') else text + '\n', 0o600)
                 self.here[name] = path
                 self.done['got'] += 1
-            self.items[key] = dict(kind=page['kind'], id=page['id'], path=name, ver=page['ver'], stamp=stamp(path), **{fact: page.get(fact) or '' for fact in FACTS})
+            self.items[key] = dict(kind=page['kind'], id=page['id'], path=name, ver=page['ver'], stamp=stamp(path), **{fact: page.get(fact) or '' for fact in FACTS}, **{fact: page[fact] for fact in MORE if page.get(fact)})
             self.dirty.discard(key)
         except OSError as error:
             if error.errno == errno.ENOSPC:   # 后面的也写不进
@@ -1336,7 +1745,7 @@ class _Mirror:
         text, mark, why = self.check(name)
         if why:
             return self.wait(name, f'{name} 没传：{why}。')
-        data = self.ask(name, 'POST', '/docs', dict(parcel(text), id=one['id'], rev=one['ver'])) if text else None
+        data = self.ask(name, 'POST', '/docs', dict(parcel(text), id=one['id'], rev=edition(one['ver']))) if text else None
         if data:
             one.update(ver=data['doc']['rev'], stamp=mark, who=data['doc']['writer'], at=data['doc']['updated_at'])
             self.dirty.discard(f"doc:{one['id']}")
@@ -1415,7 +1824,7 @@ class _Mirror:
         for one in self.items.values():
             room = room_of(one['path'])
             if one['path'] in self.here:
-                lists.setdefault(room, {})[one['path'][len(room) + 1:]] = {key: one.get(key, '') for key in ('kind', 'id', 'ver', *FACTS)}
+                lists.setdefault(room, {})[one['path'][len(room) + 1:]] = {**{key: one.get(key, '') for key in ('kind', 'id', 'ver', *FACTS)}, **{key: one[key] for key in MORE if one.get(key)}}
         for room in rooms(self.root):
             place, path = self.root / room, self.root / room / CATALOG
             if lists.get(room):

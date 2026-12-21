@@ -7,11 +7,14 @@
 再给一个向量模型（/embeddings），就能按意思找：没有问题时把还没算过的段落算好，存在库里各个房间自己的「.找」里，内容相近的交给网站。
 
 顺手整理附件：抽出文字交给网站，模型只写标题、文件夹、摘要和要点，正文用原文。
+闲着的时候整理又长又乱的资料（Tidying，规矩和检查在 mission_tidy）：一次只问一次模型，问完就回头看有没有人提问；断在哪一步都接得上。
 附件是别人传来的，只当数据读：压缩包限大小，XML 不收 DOCTYPE，PDF 只交给 pdftotext，读不了就当没有文字。"""
 import base64
+import gzip
 import html
 import http.client
 import io
+import ipaddress
 import json
 import math
 import posixpath
@@ -30,6 +33,7 @@ from collections import Counter
 from xml.parsers import expat
 
 import mission_find
+import mission_tidy
 import mission_vault
 
 GONE = '（前面查到的这一份为了省地方收起来了，还要用就再读一次。）'
@@ -38,8 +42,15 @@ AGAIN = '没有存上：{}。请重新调用一次 file_document，title、folde
 
 EXCERPT, HEAD, BIT = 18000, 12000, 1800   # 交给网站的摘录：开头一大段，再加中间两段和结尾一段
 ALIKE = 20   # 样子一样的行超过这么多才收起来
-MOST = 4_000_000                          # 一份附件最多抽这么多字
+MOST = 4_000_000                          # 压缩过的、要转换的（Word、PDF 这些）最多抽这么多字；本来就是文字的不限，原件最大 20 MB
 UNPACKED, ENTRIES = 60 * 1024 * 1024, 5000
+WAIT, OUTPUT = 280, 12000                 # 整理时问一次模型最多等多少秒、最多写多少
+LOOK = 60                                 # 多少秒问一次网站该整理哪份
+STRIKES = 3                               # 模型在，可是同一步连着几次没回应，就看看是不是这一份的问题
+HIDDEN = '（这一行像有密码，没有放上来）'
+SHORT = f'（原件太长，只读了前面 {MOST // 10000} 万字，后面的看原件。）'
+LINE, BESIDE = 400, 120                   # 比这长的一行，只去掉像密码的那一句，一句太长就前后各去这么多字
+SPAN = 200                                # 私钥从 BEGIN 往下最多找这么多行
 PAIRS = 1500                              # 内容相近的，一次交给网站这么多对
 PLAIN = set('txt md markdown csv tsv json jsonl ndjson yaml yml toml ini cfg conf log tex bib rst org srt vtt xml sql diff patch '
             'py pyi ipynb js mjs ts jsx tsx vue css scss c h cc cpp cxx hpp hh ino cu cs java kt go rs rb php sh bash zsh bat ps1 '
@@ -76,9 +87,9 @@ def whole(text):
     return text.encode('utf-8', 'ignore').decode('utf-8')
 
 
-def complete(url, model, messages, tools=None, think=False, timeout=420):
+def complete(url, model, messages, tools=None, think=False, timeout=420, output=None):
     """问一次模型，返回 (文字, 要查的几样)。"""
-    body = dict(model=model, messages=messages, temperature=0.2, max_tokens=8000 if think else 2000, chat_template_kwargs=dict(enable_thinking=think))
+    body = dict(model=model, messages=messages, temperature=0.2, max_tokens=output or (8000 if think else 2000), chat_template_kwargs=dict(enable_thinking=think))
     if tools:
         body['tools'] = tools
     request = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode('utf-8'), headers={'Content-Type': 'application/json'}, method='POST')
@@ -413,11 +424,11 @@ def pdf(path, page, seconds=60):
 
 def extract(path):
     """附件里的文字；没有或读不了就是空的。文件本身打不开（比如磁盘出错）才报错。"""
-    kind, page = path.suffix.lower().lstrip('.'), Page()
+    kind, page, rest = path.suffix.lower().lstrip('.'), Page(), ''
     data = path.read_bytes() if kind in PLAIN or kind in ('docx', 'pptx', 'xlsx', 'html', 'htm') else b''
     try:
         if kind in PLAIN:
-            page.add(decode(data) or '')
+            page.parts.append(decode(data) or '')
         elif kind in ('html', 'htm'):
             web(decode(data) or '', page)
         elif kind == 'docx':
@@ -432,11 +443,11 @@ def extract(path):
         elif kind == 'pdf':
             pdf(path, page)
     except Full:
-        pass
+        rest = f'\n\n{SHORT}'
     except Exception:   # 坏文件、加了密的、故意做大的：各种库报的错都不一样，一律当没有文字
         return ''
     text = re.sub(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]', ' ', ''.join(page.parts).replace('\r\n', '\n').replace('\r', '\n').replace('\f', '\n'))
-    return re.sub(r'\n{3,}', '\n\n', '\n'.join(line.rstrip() for line in text.split('\n'))).strip()
+    return re.sub(r'\n{3,}', '\n\n', '\n'.join(line.rstrip() for line in text.split('\n'))).strip() + rest
 
 
 def squeeze(text):
@@ -495,11 +506,11 @@ def fields(calls):
     return dict(title=' '.join(title.split()), folder=folder.strip().strip('/'), summary=summary.strip(), points=[point.strip() for point in points if point.strip()][:6])
 
 
-def decide(url, model, messages, tools, think=False):
-    """让模型定标题、文件夹、摘要和要点；写错了告诉它一次。"""
+def decide(url, model, messages, tools):
+    """让模型定标题、文件夹、摘要和要点；写错了告诉它一次。一律先想再写：不让它想，它常常不调用工具就停。"""
     messages, why = list(messages), ''
     for _ in range(2):
-        text, calls = complete(url, model, messages, tools, think, timeout=280)   # 两次合起来不到十分钟，网站还没把它放回去
+        text, calls = complete(url, model, messages, tools, True, WAIT, OUTPUT)   # 两次合起来不到十分钟，网站还没把它放回去
         try:
             return fields(calls)
         except ValueError as error:
@@ -509,7 +520,7 @@ def decide(url, model, messages, tools, think=False):
     raise ModelError(f'模型没有整理好：{why}。')
 
 
-def tidy(call, url, model, store, think, say):
+def file_next(call, url, model, store, say):
     """整理一个附件。没有要整理的返回 None，不然是 (编号, 成没成)。一份出了什么意外都只放回这一份，不让整个停下。
     整理完文件还在「暂存」，下次对库时按网站的清单挪到那篇旁边。"""
     if not awake(url):
@@ -537,13 +548,16 @@ def tidy(call, url, model, store, think, say):
     except OSError as error:
         return refused(f'原件打不开（{type(error).__name__}），先放回去。')
     try:
-        given = call('POST', f'/filing/{number}/text', dict(text=excerpt(text), total=len(text)))['data']
+        part = excerpt(text)
+        if rules := item.get('rules'):   # 先去掉像有密码的再截，不然正好截在中间就认不出来了；任务的附件里看得到的，照旧由网站拦下
+            part = excerpt(hide(text, rules)) if item.get('own') or hide(part, rules) == part else part
+        given = call('POST', f'/filing/{number}/text', dict(text=part, total=len(text)))['data']
         if given.get('messages'):
-            answer = decide(url, model, given['messages'], given['tools'], think)
+            answer = decide(url, model, given['messages'], given['tools'])
             saved = call('POST', f'/filing/{number}/done', answer)['data']
             done = f"整理成资料 {saved['doc_id']} 了。" if saved['doc_id'] else '网站没有存成资料，原件收好了。'
-        else:   # 没有文字，或者里面像有密码：网站已经记下了，不用模型
-            done = '不用整理，原件收好了。'
+        else:   # 网站已经记下了，不用模型
+            done = '字多，先放上开头，闲着时再拆。' if given.get('filing') == 'done' else f"{given.get('note') or '没有整理'}。原件收好了。"
     except ModelError as error:
         return refused(str(error))
     except Exception as error:
@@ -554,9 +568,225 @@ def tidy(call, url, model, store, think, say):
     return number, True
 
 
-def serve(call, url, model, interval=10, budget=90000, think=False, once=False, meaning=None, store=None):
+# ---------------- 不给模型看、也不交给网站的 ----------------
+STOPS = re.compile(r'[。！？；\t]|,(?=["\'{\[])')     # 一句到这里为止；数据里是一项
+WORD = r'[A-Za-z0-9_./+=-]*'
+
+
+def keyed(lines, begin):
+    """私钥占了哪几行：{第几行: 是不是开头那行}。从 BEGIN 一直到 END，中间夹着页码、行号、引号也算。
+    没有写着 END 的，去掉紧接着像私钥的几行，和后面带着一长串的。和网站的 attach.keyed 一样。"""
+    found = {}
+    for n, line in enumerate(lines):
+        mark = begin.search(line)
+        if not mark or n in found:
+            continue
+        found[n] = True
+        if '-----END' in line[mark.end():]:
+            continue
+        last = min(n + 1 + SPAN, len(lines))
+        stop = next((k for k in range(n + 1, last) if '-----END' in lines[k] or begin.search(lines[k])), last)
+        if stop < last and '-----END' in lines[stop]:
+            inside = range(n + 1, stop + (not begin.search(lines[stop])))
+        else:
+            near = next((k for k in range(n + 1, stop) if not re.fullmatch(r'[\s>]*(?:[A-Za-z0-9+/=]*|[A-Za-z-]+: .*)\s*', lines[k])), stop)
+            inside = [k for k in range(n + 1, stop) if k < near or re.search(r'[A-Za-z0-9+/=]{40}', lines[k])]
+        found.update(dict.fromkeys(inside, False))
+    return found
+
+
+def trim(line, spans):
+    """很长的一行里，把像密码的那一句整句去掉：账号、另一半密钥多半就在旁边。"""
+    out, at = [], 0
+    for start, end in sorted(spans):
+        if end <= at:
+            continue
+        left = max([at, start - BESIDE, *(mark.end() for mark in STOPS.finditer(line, at, start))])
+        stop = STOPS.search(line, start)      # 从头找：认出来的那一截可能连着后面几项
+        right = min(stop.start() if stop else len(line), end + BESIDE)
+        left -= len(re.search(WORD + r'\Z', line[max(at, left - 200):left])[0]) if re.match('[A-Za-z0-9_./+=-]', line[left:]) else 0      # 别从一串字中间断开
+        right = re.compile(WORD).match(line, right).end()
+        out += [line[at:left], HIDDEN]
+        at = right
+    return ''.join([*out, line[at:]])
+
+
+def hide(text, rules):
+    """像有密码、公网地址的行换成一句话，别的一字不动：网站不收，也不该给模型看。私钥整段去掉。"""
+    patterns, address = [(kind, re.compile(pattern)) for kind, pattern in rules['secrets']], re.compile(rules['address'])
+
+    def public(found):
+        try:
+            return ipaddress.ip_address(found).is_global
+        except ValueError:
+            return False
+
+    def spots(line):
+        return [mark.span() for _, pattern in patterns for mark in pattern.finditer(line)] + [mark.span() for mark in address.finditer(line) if public(mark[0])]
+    lines = text.splitlines(keepends=True)
+    bare, out = [line.splitlines()[0] for line in lines], []
+    key = keyed(bare, dict(patterns)['私钥'])
+    for n, (line, said) in enumerate(zip(lines, bare)):
+        ending = line[len(said):]
+        if n in key:
+            said = HIDDEN if key[n] else ''
+        elif found := spots(said):
+            short = trim(said, found) if len(said) > LINE else HIDDEN
+            said = HIDDEN if spots(short) else short
+        out.append(said + ending)
+    return ''.join(out)
+
+
+# ---------------- 闲着时整理又长又乱的资料 ----------------
+
+
+class Tidying:
+    """手上这一份整理到哪了。走一步最多问一次模型，问完就让开。
+    模型不在、断网、网站没回应都只是停一停，不算没成；模型三次都交不对、原文读不出来、网站不收的，才放回去。"""
+    def __init__(self, call, url, model, store, say):
+        self.call, self.url, self.model, self.store, self.say = call, url, model, store, say
+        self.desk = mission_tidy.Desk(store.root / '.整理')
+        self.item, self.looked, self.strikes, self.short = None, None, 0, False
+
+    def look(self):
+        """问网站该理哪份。问几次都是同一份，除非有更急的，或者原文又改了；换来换去都接得上。"""
+        was = self.item and (self.item['id'], self.item['rev'])
+        try:
+            self.item = self.call('POST', '/tidy/next', {})['data'].get('next')
+        except Exception as error:
+            if getattr(error, 'status', None) != 404:
+                raise
+            self.item = None   # 网站还是旧的，没有整理这回事
+        self.looked = time.monotonic()
+        if not self.item:
+            self.desk.open = None
+        elif was != (self.item['id'], self.item['rev']):
+            self.strikes = 0
+            self.say(f"资料 {self.item['id']}：开始整理《{self.item['name']}》。")
+        return was == (self.item and (self.item['id'], self.item['rev']))
+
+    def turn(self):
+        """走一步。没有要整理的、模型不在，返回 None；不然是 (编号, 理完没有)。"""
+        if self.looked is None or time.monotonic() - self.looked >= LOOK:
+            self.look()
+        if not self.item or not awake(self.url):
+            return None
+        number = self.item['id']
+        try:
+            found = self.desk.turn(dict(self.item, folders=[one for one in self.item.get('folders') or () if not aside(one)]), self.load, self.ask, self.item.get('about') or '', self.item.get('today') or '')
+        except mission_tidy.GaveUp as error:
+            self.back(str(error))
+            return number, False
+        except Changed:
+            self.item = None
+            self.say(f'资料 {number}：原文又改了，从头看一遍。')
+            return None
+        except (ModelError, OSError, mission_vault.Trouble):
+            raise
+        except Exception as error:
+            if hasattr(error, 'exit_code'):
+                raise
+            self.desk.forget(number)   # 多半是存着的坏了，下次从头来
+            self.back(f'出了意外（{type(error).__name__}）')   # 只放回这一份，不让整个停下
+            return number, False
+        return number, bool(found) and self.hand(found)
+
+    def load(self):
+        """原文：有原件的从原件取全部文字，没有的取网站上这一版的正文。"""
+        item = self.item
+        if item.get('file'):
+            text, why = None, '这台机器上没有原件'
+            try:
+                if path := self.store.find(int(item['file'])):
+                    text = extract(path)
+            except OSError as error:
+                why = f'原件打不开（{type(error).__name__}）'
+            if text is None:
+                if not (self.store.root / '.网站').is_file():   # 多半是硬盘没挂上，不是这一份的问题
+                    raise mission_vault.Trouble('库里现在是空的，先不整理。看看硬盘挂上没有，--vault 和保管员的 --dir 是不是同一个。')
+                raise mission_tidy.GaveUp(why)
+        else:
+            rows = self.call('POST', '/vault/read', dict(want=[['doc', item['id']]]))['data']['items']
+            if not rows or mission_vault.edition(rows[0]['ver']) != item['rev']:
+                raise Changed()
+            text = rows[0]['text']
+        if not text.strip():
+            raise mission_tidy.GaveUp('没有能读的文字')
+        self.short = text.endswith(SHORT)
+        return hide(text, item['rules'])
+
+    def ask(self, messages, tools):
+        """问一次。模型没写出东西的，算没交对；没回应的原样抛出去，下次再问这一步。
+        模型明明开着、这一步却连着几次没回应：拿一件小事试试，小事办得成，就是这一份的问题，放回去，别让它一直挡着后面的。"""
+        try:
+            got = complete(self.url, self.model, messages, tools, True, WAIT, OUTPUT)
+        except ModelError as error:
+            if error.__cause__ is None:
+                got = '', []
+            else:
+                self.strikes += awake(self.url)
+                if self.strikes < STRIKES:
+                    raise
+                self.strikes = 0
+                if not self.fine():
+                    raise
+                raise mission_tidy.GaveUp(f'模型连着 {STRIKES} 次没有回应') from error
+        self.strikes = 0
+        return got
+
+    def fine(self):
+        tool = dict(type='function', function=dict(name='ok', description='说一声好。', parameters=dict(type='object', properties={})))
+        try:
+            complete(self.url, self.model, [dict(role='user', content='调用一次 ok。')], [tool], True, 60, 2000)
+        except ModelError as error:
+            return error.__cause__ is None
+        return True
+
+    def hand(self, found):
+        """先一篇篇交，最后交导读。断在中间，下次整份重新交一遍，不用再问模型；网站按标题认，不会多出来。"""
+        number, rev, rules = self.item['id'], self.item['rev'], self.item['rules']
+        safe = lambda text: hide(text, rules)   # 原文已经去过一遍，这里管模型自己写的那几句
+        place = lambda folder: '' if aside(folder) else safe(folder)
+        try:
+            for page in found['pages']:
+                body = base64.b64encode(gzip.compress(safe(page['body']).encode('utf-8'), 9)).decode('ascii')
+                self.call('POST', f'/tidy/{number}/page', dict(rev=rev, title=safe(page['title']), folder=place(page['folder']), body_gz=body))
+            self.call('POST', f'/tidy/{number}/done', dict(rev=rev, summary=safe(found['summary']) + SHORT * self.short, points=[dict(text=safe(point['text']), page=safe(point['page'])) for point in found['points']],
+                                                           titles=[safe(page['title']) for page in found['pages']], folder=place(found['folder']), left_out=found['left']))
+        except Exception as error:
+            if getattr(error, 'exit_code', None) != 4:
+                raise
+            if self.look():   # 还是这一版，那就是这一份它不收；原文改了的，已经换成新的了
+                self.back(str(error))
+            return False
+        self.desk.done(number)
+        self.say(f"资料 {number}：整理好了，" + (f"分成 {len(found['pages'])} 篇。" if found['pages'] else '不用拆，写了导读。'))
+        self.item = None
+        return True
+
+    def back(self, why):
+        number, rev, self.item = self.item['id'], self.item['rev'], None
+        self.desk.open = None
+        self.say(f'资料 {number}：没整理成，{why}')
+        try:
+            self.call('POST', f'/tidy/{number}/release', dict(rev=rev, why=why[:200]))
+        except Exception as error:
+            if getattr(error, 'exit_code', None) != 4:   # 原文已经改了、收起来了，本来就不用放回去
+                raise
+
+
+class Changed(Exception):
+    """网站上的原文和说好的不是同一版。"""
+
+
+def aside(folder):
+    """网站自己用的两个文件夹，不往里放整理好的。"""
+    return folder.split('/')[0].strip() in ('待整理', '原文')
+
+
+def serve(call, url, model, interval=10, budget=90000, think=False, once=False, meaning=None, store=None, tidy=True):
     """call(method, path, data) 是已登录的 Mission 连接。模型出错就把问题放回去重排，网站最多让试三次。
-    store 是库所在的文件夹（mission_keeper.Store）。先答问题，再整理附件，最后才算编码。"""
+    store 是库所在的文件夹（mission_keeper.Store）。先答问题，再整理附件，再算编码，最后走一步整理（tidy 关掉就不做）；走完一步马上回头看问题。"""
     last = []
 
     def say(text):
@@ -566,8 +796,9 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
 
     say(f'图书管理员上岗：{model}，每 {interval:g} 秒看一次有没有新问题。')
     index, left, checked = mission_find.Index(store.root, meaning) if meaning else None, False, None
+    desk = Tidying(call, url, model, store, say) if tidy else None
     while True:
-        item, filed, failed, answered = None, None, False, False
+        item, filed, failed, answered, coded, tidied = None, None, False, False, False, None
         try:
             item = call('POST', '/asks/next', dict(vault=1))['data']['next']
             if item:
@@ -581,10 +812,10 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
                 else:
                     say(f'问题 {item["id"]} 答好了，查了 {rounds} 轮，用了 {time.monotonic() - started:.0f} 秒。' if answered else
                         f'问题 {item["id"]} 用到的内容刚刚改了谁能看，这次的回答不要了，重新答。')
-            elif filed := tidy(call, url, model, store, think, say):
+            elif filed := file_next(call, url, model, store, say):
                 failed = not filed[1]
             elif index and (left or checked is None or time.monotonic() - checked > 60):   # 闲着就把新写的算好，一次一批，有问题随时让开
-                checked, left = time.monotonic(), False
+                checked, left, coded = time.monotonic(), False, True
                 try:
                     left = index.turn()
                     if not left and index.changed and index.rooms():   # 库还没对过的不算，免得把网站上记着的清空
@@ -596,15 +827,21 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
                 except (ModelError, OSError, sqlite3.Error) as error:
                     failed = True
                     say(str(error) if isinstance(error, ModelError) else f'意思编码没存上（{type(error).__name__}），下次再算。')
+            if desk and not (item or filed or failed or left) and (once or not coded):   # 刚算过编码的，先回头看一眼问题
+                try:
+                    tidied = desk.turn()
+                except (ModelError, OSError, mission_vault.Trouble) as error:
+                    failed = True
+                    say(f'整理停了一下，等会儿接着来：{error}')
         except Exception as error:
             if getattr(error, 'exit_code', None) not in (4, 5):   # 断网、被拒就下次再来；登录失效要停下
                 raise
             failed = True
             say(str(error))
-        if left and not item and not filed and not failed:
+        if (left or coded and desk and not once) and not item and not filed and not failed:
             continue
         if once:
             return dict(ok=True, data=dict(handled=item['id'] if item else None, answered=answered,
-                                           filed=filed[0] if filed and filed[1] else None))
-        if failed or not (item or filed):
+                                           filed=filed[0] if filed and filed[1] else None, **({'tidied' if tidied[1] else 'tidying': tidied[0]} if tidied else {})))
+        if failed or not (item or filed or tidied):
             time.sleep(interval)

@@ -18,7 +18,7 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 from . import library, private
 from .db import connect, roster
 from .honors import MEDALS, PIECES, medal_key, piece_xp
-from .service import LONG_TALK, WORK_LOG, InvalidAction, act, edit_task, finish, insert_task, join_to_hand, members_of, now, on_own, parse_deadline, plain_title
+from .service import LONG_TALK, WORK_LOG, InvalidAction, act, edit_task, finish, insert_task, join_to_hand, members_of, now, on_own, parse_deadline, pick_people, plain_title
 
 CONTRIBUTIONS = {'result': '交成果', 'log': '写进展', 'split': '拆分工', 'check': '验收'}
 PHASE = re.compile(r'\s*（第 (\d+) 期）$')
@@ -205,6 +205,7 @@ def deliver(path, task_id, user_id, body, people=(), via='web'):
             raise InvalidAction('正在一起做的人才能交成果。')
         if any(uid not in members for uid in people):
             raise InvalidAction('只能写上一起做这个任务的人。')
+        pick_people(db, people)
         delivery = record(db, task, user_id, body, people, via=via)
         _event(db, task_id, user_id, 'deliver', headline(body))
         return delivery
@@ -277,8 +278,9 @@ def settle(path, task_id, user_id, body, raw_deadline, credit=None, tz=None):
         tags = [row['tag'] for row in db.execute('SELECT tag FROM task_tags WHERE task_id=? ORDER BY rowid', (task_id,))]
         follow = insert_task(db, user_id, next_title(task['title']), task['description'], task['requirements'],
                              tags or [task['category']], task['project'], task['importance'], task['urgency'], deadline,
-                             'team', task['team_size'], brief=task['brief'], place=task['place'], private=task['private'])
-        db.execute('INSERT INTO task_viewers (task_id,user_id) SELECT ?,user_id FROM task_viewers WHERE task_id=?', (follow, task_id))
+                             'team', task['team_size'], brief=task['brief'], place=task['place'], private=task['private'] and not task['by_project'])
+        if not task['by_project']:   # 跟着项目的，insert_task 已经填好了
+            db.execute('INSERT OR IGNORE INTO task_viewers (task_id,user_id) SELECT ?,user_id FROM task_viewers WHERE task_id=?', (follow, task_id))
         db.executemany('INSERT INTO task_members (task_id,user_id,joined_at) VALUES (?,?,?)', [(follow, uid, now()) for uid in members])
         db.execute("UPDATE tasks SET status='active' WHERE id=?", (follow,))
         moved = db.execute("SELECT COUNT(*) FROM tasks WHERE parent_id=? AND status<>'done' AND deleted_at IS NULL", (task_id,)).fetchone()[0]
@@ -303,7 +305,7 @@ def settled_work(db, task_id):
 def projects(db, viewer):
     """已有的项目名，发布和改任务时可以直接选。"""
     return [row[0] for row in db.execute(f'''SELECT DISTINCT project FROM tasks t
-        WHERE project IS NOT NULL AND deleted_at IS NULL AND {private.see(db, viewer)} ORDER BY project''')]
+        WHERE parent_id IS NULL AND project IS NOT NULL AND deleted_at IS NULL AND {private.see(db, viewer)} ORDER BY project''')]
 
 
 def listing(db, task_id):
@@ -457,25 +459,43 @@ def install(app):
             team_tags = db.execute('SELECT name,note FROM org_tags ORDER BY position,name').fetchall()
             picked = [row[0] for row in db.execute('SELECT tag FROM task_tags WHERE task_id=? ORDER BY rowid', (task_id,))]
             known = projects(db, g.user['id'])
-            chosen = private.people(db, task_id) or []
+            chosen = private.current_people(db, task_id) or []
             members = roster(db, exclude=task['owner_id'])
-        viewers, closed = [str(person['id']) for person in chosen], bool(task['private'])
+            from . import projects as level
+            shut = level.shut(db, g.user['id'])
+            along = level.reach(db, task['project'], task_id) if task['kind'] == 'team' and task['project'] and not task['private'] and level.runs(db, g.user['id'], task['project']) else None
+        alone, along = bool(along) and not (along['tasks'] or along['docs']), along if along and (along['tasks'] or along['docs']) else None
+        viewers, closed = [str(person['id']) for person in chosen], bool(task['private']) and not task['by_project']
         values = {key: task[key] or '' for key in ('title', 'brief', 'place', 'description', 'requirements', 'project')}
         if request.method == 'POST':
             values = {key: request.form.get(key, '') for key in values}
             picked, viewers = request.form.getlist('tags'), request.form.getlist('viewers')
             closed = request.form.get('private') == '1'
             # 分工没有这一栏，谁能看跟着大任务走
-            who = dict(private=closed, viewers=viewers if closed else []) if 'private' in request.form and not task['parent_id'] else {}
+            whole = {'0': False, '1': True}.get((request.form.getlist('whole_project') or [''])[-1])   # 页面上没有这一栏就不说
+            who = dict(private=closed, viewers=viewers if closed else [], whole_project=whole) if 'private' in request.form and not task['parent_id'] else {}
+            same = values['project'].strip().lower() == (task['project'] or '').lower()
+            if task['by_project'] and not closed and not same:
+                who = {}   # 挪出私密项目，选着的是「项目里的人」，不是要公开
+            sent = {key: values[key] for key in values if key != 'project' or not task['parent_id']}
             try:
-                changed = edit_task(path, task_id, g.user['id'],
-                                    dict(values, tags=' '.join(picked + [request.form.get('new_tags', '')]), **who))
-                flash('改好了。' if changed else '没有改动。', 'success')
+                changed = edit_task(path, task_id, g.user['id'], dict(sent, tags=' '.join(picked + [request.form.get('new_tags', '')]), **who))
+                with connect(path) as db:
+                    now_is = db.execute('SELECT private,by_project FROM tasks WHERE id=?', (task_id,)).fetchone()
+                if task['by_project'] and not same and now_is['private']:
+                    flash(f"改好了，「{values['project'].strip()}」里的人看得到。" if now_is['by_project'] else '改好了。它还是只给原来那些人看；想让大家都看到，再改一次。', 'success')
+                elif now_is['by_project'] and not task['by_project'] and same and not task['parent_id'] and closed:
+                    with connect(path) as db:
+                        inside = private.folk(db, task['project']) or set()
+                        lost = [row['name'] for row in members if row['id'] in set(level.reach(db, task['project'])['writers']) - inside]
+                    flash(f"改好了，整个「{task['project']}」项目都只给选中的人看了。" + (f"{'、'.join(lost)}写过里面的资料，没选上，现在看不到了。" if lost else ''), 'success')
+                else:
+                    flash('改好了。' if changed else '没有改动。', 'success')
                 return redirect(url_for('detail', task_id=task_id))
             except InvalidAction as error:
                 flash(str(error), 'error')
         return render_template('edit.html', task=task, values=values, picked=picked, team_tags=team_tags, projects=known,
-                               closed=closed, members=members, viewers=viewers, fixed=[person['id'] for person in chosen if person['fixed']],
+                               shut_projects=shut, along=along, alone=alone, closed=closed, members=members, viewers=viewers, fixed=[person['id'] for person in chosen if person['fixed']],
                                extra=[tag for tag in picked if tag not in {row['name'] for row in team_tags}])
 
     app.register_blueprint(page)

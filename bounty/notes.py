@@ -9,7 +9,7 @@ from flask import Blueprint, abort, flash, g, jsonify, redirect, render_template
 from markupsafe import Markup, escape
 
 from . import stages
-from .db import connect
+from .db import connect, roster
 from .private import can_see, see
 from .honors import EFFORT, IMPORTANCE, medal_key
 from .service import InvalidAction, now, zone
@@ -448,7 +448,7 @@ def install(app):
             groups = todos(db, owner, g.user['id'])
             tasks = my_tasks(db) if owner == g.user['id'] else []
             reward = stages.note_receipt(db, request.args.get('new', type=int), g.user['id'])
-            people = db.execute('SELECT id,name FROM users ORDER BY name').fetchall()
+            people = roster(db)
             crew = {row[0] for row in db.execute('''SELECT DISTINCT b.user_id FROM task_members a
                 JOIN task_members b ON b.task_id=a.task_id JOIN tasks t ON t.id=a.task_id
                 WHERE a.user_id=? AND t.deleted_at IS NULL AND t.status IN ('open','active','review')''', (g.user['id'],))}

@@ -4,9 +4,12 @@
 - 存取文件（keeper）和整理（filing）是机器上的两个进程，用图书管理员的钥匙，都是它们主动来，本站不连它们。
   机器报的大小对得上，网站才删自己那份；要下载时请它送回来，闲置一天再删。
 - 能不能看只认任务：挂在任务上的跟着 private.can_see 走，没挂上的只有传的人看得到。私密任务的附件不给机器，也不整理。
+- 资料库的原件（enclose）没有任务，doc_id 指着它的那篇，谁能看跟着那篇；抽出来的文字直接写进那篇。凡是 task_id 空的地方都要分清：
+  doc_id 也空的才是传了还没挂上的。
 - 整理的规矩、工具和权限都在这里，机器只负责抽文字和算。模型只写标题、文件夹、摘要和要点，正文用原文摘录。
 - 整理成的资料记在 doc_id 上，谁能看跟着任务变（library.select），所以删掉附件后这一行还留着，直到任务彻底删除。"""
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -17,7 +20,7 @@ from pathlib import Path
 from flask import Blueprint, flash, g, jsonify, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import HTTPException, NotFound
 
-from . import library, private
+from . import library, private, vault
 from .archive import TRASH_DAYS
 from .db import connect
 from .librarian import ago
@@ -35,7 +38,11 @@ DAY = 24 * 60                   # 没传完的、没挂上的、送回来没人�
 BUSY = 10                       # 几分钟内有人在下的副本，地方不够也不收
 LEASE, TRIES = 10, 3            # 整理时几分钟没动静就放回去，最多试几次
 TEXT_LIMIT, FOLDERS = 18000, 60
+LONG = 8000                     # 原件里的文字超过这么多，就等闲着时拆开（tidy.py）
 SUMMARY_LIMIT, POINT_LIMIT, POINTS = 400, 200, 6
+HIDDEN = '（这一行像有密码，没有放上来）'
+SPAN = 200                      # 私钥从 BEGIN 往下最多找这么多行
+OWN = '(a.task_id IS NULL AND a.doc_id IS NOT NULL)'   # 资料库的原件
 LONG_AGO = '2000-01-01T00:00:00+00:00'   # 任务彻底删除时用：马上算过期
 PROSE = {'.txt', '.md', '.markdown', '.html', '.htm', '.docx', '.pptx', '.xlsx', '.pdf', ''}   # 别的当代码，原样放
 
@@ -154,9 +161,9 @@ def keeper_online(db):
     return bool(row and row[0] > ago(3))
 
 
-SELECT = '''SELECT a.*,u.name user_name,t.owner_id,t.title task_title,t.brief task_brief,t.kind task_kind,t.parent_id,COALESCE(r.project,'') project,
-        COALESCE(r.private,0) secret,(t.deleted_at IS NOT NULL OR r.deleted_at IS NOT NULL) trashed
-    FROM attachments a JOIN users u ON u.id=a.user_id LEFT JOIN tasks t ON t.id=a.task_id LEFT JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)'''
+SELECT = '''SELECT a.*,u.name user_name,t.owner_id,t.title task_title,t.brief task_brief,t.kind task_kind,t.parent_id,COALESCE(r.project,CASE WHEN a.task_id IS NULL THEN d.project END,'') project,
+        d.folder doc_folder,d.title doc_title,COALESCE(r.private,0) secret,(t.deleted_at IS NOT NULL OR r.deleted_at IS NOT NULL) trashed
+    FROM attachments a JOIN users u ON u.id=a.user_id LEFT JOIN tasks t ON t.id=a.task_id LEFT JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id) LEFT JOIN docs d ON d.id=a.doc_id'''
 
 
 def _row(db, file_id):
@@ -164,7 +171,9 @@ def _row(db, file_id):
 
 
 def _allowed(db, viewer, row):
-    """没挂任务的只有传的人看得到；任务在回收站里时只剩发布者。"""
+    """没挂任务的只有传的人看得到，资料库的原件跟着它的那篇；任务在回收站里时只剩发布者。"""
+    if row['task_id'] is None and row['doc_id']:
+        return bool(vault.seen(db, viewer, [('doc', row['doc_id'])]))
     if row['task_id'] is None:
         return row['user_id'] == viewer
     return private.can_see(db, viewer, row['task_id']) and (not row['trashed'] or row['owner_id'] == viewer)
@@ -178,8 +187,8 @@ def _seen(db, viewer, file_id, dropped=False):
 
 
 def _open(db):
-    """机器能碰的：挂在公开任务上、附件和任务都没删。接在 SELECT 后面。"""
-    return f"WHERE a.task_id IS NOT NULL AND a.deleted_at IS NULL AND t.deleted_at IS NULL AND r.deleted_at IS NULL AND {private.see(db, None, 'a.task_id')}"
+    """机器能碰的：挂在公开任务上、附件和任务都没删；还有资料库的原件。接在 SELECT 后面。"""
+    return f"WHERE a.deleted_at IS NULL AND ({OWN} OR a.task_id IS NOT NULL AND t.deleted_at IS NULL AND r.deleted_at IS NULL AND {private.see(db, None, 'a.task_id')})"
 
 
 # ---------------- 传上来 ----------------
@@ -193,7 +202,7 @@ def begin(path, user_id, name, size):
     if size > SIZE:
         raise InvalidAction(f'「{name}」有 {readable_size(size)}，单个最多 {readable_size(SIZE)}。大文件放在网盘或机器上，在说明里写清在哪。')
     with connect(path, write=True) as db:
-        loose = db.execute('SELECT COUNT(*),COALESCE(SUM(size),0) FROM attachments WHERE user_id=? AND task_id IS NULL AND sent_at IS NULL', (user_id,)).fetchone()
+        loose = db.execute('SELECT COUNT(*),COALESCE(SUM(size),0) FROM attachments WHERE user_id=? AND task_id IS NULL AND doc_id IS NULL AND sent_at IS NULL', (user_id,)).fetchone()
         if loose[0] >= LOOSE or loose[1] + size > LOOSE_SIZE:
             raise InvalidAction(f'你有 {loose[0]} 份（{readable_size(loose[1])}）传了还没挂到任务上的，先挂上或者去掉几份。找不到的不用管，过一天会清掉。')
         cleared = _room(db, path, size)
@@ -243,7 +252,7 @@ def _receive(path, file_id, at, data, pick):
 
 
 def put(path, user_id, file_id, at, data):
-    return _receive(path, file_id, at, data, lambda row: row['user_id'] == user_id and row['task_id'] is None and not row['sent_at'] and not row['deleted_at'])[0]
+    return _receive(path, file_id, at, data, lambda row: row['user_id'] == user_id and row['task_id'] is None and not row['doc_id'] and not row['sent_at'] and not row['deleted_at'])[0]
 
 
 # ---------------- 挂到任务上 ----------------
@@ -258,6 +267,8 @@ def _check(db, user_id, ids, secret, task_id=None, have=0):
             continue
         if row['task_id'] is not None:
             raise InvalidAction(f'「{row["name"]}」已经在别的任务上了，要用就再传一份。')
+        if row['doc_id']:
+            raise InvalidAction(f'「{row["name"]}」已经在资料库里了，要用就再传一份。')
         if not row['here']:
             raise InvalidAction(f'「{row["name"]}」还没传完，等它传完或者去掉。')
         rows.append(row)
@@ -266,6 +277,47 @@ def _check(db, user_id, ids, secret, task_id=None, have=0):
     if secret and rows and _fits(db, sum(row['size'] for row in rows), secret=True, look=True) is None:
         raise InvalidAction(f'私密任务的附件一共最多 {readable_size(SECRET_STORE)}，已经放不下了。删掉不用的，或者写清放在哪。')
     return rows
+
+
+def enclose(path, user_id, file_id, title=None, project=None, folder=None, closed=None, people=None, doc_id=None, rev=None, via='cli'):
+    """资料库的原件：新建一篇带着它的；写了 doc_id 就是给那篇换一份，多出一版，旧的按删掉处理。返回那一篇的编号，重发一次也还是它。
+    正文先写一句，等机器抽出文字再换上；别人已经写过的正文留着。"""
+    with connect(path, write=True) as db:
+        row = db.execute('SELECT * FROM attachments WHERE id=? AND user_id=? AND deleted_at IS NULL', (file_id, user_id)).fetchone()
+        if not row:
+            raise InvalidAction('这份文件找不到了，重新传一次。')
+        if row['task_id'] is not None or row['doc_id'] and row['doc_id'] != (doc_id or row['doc_id']):
+            raise InvalidAction(f'「{row["name"]}」已经在别处用着，要用就再传一份。')
+        if row['doc_id']:
+            return row['doc_id']
+        if not row['here']:
+            raise InvalidAction(f'「{row["name"]}」还没传完，等它传完再放进来。')
+        body = library.PENDING.format(row['name'])
+        if doc_id is None:
+            title = (title or '').strip() or Path(row['name']).stem or row['name']
+            folder = library.INBOX if folder is None else library._folder(folder)
+            if folder.split('/')[0] == library.INBOX:   # 名字反正要重起，先编个号放下
+                title = library.unique(db, (project or '').strip(), title)
+            kept, made = False, library.put(db, user_id, body, title, project, via=via, folder=folder, closed=closed, people=people, twins=folder.split('/')[0] == library.INBOX)
+        else:
+            old = library.get(db, doc_id, user_id)
+            if old and (old['task_id'] or old['source_id'] or library._on_task(db, old)):
+                raise InvalidAction('这篇跟着任务走，文件在任务上换。' if not old['source_id'] else '这篇是从别的原文整理来的，到原文上换文件。')
+            kept = bool(old) and _untouched(db, old) is False   # 有人写过正文的留着，新原件照样换上
+            body = old['body'] if kept else body
+            made = library.put(db, user_id, body, title, doc_id=doc_id, rev=rev, via=via, closed=closed, people=people, again=True)
+            db.execute('UPDATE attachments SET deleted_at=?,gone_at=NULL,wanted_at=NULL WHERE doc_id=? AND task_id IS NULL AND deleted_at IS NULL', (now(), doc_id))
+        db.execute('UPDATE attachments SET doc_id=?,wrote=? WHERE id=?', (made, 0 if kept else db.execute('SELECT rev FROM docs WHERE id=?', (made,)).fetchone()[0], file_id))
+        return made
+
+
+def _untouched(db, doc):
+    """带原件的那篇，正文还是不是自动写的那些；没有原件的是 None。"""
+    file = db.execute('SELECT wrote FROM attachments WHERE doc_id=? AND task_id IS NULL AND deleted_at IS NULL', (doc['id'],)).fetchone()
+    if not file:
+        return None
+    old = db.execute('SELECT body FROM doc_revs WHERE doc_id=? AND rev=?', (doc['id'], file['wrote'])).fetchone()
+    return bool(old) and old[0] == doc['body']
 
 
 def _count(db, task_id):
@@ -340,7 +392,7 @@ def _shown(db, row, viewer, task_id=None):
     state, words = _state(row, online)
     return dict(id=row['id'], name=row['name'], size=row['size'], got=row['got'], state=state, state_text=words, user_name=row['user_name'], doc_id=row['doc_id'],
                 here=bool(row['here']), wanted=bool(row['wanted_at']), keeper=online, from_big=task_id is not None and row['task_id'] != task_id,
-                task_id=row['task_id'], created_at=row['created_at'], can_drop=viewer in (row['user_id'], row['owner_id']))
+                task_id=row['task_id'], created_at=row['created_at'], can_drop=viewer in (row['user_id'], row['owner_id']) and (row['task_id'] is not None or not row['doc_id']))
 
 
 def status(path, viewer, file_id):
@@ -367,7 +419,7 @@ def dropped(db, task, viewer):
 def unbound(db, user_id, values):
     """表单没过、重新填的时候：已经传上来的几份还列着。"""
     ids = [int(value) for value in values if value.isdecimal() and int(value) < 2 ** 63]
-    rows = [row for row in map(lambda file_id: _row(db, file_id), dict.fromkeys(ids)) if row and row['task_id'] is None and row['user_id'] == user_id and not row['deleted_at']]
+    rows = [row for row in map(lambda file_id: _row(db, file_id), dict.fromkeys(ids)) if row and row['task_id'] is None and not row['doc_id'] and row['user_id'] == user_id and not row['deleted_at']]
     return [_shown(db, row, user_id) for row in rows]
 
 
@@ -376,7 +428,7 @@ def of_doc(db, doc_id, viewer):
     found = []
     for row in db.execute(f'{SELECT} WHERE a.doc_id=? AND a.deleted_at IS NULL', (doc_id,)).fetchall():
         if _allowed(db, viewer, row):
-            title = None if row['trashed'] else plain_title(dict(title=row['task_title'], brief=row['task_brief'], kind=row['task_kind']))
+            title = None if row['trashed'] or row['task_id'] is None else plain_title(dict(title=row['task_title'], brief=row['task_brief'], kind=row['task_kind']))
             found.append(dict(_shown(db, row, viewer), task_id=row['task_id'] if title else None, task_title=title))
     return found
 
@@ -430,6 +482,8 @@ def drop(path, viewer, file_id):
         row = _seen(db, viewer, file_id)
         if viewer not in (row['user_id'], row['owner_id']):
             raise InvalidAction('只有传的人和任务发布者能删附件。')
+        if row['task_id'] is None and row['doc_id']:
+            raise InvalidAction(f'这是资料 {row["doc_id"]} 的原件。要换就传一份新的，不要了就把那篇收起来。')
         if row['task_id'] is None:
             db.execute('DELETE FROM attachments WHERE id=?', (file_id,))
         else:
@@ -444,6 +498,8 @@ def restore(path, viewer, file_id):
         row = _seen(db, viewer, file_id, dropped=True)
         if viewer not in (row['user_id'], row['owner_id']):
             raise InvalidAction('只有传的人和任务发布者能恢复附件。')
+        if row['task_id'] is None:
+            raise InvalidAction('这份已经换成新的了，要用旧的就再传一次。')
         if row['deleted_at'] <= ago(TRASH_DAYS * DAY):
             raise InvalidAction('这份已经清掉了，不能恢复，重新传一份。')
         if _count(db, row['task_id']) >= EACH:
@@ -548,7 +604,7 @@ def filing_next(path):
         if not row:
             return None
         db.execute("UPDATE attachments SET taken_at=?,tries=tries+1,text='' WHERE id=?", (now(), row['id']))
-        return dict(id=row['id'], name=row['name'], project=row['project'])
+        return dict(id=row['id'], name=row['name'], project=row['project'], own=row['task_id'] is None, rules=library.rules())
 
 
 def _taken(db, file_id):
@@ -560,6 +616,59 @@ def _taken(db, file_id):
     if row['filing'] not in ('waiting', 'done'):
         raise InvalidAction('这一份已经有结果了。')
     return row
+
+
+def keyed(lines):
+    """私钥占了哪几行：{第几行: 是不是开头那行}。从 BEGIN 一直到 END，中间夹着页码、行号、引号也算。
+    没有写着 END 的，去掉紧接着像私钥的几行，和后面带着一长串的。和机器上的 mission_librarian.keyed 一样。"""
+    begin, found = dict(library.SECRETS)['私钥'], {}
+    for n, line in enumerate(lines):
+        mark = begin.search(line)
+        if not mark or n in found:
+            continue
+        found[n] = True
+        if '-----END' in line[mark.end():]:
+            continue
+        last = min(n + 1 + SPAN, len(lines))
+        stop = next((k for k in range(n + 1, last) if '-----END' in lines[k] or begin.search(lines[k])), last)
+        if stop < last and '-----END' in lines[stop]:
+            inside = range(n + 1, stop + (not begin.search(lines[stop])))
+        else:
+            near = next((k for k in range(n + 1, stop) if not re.fullmatch(r'[\s>]*(?:[A-Za-z0-9+/=]*|[A-Za-z-]+: .*)\s*', lines[k])), stop)
+            inside = [k for k in range(n + 1, stop) if k < near or re.search(r'[A-Za-z0-9+/=]{40}', lines[k])]
+        found.update(dict.fromkeys(inside, False))
+    return found
+
+
+def _scrub(text):
+    """像有密码、公网地址的行换成一句话，私钥整段去掉。机器上先去过一遍，这里再看一次。"""
+    lines = text.split('\n')
+    key = keyed(lines)
+    return '\n'.join(HIDDEN if key.get(n) or library.spot(line) else line for n, line in enumerate(lines) if key.get(n, True))
+
+
+def _fill(db, row, body, *was):
+    """资料库的原件：抽出来的文字写进它的那篇。整篇都是自动写的就整个换掉，还算这一版；有人添过话的，只换自动写的那一段（was，或者刚放进来时的那句），算新的一版。
+    wrote 记着写到哪了：整篇都是自动写的，是那一版的编号；里面还有别人写的，是 -1；正文早就换成别的、没有地方写，是 0，闲着时另外成篇（tidy.py）。"""
+    doc = db.execute('SELECT * FROM docs WHERE id=?', (row['doc_id'],)).fetchone()
+    wrote = 0
+    if _untouched(db, doc):
+        library.rewrite(db, doc['id'], body, fresh=False)
+        wrote = doc['rev']
+    elif (part := next((one for one in (*was, library.PENDING.format(row['name'])) if one in doc['body']), None)) and len(doc['body']) - len(part) + len(body) <= library.BODY_LIMIT:
+        wrote = -1
+        if part != body:
+            library.rewrite(db, doc['id'], doc['body'].replace(part, body, 1))
+    db.execute('UPDATE attachments SET wrote=? WHERE id=?', (wrote, row['id']))
+
+
+def _name(db, row, title, folder_name):
+    """资料库的原件：在「待整理」里的，用上模型起的名字和文件夹。"""
+    doc = db.execute('SELECT * FROM docs WHERE id=?', (row['doc_id'],)).fetchone()
+    if doc['folder'].split('/')[0] == library.INBOX:
+        db.execute('UPDATE docs SET folder=?,title=? WHERE id=?', (folder_name if folder_name.split('/')[0] != library.INBOX else '',
+                   library.unique(db, doc['project'], title, own=doc['id']) if doc['rev'] == row['wrote'] else doc['title'], doc['id']))   # 有人改过的，名字不动
+        library._keep(db, doc['id'])
 
 
 def _close(db, row, filing, note=''):
@@ -578,15 +687,28 @@ def filing_text(path, file_id, text, total):
         row = _taken(db, file_id)
         if row['filing'] == 'done':
             raise InvalidAction('这一份已经整理好了。')
+        own = row['task_id'] is None
         if not text:
+            if own:
+                _fill(db, row, f'原件是「{row["name"]}」，里面没有能读的文字。')
             return dict(_close(db, row, 'no_text', '没有能读的文字，原件可以下载'), messages=[], tools=[])
-        found = library.spot(f"{row['name']}\n{text}")
+        if own:
+            kept = _scrub(text)
+            total, text = total + len(kept) - len(text), kept
+        total = max(total, len(text))
+        db.execute('UPDATE attachments SET chars=? WHERE id=?', (total, file_id))
+        if own:   # 先把文字放上：后面起名没成，也搜得到。长的不在这里起名，闲着时再拆
+            _fill(db, row, _compose(row['name'], '', [], text, total))
+            if total > LONG:
+                return dict(_close(db, row, 'done'), messages=[], tools=[])
+        found = library.spot(text if own else f"{row['name']}\n{text}")
         if found:   # 不给模型，也不存下来、不回显
             return dict(_close(db, row, 'held', f'里面像有{found[1]}，没有整理'), messages=[], tools=[])
-        db.execute('UPDATE attachments SET text=?,taken_at=? WHERE id=?', (f'{max(total, len(text))}\n{text}', now(), file_id))
-        places = sorted({doc['folder'] for doc in library.listing(db, None, project=row['project'])} - {''})[:FOLDERS]
+        db.execute('UPDATE attachments SET text=?,taken_at=? WHERE id=?', (f'{total}\n{text}', now(), file_id))
+        places = sorted({doc['folder'] for doc in library.listing(db, None, project=row['project'])} - {''})
+        places = [place for place in places if place.split('/')[0] not in (library.INBOX, library.RAW)][:FOLDERS]
     part = f'摘录，全文 {total} 字' if total > len(text) else '全文'
-    asked = '\n'.join([f"文件名：{row['name']}", f"来自任务：{plain_title(dict(title=row['task_title'], brief=row['task_brief'], kind=row['task_kind']))}",
+    asked = '\n'.join([f"文件名：{row['name']}", f"放在：{row['doc_folder'] or '最外面'}" if own else f"来自任务：{plain_title(dict(title=row['task_title'], brief=row['task_brief'], kind=row['task_kind']))}",
                        f"项目：{row['project'] or '没有归到项目'}", f"这个项目现有的文件夹：{'、'.join(places) or '还没有'}", '', f'文件里的文字（{part}）：', '<<<', text, '>>>'])
     return dict(filing='waiting', note='', messages=[dict(role='system', content=RULES), dict(role='user', content=asked)], tools=TOOLS)
 
@@ -619,6 +741,10 @@ def filing_done(path, file_id, title, folder_name, summary, points):
         found = library.spot(f'{title}\n{folder_name}\n{body}')
         if found:
             return dict(_close(db, row, 'held', f'里面像有{found[1]}，没有整理'), doc_id=None)
+        if row['task_id'] is None:
+            _fill(db, row, body, _compose(row['name'], '', [], text, int(total)))
+            _name(db, row, title, library._folder(line(folder_name, library.FOLDER_LIMIT)))
+            return dict(_close(db, row, 'done'), doc_id=row['doc_id'])
         doc_id = library.add(db, row['user_id'], row['project'], line(folder_name, library.FOLDER_LIMIT), title, body)
         _close(db, row, 'done')
         db.execute('UPDATE attachments SET doc_id=? WHERE id=?', (doc_id, file_id))
@@ -658,7 +784,7 @@ def sweep(db, moment):
     db.execute('UPDATE attachments SET deleted_at=?,gone_at=NULL WHERE task_id IS NULL AND doc_id IS NULL AND sent_at IS NOT NULL AND deleted_at IS NULL', (LONG_AGO,))
     # 过了恢复期：机器拿过的等它也删掉（keeper_next 会说）；整理成过资料的留着这一行，资料靠它认任务
     db.execute("UPDATE attachments SET here=0,wanted_at=NULL,text='',sent_at=COALESCE(sent_at,taken_at) WHERE deleted_at<=? AND gone_at IS NULL", (kept,))
-    count += db.execute('DELETE FROM attachments WHERE deleted_at<=? AND (sent_at IS NULL OR gone_at IS NOT NULL) AND doc_id IS NULL', (kept,)).rowcount
+    count += db.execute('DELETE FROM attachments WHERE deleted_at<=? AND (sent_at IS NULL OR gone_at IS NOT NULL) AND (doc_id IS NULL OR task_id IS NULL)', (kept,)).rowcount
     return count
 
 
@@ -676,7 +802,7 @@ def tidy(path):
 
 
 def forget(db, task_ids):
-    """任务彻底删除：附件一起删，机器那份等它来时说。整理成的资料，公开任务的留在资料库；私密任务的没人能看了，跟着删。"""
+    """任务彻底删除：附件一起删，机器那份等它来时说。整理成的资料，公开任务的留在资料库；私密任务的没人能看了，连同从它拆出来的几篇一起删。"""
     marks = ','.join('?' * len(task_ids))
     rows = db.execute(f'{SELECT} WHERE a.task_id IN ({marks})', task_ids).fetchall()
     db.execute(f'''UPDATE attachments SET task_id=NULL,doc_id=NULL,here=0,wanted_at=NULL,text='',deleted_at=?,sent_at=COALESCE(sent_at,taken_at),
@@ -684,8 +810,7 @@ def forget(db, task_ids):
     db.executemany('DELETE FROM attachments WHERE id=? AND (sent_at IS NULL OR gone_at IS NOT NULL)', [(row['id'],) for row in rows])
     for row in rows:
         if row['secret'] and row['doc_id']:
-            db.execute('DELETE FROM doc_revs WHERE doc_id=?', (row['doc_id'],))
-            db.execute('DELETE FROM docs WHERE id=?', (row['doc_id'],))
+            library.erase(db, [row['doc_id']])
 
 
 # ---------------- 网页 ----------------
@@ -708,8 +833,8 @@ def install(app):
         """没有 JS 时的普通表单：做完说一句，回到任务页。"""
         return request.mimetype in ('application/x-www-form-urlencoded', 'multipart/form-data')
 
-    def home(task_id):
-        return redirect(url_for('detail', task_id=task_id) + '#files' if task_id else url_for('index'))
+    def home(task_id, doc_id=None):
+        return redirect(url_for('detail', task_id=task_id) + '#files' if task_id else url_for('library.show', doc_id=doc_id) if doc_id else url_for('index'))
 
     def failed(message, status, **more):
         if form() or request.endpoint == 'files.whole':
@@ -788,7 +913,7 @@ def install(app):
                 return send()
             if not single.acquire(blocking=False):
                 flash('有人正在下载，稍后再点。', 'error')
-                return home(item['task_id'])
+                return home(item['task_id'], item['doc_id'])
             try:
                 response = send()
                 response.direct_passthrough = False   # 这样发完或者断开时才会调用 close
@@ -798,7 +923,7 @@ def install(app):
                 single.release()
                 raise
         flash(f'正在取回「{item["name"]}」，过一会儿再点下载。' if found['keeper'] else '存文件的机器现在不在，回来就取。', 'success')
-        return home(item['task_id'])
+        return home(item['task_id'], item['doc_id'])
 
     def removed(file_id):
         row = drop(path, g.user['id'], file_id)

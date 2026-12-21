@@ -201,6 +201,17 @@
     return String(text).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   }
 
+  /* ---------- 放进私密项目的，「所有人」就是项目里的人：选项跟着项目名换字 ---------- */
+  document.querySelectorAll('input[name=project][data-shut]').forEach(input => {
+    const shut = JSON.parse(input.dataset.shut);
+    const tell = () => {
+      const name = shut.find(one => one.toLowerCase() === input.value.trim().toLowerCase());
+      input.form.querySelectorAll('[data-everyone]').forEach(el => { el.textContent = name ? `「${name}」里的人` : el.dataset.everyone; });
+    };
+    input.addEventListener('input', tell);
+    tell();
+  });
+
   /* ---------- 发布页：边填边看「发现」里的样子 ---------- */
   const editor = document.querySelector('[data-editor]');
   if (editor) {

@@ -3,6 +3,7 @@
 - 房间是「正好同一批人能看」的文件夹。机器按房间给提问的人开门，所以这里算的要和 library.select、private.hidden 一模一样：
   错一个人，整份文件就给错了人。改了谁能看的规则，两边一起改，tests/test_vault_site.py 会逐人对照。
 - 资料照原文；任务、手帳、寄合是从库里生成的页，只读。只给自己看的手帳、收起来的、回收站里的都不放。
+- 资料的版本就是第几版；写了导读、带着原件的，后面再接一段记号，它们变了机器也要重新取。
 - 清单只有编号、位置和版本，不读正文；正文一份一份地取。附件不在清单里不等于可以删：要删的由 attach.keeper_next 的 gone 说。"""
 import hashlib
 import json
@@ -68,11 +69,12 @@ def seen(db, viewer, refs):
     see, found = lambda column: private.see(db, viewer, column), set()
     for kind, ids in _split(refs):
         rows = db.execute({
-            'doc': lambda: f"SELECT d.id FROM docs d WHERE d.id IN ({ids}) AND {library.opened(db, viewer)} AND {see('d.task_id')} AND {see('(SELECT f.task_id FROM attachments f WHERE f.doc_id=d.id)')}",
+            'doc': lambda: f"SELECT d.id FROM {library.DOCS} WHERE d.id IN ({ids}) AND {library.clear(db, viewer)}",
             'task': lambda: f"SELECT t.id FROM tasks t WHERE t.id IN ({ids}) AND {see('t.id')}",
             'note': lambda: f"SELECT n.id FROM notes n WHERE n.id IN ({ids}) AND n.private=0 AND {see('n.task_id')}",
             'talk': lambda: f"SELECT t.id FROM topics t WHERE t.id IN ({ids}) AND {talk.opened(db, viewer)}",
-            'file': lambda: f"SELECT a.id FROM attachments a WHERE a.id IN ({ids}) AND a.task_id IS NOT NULL AND {see('a.task_id')}"}[kind](), dict(me=viewer) if kind == 'talk' else ())
+            'file': lambda: f'''SELECT a.id FROM attachments a WHERE a.id IN ({ids}) AND (a.task_id IS NOT NULL AND {see('a.task_id')}
+                OR a.task_id IS NULL AND EXISTS(SELECT 1 FROM {library.DOCS} WHERE d.id=a.doc_id AND {library.clear(db, viewer)}))'''}[kind](), dict(me=viewer) if kind == 'talk' else ())
         found |= {(kind, row[0]) for row in rows}
     return found
 
@@ -113,13 +115,27 @@ def _ver(*fields):
     return f'{zlib.crc32(repr(fields).encode()):08x}'
 
 
+def _covered(db):
+    """拆过、而且在架的几篇把它全包含了的原文，查的时候只看那几篇就够。有一篇收起来了、照抄的原文被人改掉了、原文又改了，
+    或者带原件的那篇正文里有人另外写了话，都不算：原文照常查得到。"""
+    return {row[0] for row in db.execute('''SELECT m.source_id FROM doc_sources m JOIN docs d ON d.id=m.doc_id JOIN docs b ON b.id=m.source_id JOIN doc_guides e ON e.doc_id=b.id AND e.rev=b.rev
+        LEFT JOIN doc_revs v ON v.doc_id=d.id AND v.rev=m.rev AND d.made=0 AND d.shelved_at IS NULL WHERE m.rev>0
+        AND NOT EXISTS(SELECT 1 FROM attachments a WHERE a.doc_id=b.id AND a.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM doc_revs w WHERE w.doc_id=b.id
+            AND w.rev=CASE WHEN a.task_id IS NULL THEN a.wrote ELSE 1 END AND (w.rev=b.rev OR w.body=b.body)))
+        GROUP BY m.source_id HAVING SUM(d.shelved_at IS NULL)>0 AND MIN(d.made=1 OR COALESCE(INSTR(d.body,SUBSTR(v.body,INSTR(v.body,'## 原文')))>0,0))=1''')}
+
+
 def _docs(db, only):
-    for row in db.execute(f'''SELECT d.id,d.folder,d.title,d.rev,d.closed,d.user_id,d.updated_at at,d.task_id,w.name who,COALESCE(r.project,d.project,'') project,
-            t.title task_title,t.brief task_brief,t.kind task_kind,
-            COALESCE(r.id,(SELECT COALESCE(k.parent_id,k.id) FROM attachments f JOIN tasks k ON k.id=f.task_id WHERE f.doc_id=d.id)) root
-            FROM docs d JOIN users w ON w.id=d.updated_by LEFT JOIN tasks t ON t.id=d.task_id LEFT JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+    split = _covered(db)
+    for row in db.execute(f'''SELECT d.id,d.folder,d.title,d.rev,d.made,d.updated_at at,d.task_id,w.name who,COALESCE(r.project,d.project,'') project,
+            t.title task_title,t.brief task_brief,t.kind task_kind,m.source_id source,{library.BASE} base,{library.CLOSED} closed,{library.FOLLOWS} by_project,{library.AUTHOR} user_id,
+            (SELECT e.updated_at||'/'||e.rev FROM doc_guides e WHERE e.doc_id=d.id AND e.rev>0) guided,
+            (SELECT a.id||'/'||a.filing||'/'||a.wrote FROM attachments a WHERE a.doc_id=d.id AND a.task_id IS NULL AND a.deleted_at IS NULL) enclosed,
+            COALESCE(r.id,(SELECT COALESCE(k.parent_id,k.id) FROM tasks k WHERE k.id={library.FILED})) root
+            FROM {library.DOCS} JOIN users w ON w.id=d.updated_by LEFT JOIN tasks t ON t.id=d.task_id LEFT JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
             WHERE d.shelved_at IS NULL AND (d.task_id IS NULL OR (t.deleted_at IS NULL AND r.deleted_at IS NULL)) {only('d.id')} ORDER BY d.id'''):
-        item = dict(row, ver=row['rev'], name=row['title'])
+        more = row['guided'], row['enclosed'], row['id'] in split   # 导读换了、原件刚抽出文字，也要重新取
+        item = dict(row, raw=row['id'] in split, ver=f"{row['rev']}-{_ver(*more)}" if any(more) else row['rev'], name=row['title'])
         if row['task_id']:
             task = dict(id=row['task_id'], title=row['task_title'], brief=row['task_brief'], kind=row['task_kind'])
             item.update(name=f'{plain_title(task)} 上下文', folders=['任务'], stem=f'{_task_stem(task)} 上下文')
@@ -167,10 +183,12 @@ def _talks(db, only):
 
 
 def _files(db, only):
-    """已经在机器上的附件，和整理出来的那篇放在一起。"""
-    for row in db.execute(f'''SELECT a.id,a.name,a.size ver,a.created_at at,u.name who,r.id root,COALESCE(r.project,'') project,d.project doc_project,d.folder,d.id doc_id FROM attachments a
-            JOIN users u ON u.id=a.user_id JOIN tasks t ON t.id=a.task_id JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id) LEFT JOIN docs d ON d.id=a.doc_id
-            WHERE a.sent_at IS NOT NULL AND a.gone_at IS NULL AND a.deleted_at IS NULL AND t.deleted_at IS NULL AND r.deleted_at IS NULL {only('a.id')} ORDER BY a.id'''):
+    """已经在机器上的附件，和整理出来的那篇放在一起；资料库的原件没有任务，谁能看跟着它的那篇。"""
+    for row in db.execute(f'''SELECT a.id,a.name,a.size ver,a.created_at at,u.name who,r.id root,COALESCE(r.project,CASE WHEN a.task_id IS NULL THEN d.project END,'') project,d.project doc_project,d.folder,d.id doc_id,
+            {library.BASE} base,a.task_id IS NULL AND {library.CLOSED} closed,{library.FOLLOWS} by_project,{library.AUTHOR} user_id FROM attachments a
+            JOIN users u ON u.id=a.user_id LEFT JOIN tasks t ON t.id=a.task_id LEFT JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+            LEFT JOIN docs d ON d.id=a.doc_id LEFT JOIN doc_sources m ON m.doc_id=d.id LEFT JOIN docs b ON b.id=m.source_id
+            WHERE (t.id IS NOT NULL OR a.task_id IS NULL AND d.id IS NOT NULL AND d.shelved_at IS NULL) AND a.sent_at IS NOT NULL AND a.gone_at IS NULL AND a.deleted_at IS NULL AND t.deleted_at IS NULL AND r.deleted_at IS NULL {only('a.id')} ORDER BY a.id'''):
         tail = Path(row['name']).suffix
         tail = _part(tail[1:]) if 1 < len(tail) <= 16 else ''
         stem = Path(row['name']).stem if tail else row['name']
@@ -201,8 +219,8 @@ def entries(db):
     found, taken = [], set()
     for kind, row in _live(db):
         people = crowds.get(row['root'])          # None 是全员
-        if kind == 'doc' and row['closed']:
-            chosen = leads | {row['user_id']} | named.get(row['id'], set())
+        if kind in ('doc', 'file') and row['closed']:
+            chosen = leads | named.get(row['base'], set()) | (set() if row['by_project'] else {row['user_id']})
             people = chosen if people is None else people & chosen
         if kind == 'talk' and row['only_for'] is not None:
             chosen = {int(part) for part in row['only_for'].split(',') if part}
@@ -301,12 +319,20 @@ def _talk_page(db, row):
 
 
 def pages(db, refs):
-    """一份一份地给：{kind, id, ver, text, name, project, who, at}。不在库里的跳过；附件不在这里取。"""
+    """一份一份地给：{kind, id, ver, text, name, project, who, at}。不在库里的跳过；附件不在这里取。
+    资料多带几项：rev 第几版；made 图书管理员整理的、还没有人动过，source 来自哪份原文；raw 已经拆成几篇、那几篇把它全包含了，guide 它的摘要和要点。"""
     for ref in dict.fromkeys(refs):
         for kind, row in _live(db, [ref]) if ref[0] != 'file' else ():
             text = (db.execute('SELECT body FROM docs WHERE id=?', (row['id'],)).fetchone()[0] if kind == 'doc'
                     else dict(task=_task_page, note=_note_page, talk=_talk_page)[kind](db, row))
-            yield dict({key: row[key] for key in ('id', 'ver', 'name', 'project', 'who', 'at')}, kind=kind, text=text)
+            more = dict(rev=row['rev'], made=bool(row['made']), source=row['source'], raw=row['raw'], guide=_guide(db, row['id'])) if kind == 'doc' else {}
+            yield dict({key: row[key] for key in ('id', 'ver', 'name', 'project', 'who', 'at')}, kind=kind, text=text, **more)
+
+
+def _guide(db, doc_id):
+    """导读写成一段文字，跟着正文一起搜。"""
+    row = db.execute('SELECT summary,points FROM doc_guides WHERE doc_id=? AND rev>0', (doc_id,)).fetchone()
+    return '\n'.join([row['summary'], *(f"- {point['text']}" for point in json.loads(row['points']))]).strip() if row else ''
 
 
 def fill(wanted, load, text='text'):

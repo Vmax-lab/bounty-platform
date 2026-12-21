@@ -8,14 +8,16 @@ import zlib
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import agenda, archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, stages, tags, talk, teams, vault, work, wrapup
+from . import agenda, archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, projects, stages, tags, talk, teams, tidy, vault, work, wrapup
 from .db import connect, roster
-from .service import InvalidAction, TEAM_TZ, act, clap, create_task, edit_task, now, STATUSES
+from .honors import IMPORTANCE
+from .service import InvalidAction, PLACES, TEAM_TZ, act, clap, create_task, edit_task, now, STATUSES
 
 api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
 SHORT_TITLE = 30   # 标题不超过这么多字，就当它本身是一句人话
 MACHINE = {f'mission_api.{name}' for name in ('vault_list', 'vault_read', 'vault_alike', 'ask_next', 'ask_step', 'ask_release', 'ask_answer',
-           'keeper_next', 'keeper_read', 'keeper_write', 'keeper_stored', 'keeper_gone', 'filing_next', 'filing_text', 'filing_done', 'filing_release')}   # 只给图书管理员用，成员的凭据不行
+           'keeper_next', 'keeper_read', 'keeper_write', 'keeper_stored', 'keeper_gone', 'filing_next', 'filing_text', 'filing_done', 'filing_release',
+           'tidy_next', 'tidy_page', 'tidy_done', 'tidy_release')}   # 只给图书管理员用，成员的凭据不行
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
 
 
@@ -39,7 +41,7 @@ def authenticate():
     if token.startswith(librarian.KEY) or request.endpoint in MACHINE:
         if len(token) > 2048 or not librarian.holds_key(database(), current_app.config['SECRET_KEY'], token):
             return failure('unauthorized', '图书管理员的钥匙不对，或者已经换过了。用 mission librarian-key 重新生成一把。', 401)
-        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取库里的内容、取问题、交回答、存取和整理附件。', 403)
+        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取库里的内容、取问题、交回答、存取附件和整理资料。', 403)
     # Cookie sessions alone never authorize API writes, so cross-site forms cannot act as the CLI.
     g.user = provider['authenticate'](token) if provider and 0 < len(token) <= 2048 else None
     if not g.user:
@@ -120,8 +122,9 @@ def deadline(data, optional=False):
         raise InvalidAction('deadline 需要包含时区，例如 2027-01-20T18:00:00+08:00。')
 
 
-def task(db, task_id):
-    row = db.execute('''SELECT t.*,o.name owner_name,r.project root_project FROM tasks t JOIN users o ON o.id=t.owner_id
+def task(db, task_id, at=None):
+    row = db.execute('''SELECT t.*,o.name owner_name,r.project root_project,
+        r.status root_status,r.deadline root_deadline FROM tasks t JOIN users o ON o.id=t.owner_id
         JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
         WHERE t.id=? AND t.deleted_at IS NULL''', (task_id,)).fetchone()
     if not row:
@@ -130,10 +133,13 @@ def task(db, task_id):
     result['project'] = result.pop('root_project')
     result['tags'] = discover.tags_by_task(db, [task_id])[task_id]
     result['members'] = teams.members_by_task(db, [task_id])[task_id]
-    result['archived'] = archive.is_expired(row)
+    at = at or now()
+    result['overdue'] = archive.is_expired(row, at)
+    root_status, root_deadline = result.pop('root_status'), result.pop('root_deadline')
+    result['archived'] = root_status != 'done' and root_deadline <= at
     result['private'] = bool(row['private'])
     if row['private']:
-        result['viewers'] = [dict(id=person['id'], name=person['name']) for person in private.people(db, task_id)]
+        result['viewers'] = [dict(id=person['id'], name=person['name']) for person in private.current_people(db, task_id)]
     return result
 
 
@@ -149,7 +155,7 @@ def detail(task_id):
         result['pieces'] = [dict(piece, members=crews[piece['id']]) for piece in pieces]
         context = library.for_task(db, result, g.user['id'])
         own, big = ((docs_json(db, [context[key]], True)[0] if context[key] else None) for key in ('own', 'big'))
-        result['context'] = dict(task=own, big_task=big, project_docs=docs_json(db, context['docs']))
+        result['context'] = dict(task=own, big_task=big, project=context['project'], project_docs=docs_json(db, context['docs']))
         result['attachments'] = attach.for_task(db, result, g.user['id'])
     return result
 
@@ -214,6 +220,46 @@ def workload():
                    idle=[dict(id=p['id'], name=p['name'], open=p['open'], late=p['late']) for p in data['idle']]))
 
 
+
+def project_json(db, name):
+    here = projects.about(db, g.user['id'], name)
+    if not here:
+        abort(404, description='没有这个项目，或者没有开放给你。')
+    return here
+
+
+@api.get('/projects')
+def project_list():
+    with connect(database()) as db:
+        return ok(dict(projects=projects.names(db, g.user['id'])))
+
+
+@api.get('/project')
+def project_show():
+    """一个项目的全部：谁能看、还开着的任务、资料有哪些。brief=1 只要谁能看。"""
+    with connect(database()) as db:
+        here = project_json(db, request.args.get('name', ''))
+        if request.args.get('brief') == '1':
+            return ok(dict(project=here))
+        rows = [dict(row) for row in db.execute(f'''SELECT t.id,t.title,t.brief,t.kind,t.status,t.deadline,o.name owner_name FROM tasks t JOIN users o ON o.id=t.owner_id
+            WHERE t.parent_id IS NULL AND t.deleted_at IS NULL AND t.status<>'done' AND t.project=? AND {private.see(db, g.user['id'])} ORDER BY t.kind<>'team',t.deadline''', (here['name'],))]
+        crews = teams.members_by_task(db, [row['id'] for row in rows])
+        return ok(dict(project=here, tasks=[dict(row, members=[person['name'] for person in crews[row['id']]]) for row in rows],
+                       docs=docs_json(db, library.listing(db, g.user['id'], here['name']))))
+
+
+@api.post('/project')
+def project_level():
+    """整个项目谁能看：private 和 viewers，和任务的写法一样；任务和资料一起变。"""
+    data = payload(); who = who_sees(data); name = text(data, 'name')
+    if not who:
+        raise InvalidAction('写上谁能看：private 是 true 或 false，viewers 是另外选的人（整份名单）。')
+    changed = projects.set_level(database(), g.user['id'], name, who['private'], who['viewers'] if 'viewers' in data else None,
+                                 text(data, 'was') if data.get('was') is not None else None)
+    with connect(database()) as db:
+        return ok(dict(project=project_json(db, name), changed=changed))
+
+
 @api.get('/activity')
 def activity():
     """Latest visible IDs only. Looking for changes must not mark topics read."""
@@ -245,18 +291,18 @@ def activity():
                    next_offset=offset+limit if len(rows)>limit else None))
 
 
-def task_filters(at, *, calendar=False):
-    limit = integer(request.args.get('limit', '50'), 'limit', maximum=100)
+def task_filters(at, *, calendar=False, default_limit='50'):
+    limit = integer(request.args.get('limit', default_limit), 'limit', maximum=100)
     offset = integer(request.args.get('offset', '0'), 'offset', minimum=0)
     clauses, values = ['t.deleted_at IS NULL'], []
     archived = request.args.get('archived', 'all' if calendar else '')
     if archived in ('1', 'true'):
-        clauses.extend(["t.status<>'done'", 't.deadline<=?']); values.append(at)
+        clauses.extend(["r.status<>'done'", 'r.deadline<=?']); values.append(at)
     elif archived in ('0', 'false', ''):
-        clauses.append("(t.status='done' OR t.deadline>?)"); values.append(at)
+        clauses.append("(r.status='done' OR r.deadline>?)"); values.append(at)
     elif archived != 'all':
         raise InvalidAction('archived 请选择 1、0 或 all。')
-    for key, allowed in [('status', STATUSES), ('kind', ('solo', 'team'))]:
+    for key, allowed in [('status', STATUSES), ('kind', ('solo', 'team')), ('place', PLACES), ('importance', IMPORTANCE)]:
         value = request.args.get(key)
         if value:
             if value not in allowed:
@@ -282,29 +328,40 @@ def task_filters(at, *, calendar=False):
 
 @api.get('/tasks/calendar')
 def task_calendar():
+    return dated(agenda.calendar, TEAM_TZ if request.blueprint == api.name else g.tz)
+
+
+def task_flow():
+    """网页日历的月视图，只给浏览器会话。"""
+    def hue(project):
+        return current_app.jinja_env.globals['tag_look'](project or '其他任务')['hue']
+    return dated(agenda.flow, g.tz, default_limit='24', hue=hue)
+
+
+def dated(read, tz, default_limit='50', **more):
     # 网页使用本站会话和浏览器时区。/api/v1 仍只接受 CLI 凭据，不受浏览器 cookie 影响。
     if not g.user:
         return failure('unauthorized', '请先登录再看任务日历。', 401)
-    tz = TEAM_TZ if request.blueprint == api.name else g.tz
     try:
         with connect(database()) as db:
             at = agenda.now()
-            filters = task_filters(at, calendar=True)
-            return ok(agenda.calendar(db, g.user['id'], request.args, filters, default_tz=tz, at=at))
+            return ok(read(db, g.user['id'], request.args, task_filters(at, calendar=True, default_limit=default_limit),
+                           default_tz=tz, at=at, **more))
     except InvalidAction as error:
         return invalid(error)
 
 
 @api.get('/tasks')
 def task_list():
-    clauses, values, limit, offset = task_filters(now())
+    at = now()
+    clauses, values, limit, offset = task_filters(at)
     with connect(database()) as db:
         source = ' FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id) WHERE '
         source += ' AND '.join([*clauses, 'r.deleted_at IS NULL', private.see(db, g.user['id'])])
         total = db.execute('SELECT COUNT(*)' + source, values).fetchone()[0]
         ids = [r[0] for r in db.execute('SELECT t.id' + source + ' ORDER BY t.id DESC LIMIT ? OFFSET ?',
                                       [*values, limit, offset])]
-        items = [task(db, task_id) for task_id in ids]
+        items = [task(db, task_id, at) for task_id in ids]
     return ok(dict(items=items, total=total, limit=limit, offset=offset,
                    next_offset=offset + len(items) if offset + len(items) < total else None))
 
@@ -363,8 +420,17 @@ def publish():
     say_it_plainly(values['title'], values.get('brief'))
     files = attach.numbers(data.get('attachments', []))
     attach.ready(database(), g.user['id'], files, bool(values.get('private')))
+    with connect(database()) as db:
+        open_before = private.folk(db, values.get('project')) is None
     task_id = create_task(database(), g.user['id'], values, timezone.utc)
-    return ok(carrying(files, task_id), 201)
+    return ok(dict(carrying(files, task_id), **whole(task_id, open_before)), 201)
+
+
+def whole(task_id, open_before):
+    """这一下把整个项目也定成私密了，就说出来：TA 写的可能只是一个任务。"""
+    with connect(database()) as db:
+        task = db.execute('SELECT project,by_project FROM tasks WHERE id=?', (task_id,)).fetchone()
+    return dict(whole_project=task['project']) if open_before and task['by_project'] else {}
 
 
 def carrying(files, task_id):
@@ -381,7 +447,7 @@ def who_sees(data):
         return {}
     viewers = people(data, 'viewers')
     if viewers and data.get('private') is False:
-        raise InvalidAction('公开的任务不用写 viewers；要限定谁能看，就把 private 设成 true。')
+        raise InvalidAction('公开的不用写 viewers；要限定谁能看，就把 private 设成 true。')
     return dict(private=data.get('private', True), viewers=viewers)
 
 
@@ -444,14 +510,22 @@ def edit(task_id):
     values = {key: text(data, key) for key in ('title', 'brief', 'place', 'description', 'requirements', 'project') if key in data}
     if 'tags' in data:
         values['tags'] = tag_text(data)
-    if 'private' in data and 'viewers' not in data and data['private'] is True:   # 已经私密的，名单照旧
-        with connect(database()) as db:
-            data['viewers'] = [person['id'] for person in private.people(db, task_id) or ()]
     values.update(who_sees(data))
+    if 'viewers' not in data:
+        values.pop('viewers', None)  # 省略名单时，已有私密任务不重新授权
+    if data.get('whole_project') is not None:
+        if not isinstance(data['whole_project'], bool):
+            raise InvalidAction('whole_project 需要是 true 或 false。')
+        values['whole_project'] = data['whole_project']
+    with connect(database()) as db:
+        task = db.execute('SELECT project,by_project,parent_id FROM tasks WHERE id=?', (task_id,)).fetchone()
+        open_before = private.folk(db, values.get('project', task['project'])) is None
+    if values.get('private') is False and task['by_project'] and not task['parent_id'] and 'project' not in values:
+        raise InvalidAction(f"这个任务跟着「{task['project']}」走，项目是私密的。要公开就改整个项目（mission project {task['project']} --public），或者先把它挪出这个项目。")
     if not values:
         raise InvalidAction('写上要改的内容：title、brief、place、description、requirements、project、tags、private 或 viewers。')
     edit_task(database(), task_id, g.user['id'], values)
-    return ok(detail(task_id))
+    return ok(dict(detail(task_id), **whole(task_id, open_before)))
 
 
 @api.post('/tasks/<int:task_id>/extensions/<move>')
@@ -574,7 +648,9 @@ def answer(topic_id):
 # ---------------- 资料库 ----------------
 def docs_json(db, docs, body=False):
     keep, said = ('id', 'title', 'folder', 'task_id', 'rev', 'size', 'writer', 'updated_at', 'body' if body else 'head'), library._who(db, docs)
-    return [dict({key: doc[key] for key in keep}, project=doc['shelf'], ai=doc['via'] == 'cli', closed=said[doc['id']]['closed'], seen_by=said[doc['id']]['text']) for doc in docs]
+    about = tidy.states(db, docs)
+    return [dict({key: doc[key] for key in keep}, project=doc['shelf'], ai=doc['via'] == 'cli', closed=said[doc['id']]['closed'] and not said[doc['id']]['follows'], seen_by=said[doc['id']]['text'],
+                 tidy=dict(state=about[doc['id']]['state'], text=about[doc['id']]['text']), **{key: about[doc['id']][key] for key in ('made', 'source', 'file', 'file_name')}) for doc in docs]
 
 
 def audience(data):
@@ -631,14 +707,14 @@ def doc_table():
 @api.post('/docs/read')
 def doc_read():
     """一次读好几篇；看不到的不说，装不下的放在 more。"""
-    ids = people(payload(), 'ids')
+    data = payload(); ids = people(data, 'ids'); full = data.get('brief') is not True   # brief 只要在不在、在哪儿
     if len(ids) > 100:
         raise InvalidAction('一次最多读 100 篇。')
     with connect(database()) as db:
         def load(doc_id):
             doc = library.get(db, doc_id, g.user['id'])
-            return doc and docs_json(db, [doc], True)[0]
-        docs, more = vault.fill(list(dict.fromkeys(ids)), load, 'body')
+            return doc and dict(docs_json(db, [doc], full)[0], shelved=bool(doc['shelved_at']), **(dict(guide=tidy.guide(db, doc_id)) if full else {}))
+        docs, more = vault.fill(list(dict.fromkeys(ids)), load, 'body' if full else 'head')
         return ok(dict(docs=docs, more=more))
 
 
@@ -649,7 +725,8 @@ def doc_show(doc_id):
         doc = library.get(db, doc_id, g.user['id'], rev)
         if not doc:
             abort(404, description='这篇资料不存在，或者没有开放给你。')
-        return ok(dict(doc=dict(docs_json(db, [doc], True)[0], latest=doc['latest'], shelved=bool(doc['shelved_at'])), revs=library.history(db, doc_id)))
+        about = tidy.of(db, doc, g.user['id'])
+        return ok(dict(doc=dict(docs_json(db, [doc], True)[0], latest=doc['latest'], shelved=bool(doc['shelved_at']), guide=about['guide'], pages=about['pages']), revs=library.history(db, doc_id)))
 
 
 def doc_receipt(doc_id, status=200, **more):
@@ -663,6 +740,11 @@ def doc_save():
     data = payload()
     number = lambda key: integer(data[key], key) if data.get(key) is not None else None
     closed, chosen = audience(data)
+    if isinstance(data.get('rev'), str):   # 旧机器端把清单里的版本原样带回来，后面可能接着导读的记号
+        data['rev'] = data['rev'].split('-')[0]
+    if data.get('file') is not None:   # 带原件的：新建一篇，或者给那篇换一份
+        return doc_receipt(attach.enclose(database(), g.user['id'], number('file'), data.get('title') and text(data, 'title'), data.get('project') and text(data, 'project'),
+                                          text(data, 'folder') if data.get('folder') is not None else None, closed, chosen, number('id'), number('rev')), 201)
     return doc_receipt(library.save(database(), g.user['id'], body_text(data), data.get('title'), data.get('project'), number('task_id'),
                                     number('id'), number('rev'), 'cli', text(data, 'folder'), closed, chosen), 201)
 
@@ -680,6 +762,16 @@ def doc_share():
         return ok(dict(changed=len(changed), docs=[dict(doc, changed=doc['id'] in changed) for doc in docs_json(db, docs)]))
 
 
+@api.post('/docs/tidy')
+def doc_tidy():
+    data = payload()
+    if not isinstance(data.get('how'), str):
+        raise InvalidAction('写上 how：ask（请图书管理员整理）、never（不用整理）或留空（自动）。')
+    changed = tidy.choose(database(), g.user['id'], people(data, 'ids'), data['how'])
+    with connect(database()) as db:
+        return ok(dict(docs=docs_json(db, [doc for doc in (library.get(db, doc_id, g.user['id']) for doc_id in changed) if doc])))
+
+
 @api.post('/docs/<int:doc_id>/move')
 def doc_move(doc_id):
     data = payload()
@@ -692,10 +784,10 @@ def doc_move(doc_id):
 
 @api.post('/docs/<int:doc_id>/shelve')
 def doc_shelve(doc_id):
-    away = payload().get('away', True)
-    if not isinstance(away, bool):
-        raise InvalidAction('away 只能是 true 或 false。')
-    library.shelve(database(), g.user['id'], doc_id, away)
+    away, pages = payload().get('away', True), payload().get('pages', False)
+    if not isinstance(away, bool) or not isinstance(pages, bool):
+        raise InvalidAction('away 和 pages 只能是 true 或 false。')
+    library.shelve(database(), g.user['id'], doc_id, away, pages)
     return ok(dict(id=doc_id, shelved=away))
 
 
@@ -900,6 +992,30 @@ def filing_release(file_id):
     return ok(dict(attach.filing_release(database(), file_id), id=file_id))
 
 
+# 闲着时的整理，也凭图书管理员的钥匙
+@api.post('/tidy/next')
+def tidy_next():
+    return ok(dict(next=tidy.next_one(database())))
+
+
+@api.post('/tidy/<int:doc_id>/page')
+def tidy_page(doc_id):
+    data = payload()
+    return ok(tidy.page(database(), doc_id, integer(data.get('rev'), 'rev'), data.get('title'), text(data, 'folder'), body_text(data)))
+
+
+@api.post('/tidy/<int:doc_id>/done')
+def tidy_done(doc_id):
+    data = payload()
+    return ok(tidy.done(database(), doc_id, integer(data.get('rev'), 'rev'), text(data, 'summary'), data.get('points', []), data.get('titles', []), text(data, 'folder'), data.get('left_out', 0)))
+
+
+@api.post('/tidy/<int:doc_id>/release')
+def tidy_release(doc_id):
+    data = payload()
+    return ok(tidy.release(database(), doc_id, integer(data.get('rev'), 'rev'), text(data, 'why')))
+
+
 # ---------------- 手帳 ----------------
 FOLD = 3   # 页面上补充超过三行就折起来
 
@@ -942,7 +1058,12 @@ def note_create():
                              bool(data.get('private')), 'cli', effort=text(data, 'effort', 'light'))
     with connect(database()) as db:
         reward = stages.note_receipt(db, note_id, g.user['id'])
-    return ok(dict(one_note(note_id), reward=reward), 201)
+        project = None
+        if task_id and not data.get('private') and data.get('kind', 'progress') == 'progress':
+            root = private.root(db, task_id)
+            if root and private.can_see(db, g.user['id'], task_id):
+                project = root['project']
+    return ok(dict(one_note(note_id), reward=reward, project=project), 201)
 
 
 @api.post('/notes/<int:note_id>/solve')
@@ -991,3 +1112,4 @@ def install(app):
     cli_auth.install(app)
     app.register_blueprint(api)
     app.add_url_rule('/tasks/calendar', view_func=task_calendar, methods=['GET'])
+    app.add_url_rule('/tasks/calendar/flow', view_func=task_flow, methods=['GET'])

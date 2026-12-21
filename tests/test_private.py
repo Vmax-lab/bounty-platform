@@ -87,7 +87,7 @@ class PrivateTaskTest(unittest.TestCase):
         teams.split(self.path, big, OWNER, dict(title=f'{SECRET}没人接的分工', tag='杂活', kind='light-normal'))
         shame.lift(self.path, shame.pin(self.path, big, OWNER, BOB, f'{SECRET}理由', 'other'), OWNER)
         # 原来公开、eve 也说过话、被点过名，后来改成了私密
-        turned = create_task(self.path, OWNER, {**self.data, 'title': f'{SECRET}改成私密的', 'members': [str(BOB)]})
+        turned = create_task(self.path, OWNER, {**self.data, 'project': f'{SECRET}旧项目', 'title': f'{SECRET}改成私密的', 'members': [str(BOB)]})
         act(self.path, turned, EVE, 'comment', f'{SECRET}讨论')
         chat, _ = talk.start(self.path, BOB, f'{SECRET}旧话题', f'{SECRET} @eve 看一下', turned)
         called, _ = notes.write(self.path, BOB, f'{SECRET}旧记录 @eve', 'progress', turned)
@@ -266,6 +266,11 @@ class PrivateTaskTest(unittest.TestCase):
     def test_a_problem_from_a_private_task_becomes_a_private_task(self):
         big = self.secret(kind='team')
         note, _ = notes.write(self.path, BOB, '卡住了', 'problem', big)
+        page = self.clients[BOB].get(f'/tasks/new?from_note={note}', follow_redirects=True).text
+        self.assertRegex(page, r'name="private" value="" checked')      # 跟着项目走的：填好同一个项目，里面的人都看得到
+        self.assertIn(f'「{SECRET}项目」里的人', page)
+        self.assertNotIn(SECRET, self.clients[EVE].get(f'/tasks/new?from_note={note}').text)
+        note, _ = notes.write(self.path, BOB, '又卡住了', 'problem', self.secret(kind='solo', project=''))
         page = self.clients[BOB].get(f'/tasks/new?from_note={note}').text
         self.assertRegex(page, r'name="private" value="1" checked')
         self.assertRegex(page, r'name="viewers" value="2" checked')

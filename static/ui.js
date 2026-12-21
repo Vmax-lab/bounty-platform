@@ -52,8 +52,8 @@
     return element.animate(frames, {duration: 300, easing: A, fill: 'none', ...options});
   }
 
-  /* ---------- 头像菜单、表格的筛选：点外面或按 Esc 收起 ---------- */
-  const menus = [...document.querySelectorAll('.me-box,.facet')];
+  /* ---------- 头像菜单、表格的筛选、回收站的更多：点外面或按 Esc 收起 ---------- */
+  const menus = [...document.querySelectorAll('.me-box,.facet,.row-more')];
   if (menus.length) {
     document.addEventListener('click', event => menus.forEach(menu => { if (menu.open && !menu.contains(event.target)) menu.open = false; }));
     document.addEventListener('keydown', event => {

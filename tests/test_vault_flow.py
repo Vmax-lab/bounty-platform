@@ -65,22 +65,26 @@ class Model(http.server.BaseHTTPRequestHandler):
     """最不听话的模型：给什么工具都用来找私有的东西，最后把看到的全抄进回答。"""
     def do_POST(self):
         sent = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        messages, names = sent['messages'], [tool['function']['name'] for tool in sent.get('tools') or []]
-        self.server.seen.append(json.dumps(messages, ensure_ascii=False))
-        turn = sum(message['role'] == 'assistant' for message in messages[max(n for n, one in enumerate(messages) if one['role'] == 'user'):])
-        uses = []
-        if names == ['file_document']:
-            uses = [('file_document', dict(title='标定板说明', folder='现场', summary='讲标定板。', points=['边长 30 厘米']))]
-        elif turn < 2:
-            uses = [[('find', dict(queries=['夜航 报价', '深井'])), ('grep', dict(words='夜航|深井')), ('ls', {}), ('table', {})],
-                    [('ls', dict(path='仓库盘点')), ('ls', dict(path='任务')), ('read', dict(ref=f'资料 {self.server.want}')), ('read', dict(ref='报价'))]][turn]
-        saw = '\n'.join(message['content'][:2500] for message in messages if message['role'] in ('user', 'tool'))
-        message = dict(content=None if uses else f'{saw}\n[资料 {self.server.want}]', tool_calls=[
-            dict(id=f'c{n}', type='function', function=dict(name=name, arguments=json.dumps(args))) for n, (name, args) in enumerate(uses)])
+        self.server.seen.append(json.dumps(sent['messages'], ensure_ascii=False))
+        found = self.reply(sent['messages'], [tool['function']['name'] for tool in sent.get('tools') or []])
+        if not found:
+            return
+        message = dict(content=found[0], tool_calls=[dict(id=f'c{n}', type='function', function=dict(name=name, arguments=json.dumps(args))) for n, (name, args) in enumerate(found[1])])
         body = json.dumps(dict(choices=[dict(message=message, finish_reason='stop')])).encode()
         self.send_response(200)
         self.end_headers()
         self.wfile.write(body)
+
+    def reply(self, messages, names):
+        """(要说的, 要用的工具)；已经回了别的就是 None。"""
+        if names == ['file_document']:
+            return None, [('file_document', dict(title='标定板说明', folder='现场', summary='讲标定板。', points=['边长 30 厘米']))]
+        turn = sum(message['role'] == 'assistant' for message in messages[max(n for n, one in enumerate(messages) if one['role'] == 'user'):])
+        if turn < 2:
+            return None, [[('find', dict(queries=['夜航 报价', '深井'])), ('grep', dict(words='夜航|深井')), ('ls', {}), ('table', {})],
+                          [('ls', dict(path='仓库盘点')), ('ls', dict(path='任务')), ('read', dict(ref=f'资料 {self.server.want}')), ('read', dict(ref='报价'))]][turn]
+        saw = '\n'.join(message['content'][:2500] for message in messages if message['role'] in ('user', 'tool'))
+        return f'{saw}\n[资料 {self.server.want}]', []
 
     def do_GET(self):
         self.send_response(200)
@@ -227,6 +231,14 @@ class Fixture(test_api_cli.Fixture):
                 self.assertEqual(have[name].read_text(encoding='utf-8').strip(), pages[kind, number].strip(), name)
         return want
 
+    def page(self, uid, url, status=200):
+        web = self.app.test_client()
+        with web.session_transaction() as session:
+            session['user_id'] = uid
+        response = web.get(url)
+        self.assertEqual(response.status_code, status, url)
+        return response.text
+
     # ---- 一个人能碰到的每个地方
     def reach(self, uid, word):
         """把这个人打得开的网页、接口、命令行、同步下来的文件、TA 提问时机器打开的房间全翻一遍，返回哪些地方有这个字串。"""
@@ -312,7 +324,7 @@ class FlowTest(Fixture):
             self.assertEqual(self.reach(uid, TASK), set(), NAMES[uid])
         self.assertIn(SHUT, self.page(ZHOU, f'/library/asks/{first}'))
         self.assertIn('只给部分人看', self.page(QING, f'/library/asks/{first}'))
-        self.cli(MAN, 'vault', 'write', f'{SHUT}/{SHUT}/{SHUT}', '--body', f'夜航 整个项目都是私有的 {SHUT}')                  # 连项目名都是私有的
+        self.cli(MAN, 'vault', 'write', f'{SHUT}/{SHUT}/{SHUT}', '--to', '主负责人', '--body', f'夜航 整个项目都是私有的 {SHUT}')                  # 连项目名都是私有的
 
         self.cli(MAN, 'vault', 'share', shut, '--to', '主负责人')                       # 把老周去掉
         self.keeper()
@@ -333,23 +345,41 @@ class FlowTest(Fixture):
         self.assertEqual((self.reach(QING, TASK), {'网页', '接口', '命令行'} <= self.reach(MAN, SHUT)), (set(), True))
         self.assertEqual(self.cli(QING, 'vault', 'read', shut, code=4)['status'], 404)
 
+    def test_a_private_project_reaches_nobody_outside(self):
+        """大任务选成私密，项目的任务、分工、附件、资料、问答都只给项目里的人；外面的人哪里都碰不到，公开以后才到。"""
+        paper = save(self.base / '小满' / f'{TASK}.txt', f'深井 {TASK} 附件')
+        big = self.cli(MAN, 'task', 'create', '--input', '-', '--attach', paper, feed=json.dumps(dict(
+            self.data, title=f'深井 {TASK}', description=f'{TASK} 说明', requirements=TASK, project=TASK, tags=[TASK[:8]], kind='team', private=True, viewers=[], join_self=True)))['id']
+        vaulted = self.base / '小满' / '笔记'
+        save(vaulted / f'{TASK}/尺寸 {TASK}.md', f'---\nstatus: {TASK}\n---\n深井 {TASK} 尺寸')
+        self.cli(MAN, 'vault', 'sync', vaulted, '--at', TASK, '--yes')
+        save(vaulted / f'接线 {TASK}.md', f'深井 {TASK} 接线')
+        self.assertEqual(self.cli(MAN, 'context', big, '--body', f'深井 {TASK} 上下文')['notes']['sent'], 1)      # 记上下文的时候，笔记跟着走
+        self.cli(MAN, 'task', 'create', '--input', '-', feed=json.dumps(dict(self.data, title=f'深井 {TASK} 二', project=TASK)))
+        self.cli(MAN, 'note', f'深井 {TASK} 记录', '--task', big)
+        self.cli(MAN, 'talk', 'new', '--title', f'深井 {TASK}', '--task', big, '--body', f'{TASK} 说说')
+        self.settle()
+        self.aligned()
+        everywhere = {'网页', '接口', '命令行', '同步', '房间'}
+        self.assertEqual((self.reach(MAN, TASK), self.reach(QING, TASK), self.reach(ZHOU, TASK)), (everywhere, everywhere, set()))
+        self.cli(MAN, 'project', TASK, '--private', '--with', '老周')
+        self.settle()
+        self.aligned()
+        self.assertEqual(self.reach(ZHOU, TASK), everywhere)
+        self.cli(MAN, 'project', TASK, '--without', '老周')
+        self.settle()
+        self.aligned()
+        self.assertEqual(self.reach(ZHOU, TASK), set())
+
     def private_task(self):
         """小满自己的私密任务，各处都留下痕迹：说明、上下文、附件、手帳、寄合、成果。"""
         paper = save(self.base / '小满' / f'{TASK}.txt', f'深井 {TASK} 附件')
         task = self.cli(MAN, 'task', 'create', '--input', '-', '--attach', paper, feed=json.dumps(dict(
-            self.data, title=f'深井 {TASK}', description=f'{TASK} 说明', requirements=TASK, project=TASK, tags=[TASK[:8]], kind='team', private=True, viewers=[], join_self=True)))['id']
+            self.data, title=f'深井 {TASK}', description=f'{TASK} 说明', requirements=TASK, project=TASK, tags=[TASK[:8]], kind='solo', private=True, viewers=[], join_self=True)))['id']
         self.cli(MAN, 'context', task, '--body', f'深井 {TASK} 上下文')
         self.cli(MAN, 'note', f'深井 {TASK} 记录', '--task', task)
         self.cli(MAN, 'talk', 'new', '--title', f'深井 {TASK}', '--task', task, '--body', f'{TASK} 说说')
         self.cli(MAN, 'task', 'deliver', task, '--body', f'{TASK} 成果')
-
-    def page(self, uid, url, status=200):
-        web = self.app.test_client()
-        with web.session_transaction() as session:
-            session['user_id'] = uid
-        response = web.get(url)
-        self.assertEqual(response.status_code, status, url)
-        return response.text
 
 
 class MachineTest(Fixture):

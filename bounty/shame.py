@@ -2,7 +2,7 @@
 仅选「其他」时需要写明理由；钉上后随时可以拔出。所有登录成员在任务详情页和独立的「耻辱柱」页面都能看到动效并可互动抽鞭计数。"""
 from flask import Blueprint, flash, g, jsonify, redirect, render_template, request, url_for
 
-from .db import connect
+from .db import connect, roster
 from .private import see
 from .service import InvalidAction, now
 
@@ -58,7 +58,8 @@ def _task_workers(db, task):
         row = db.execute('SELECT id,name FROM users WHERE id=?', (task['assignee_id'],)).fetchone()
         if row:
             people.append(dict(row))
-    return people
+    current = {row['id'] for row in roster(db)} if people else set()
+    return [person for person in people if person['id'] in current]
 
 
 def default_kind(db, task):

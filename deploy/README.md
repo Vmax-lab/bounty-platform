@@ -61,6 +61,37 @@ Docker 网络内检查实际镜像、数据库升级、业务计数、健康与�
 3. 更新存文件的机器上的 `mission`，再重启 `keeper` 和 `librarian`。没更新的取不到问题，会看到「太旧，请先更新」，
    问题留在队里，不算试过。原来的钥匙照旧能用。
 
+## 升级到 0.10.0（闲着时自己整理）
+
+照常发布，启动时自动添上几列和两张表，原来的内容不动，重复启动没关系。再更新存文件的机器上的 `mission`，重启 `keeper` 和
+`librarian`，它空下来就开始整理；不想让它整理，启动时加 `--no-tidy`。机器没更新时，提问和整理附件照旧，只是不整理长的。
+
+退回 0.9.0 或更早的版本时，整理出来的几篇变成只有主负责人和原文作者看得到，原文照旧；资料库的原件不会被清掉，但是传的人在网页上打开带原件的那篇会报错，
+升回来就好。那段时间里有人改过、收起来过的几篇，升回来启动时会认出来，以后不再自动更新。有两种旧代码会多给人看：从私密任务的附件拆出来的，主负责人会看到；私密项目里、写原文的人已经不在名单上的，那个人会看到。
+退之前先停站、备份，再把这些拿掉（升回来以后会重新整理）：
+
+```sql
+PRAGMA foreign_keys=ON;
+BEGIN;
+CREATE TEMP TABLE base AS SELECT a.doc_id id FROM attachments a JOIN tasks t ON t.id=a.task_id JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id) WHERE r.private=1 AND a.doc_id IS NOT NULL
+  UNION SELECT id FROM docs d WHERE by_project=1 AND NOT EXISTS (SELECT 1 FROM project_people p WHERE p.user_id=d.user_id AND p.project=d.project COLLATE NOCASE);
+CREATE TEMP TABLE split AS SELECT doc_id id FROM doc_sources WHERE source_id IN (SELECT id FROM base);
+DELETE FROM doc_revs WHERE doc_id IN (SELECT id FROM split);
+DELETE FROM docs WHERE id IN (SELECT id FROM split);
+DELETE FROM doc_guides WHERE doc_id IN (SELECT id FROM base);
+COMMIT;
+```
+
+退到更早的版本，照下面那一节做。
+
+## 升级到 0.9.0（私密项目、笔记跟着任务走）
+
+照常发布。启动时补上两张表（`projects`、`project_people`）和任务、资料上各一列，记下每个项目最早发大任务的人；原来谁能看一样都不变，重复启动没关系。
+存文件的机器和成员电脑上的 `mission` 不更新也能用，只是不会在做任务时自动带上笔记；往私密项目里新写的笔记也可能停下来问给谁看，更新后就好了。
+
+退回 0.8.0 不会放出内容：私密项目里的任务和资料在旧版里仍然是「私密」和「只给部分人」。但是旧版里新发到这个项目的任务和资料会是公开的，
+再升上来时要在项目页重新保存一次，把它们一起收进去。
+
 ## 不能直接退回旧版
 
 旧代码打得开新库，但不认识「只给主负责人」，会把这些资料和用到它们的问答给所有成员看；更早的、没有附件功能的版本，

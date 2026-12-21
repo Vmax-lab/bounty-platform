@@ -74,6 +74,10 @@ class Fixture(test_api_cli.Fixture):
         rev = self.call(f"/docs/{doc['id']}", uid)['doc']['rev']
         return self.call('/docs', uid, dict(more, id=doc['id'], rev=rev, body=body), 201)['doc']
 
+    def guide(self, doc, summary):
+        with connect(self.path, write=True) as db:
+            db.execute("INSERT INTO doc_guides (doc_id,rev,summary,points,updated_at) VALUES (?,1,?,'[]','2026-01-01')", (doc['id'], summary))
+
     def online(self, doc, uid=OWNER):
         return self.call(f"/docs/{doc['id']}", uid)['doc']
 
@@ -720,6 +724,98 @@ class MachineTest(Fixture):
             db.execute("UPDATE attachments SET deleted_at='2020-01-01T00:00:00+00:00'")
         self.assertEqual((self.keep()['gone'], self.original(), mine.exists()), ([number], [], True))
 
+    # ---- 资料库自己的原件
+    def enclose(self, name='长.md', content='原文一句。'.encode(), uid=OWNER, **more):
+        item = self.call('/attachments', uid, dict(name=name, size=len(content)), 201)
+        self.me(uid)('POST', f"/attachments/{item['id']}/bytes?at=0", blob=content)
+        return self.call('/docs', uid, dict(dict(file=item['id'], project='仓库', folder='现场', title='长'), **more) if 'id' not in more else dict(more, file=item['id']), 201)['doc'], item['id']
+
+    def test_an_original_of_the_library_lives_beside_its_page(self):
+        doc, number = self.enclose(to='leads', people=[])
+        self.keep()
+        at = f'仓库/现场/附件/{number}-长.md'
+        self.assertEqual(([name for name in self.pages() if '附件' in name], self.text(f'主负责人/{at}')), ([f'主负责人/{at}'], '原文一句。'))
+        self.assertEqual((self.mirror(OWNER)['sent'], self.mirror(OWNER)['waiting'], len(self.titles())), ([], [], 1))     # 原件不会当成笔记传
+        self.call('/docs/share', data=dict(ids=[doc['id']], to='all'))
+        self.call(f"/docs/{doc['id']}/move", data=dict(folder='测量'))
+        self.keep()
+        self.assertEqual([name for name in self.pages() if '附件' in name], [f'全员/仓库/测量/附件/{number}-长.md'])
+        _, newer = self.enclose(content='第二版。'.encode(), id=doc['id'], rev=self.online(doc)['rev'])
+        self.keep()
+        self.keep()
+        self.assertEqual([name for name in files(self.root) if '-长.md' in name], [f'全员/仓库/测量/附件/{newer}-长.md', f'暂存/{number}-长.md'])   # 旧的先留着，网站说删才删
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE attachments SET deleted_at='2020-01-01T00:00:00+00:00' WHERE id=?", (number,))
+        self.assertEqual((self.keep()['gone'], [name for name in files(self.root) if '-长.md' in name]), ([number], [f'全员/仓库/测量/附件/{newer}-长.md']))
+
+    def test_words_of_a_private_original_do_not_go_out_through_another_room(self):
+        self.enclose(content='这句只在还没整理的长文原件里。'.encode(), to='leads', people=[])
+        self.keep()
+        self.keep()
+        save(self.root / '全员/仓库/抄的.md', '这句只在还没整理的长文原件里。')
+        self.assertIn('抄的.md 没传', self.mirror(OWNER)['waiting'][0])
+        self.assertEqual(self.titles(OTHER), [])
+
+    def test_words_of_a_note_put_away_just_now_do_not_go_out(self):
+        """抄进公开的那篇，同一会儿原来的又收起来了：先来对库的不管是保管员还是图书管理员，都要停下来问。"""
+        for n, (first, words) in enumerate(((OWNER, '供应商报价四万二，月底前付清。'), (None, '柱头磁铁换成三毫米的那一种。'))):
+            public, shut = self.put('公开的', f'公开{n}'), self.put(words, f'收着{n}', to='leads')
+            self.mirror(OWNER)
+            save(self.root / f'全员/仓库/现场/公开{n}.md', words)
+            self.call(f"/docs/{shut['id']}/shelve", data=dict(away=True))
+            self.mirror(first)
+            self.assertIn(f'收着{n}', ' '.join(self.mirror(OWNER)['waiting']))
+            self.assertEqual(self.online(public)['body'], '公开的')
+
+    def test_words_of_a_private_guide_do_not_go_out_through_another_room(self):
+        self.guide(self.put(to='leads'), '图书管理员在导读里总结的一句话。')
+        self.mirror(OWNER)
+        save(self.root / '全员/仓库/抄的.md', '图书管理员在导读里总结的一句话。')
+        self.assertIn('抄的.md 没传', self.mirror(OWNER)['waiting'][0])
+        self.assertEqual(self.titles(OTHER), [])
+
+    def test_words_of_a_guide_written_again_do_not_go_out_either(self):
+        shut = self.put(to='leads')
+        self.guide(shut, '图书管理员在导读里总结的一句话。')
+        self.mirror(OWNER)
+        with connect(self.path, write=True) as db:                                # 机器上还是旧的导读，抄的是网页上的新的
+            db.execute("UPDATE doc_guides SET summary='重新写的导读里才有的另一句话。',updated_at='2026-01-02'")
+        save(self.root / '全员/仓库/抄的.md', '重新写的导读里才有的另一句话。')
+        self.assertIn('抄的.md 没传', self.mirror(OWNER)['waiting'][0])
+        self.assertEqual(self.titles(OTHER), [])
+
+    def test_saved_steps_go_with_the_original(self):
+        doc, other = self.put(), self.put('别的', '别的')
+        self.mirror(OWNER)
+        for number in (doc['id'], other['id']):
+            save(self.root / '.整理' / f'{number}.json', '{"given":{}}')
+        with connect(self.path, write=True) as db:
+            db.execute('DELETE FROM doc_revs WHERE doc_id=?', (doc['id'],))
+            db.execute('DELETE FROM docs WHERE id=?', (doc['id'],))
+        self.mirror(OWNER)
+        self.assertEqual([path.name for path in (self.root / '.整理').iterdir()], [f"{other['id']}.json"])
+
+    def test_a_new_guide_reaches_the_index_without_touching_the_page(self):
+        doc = self.put('原来的正文')
+        self.mirror(OWNER)
+        page = self.root / '全员/仓库/现场/尺寸.md'
+        before = mission_vault.stamp(page)
+        with connect(self.path, write=True) as db:
+            db.execute("INSERT INTO doc_guides (doc_id,rev,summary,points,updated_at) VALUES (?,1,'讲托盘的尺寸','[{\"text\": \"托盘 40 厘米\", \"page\": \"拆出来的\"}]','2026-01-01')", (doc['id'],))
+            made = library.add(db, OWNER, '仓库', '现场', '拆出来的', '一段')
+            db.execute('UPDATE docs SET made=1 WHERE id=?', (made,))
+            db.execute("INSERT INTO doc_sources (doc_id,source_id,name) VALUES (?,?,'拆出来的')", (made, doc['id']))
+        self.mirror(OWNER)
+        index = self.catalog('全员')
+        self.assertEqual((mission_vault.stamp(page), index['仓库/现场/尺寸.md']['raw'], index['仓库/现场/拆出来的.md']['made'], index['仓库/现场/拆出来的.md']['source']), (before, True, True, doc['id']))
+        self.assertIn('托盘 40 厘米', index['仓库/现场/尺寸.md']['guide'])
+        save(page, '机器上改了正文')                                              # 正好这时导读又变了：改的照样传回去，不算两边都改了
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE doc_guides SET summary='换了说法',updated_at='2026-01-02'")
+        done = self.mirror(OWNER)
+        self.assertEqual((done['sent'], done['aside'], self.online(doc)['body']), (['全员/仓库/现场/尺寸.md'], [], '机器上改了正文'))
+        self.assertEqual((self.mirror(OWNER)['aside'], self.mirror(OWNER)['got']), ([], 0))
+
     def test_a_changed_or_renamed_original(self):
         _, number = self.attach()
         self.keep()
@@ -843,7 +939,7 @@ class MemberTest(Fixture):
         if fresh:
             more = dict(dict(project='仓库', to='all'), **more)
         found = mission_vault.sync(self.me(uid), 'site', store or self.store, folder or self.folder, yes, **more)
-        self.full = [step for item in found['sync'] for step in item['steps']]
+        self.full, self.made = [step for item in found['sync'] for step in item['steps']], sum(item.get('made') or 0 for item in found['sync'])
         return sorted((step['kind'], step['file']) for step in self.full)
 
     def note(self, name, text):
@@ -1189,16 +1285,317 @@ class MemberTest(Fixture):
 
     def test_long_and_refused_notes(self):
         self.note('长.md', '长' * 60000)
-        self.note('太长.md', '长' * 60001)
         self.note('密.md', '好\n密码：abc12345!')
         self.note('空.md', ' \n')
         self.folder.joinpath('乱码.md').write_bytes(b'\xff\xfe\x00x')
-        self.assertEqual(self.sync(fresh=True), [('blocked', name) for name in sorted(('乱码.md', '太长.md', '密.md', '空.md'))] + [('new', '长.md')])
+        self.assertEqual(self.sync(fresh=True), [('blocked', name) for name in sorted(('乱码.md', '密.md', '空.md'))] + [('new', '长.md')])
         self.assertNotIn('abc12345', str(self.full))
         other = self.base / '另一台'
         other.mkdir()
         self.sync(uid=OTHER, folder=other, store=self.base / 'b.json', fresh=True)
         self.assertEqual(len(self.read('长.md', other)), 60001)
+
+    # ---- 超过 6 万字的：线上是一份原件加一篇说明
+    LONG = staticmethod(lambda mark, n=61000: f'# {mark}\n\n' + ''.join(f'{mark}写的第 {k} 段，讲的是托盘。\n' for k in range(n // 14)) + f'{mark}的最后一句在这里。\n')
+
+    def other(self, uid=OTHER, name='另一台', **more):
+        """另一台电脑：返回它的文件夹和同步它的办法。"""
+        folder, store = self.base / name, self.base / f'{name}.d' / 'library.json'
+        folder.mkdir(exist_ok=True)
+        return folder, lambda **extra: self.sync(uid=uid, folder=folder, store=store, project='仓库', to='all', **dict(more, **extra))
+
+    def whole(self, doc, uid=WORKER):
+        """线上那份原件的字节。"""
+        number = self.online(doc, uid)['file']
+        found = io.BytesIO()
+        found.fileno = lambda: os.open(os.devnull, os.O_RDONLY)
+        with patch('mission_keeper.os.fsync'):
+            mission_keeper.receive(self.me(uid), f'/attachments/{number}/bytes', found, self.call(f'/attachments/{number}', uid)['size'])
+        return found.getvalue().decode()
+
+    def only(self):
+        """线上唯一的那篇。"""
+        doc, = [doc for doc in self.call('/docs', WORKER)['docs'] if not doc.get('source')]
+        return doc
+
+    def test_a_long_note_goes_up_whole_and_is_never_replaced_by_its_page(self):
+        text = self.LONG('甲')
+        page = self.note('现场/长.md', text)
+        self.assertEqual(self.sync(fresh=True), [('new', '现场/长.md')])
+        self.assertIn('当原件传', self.full[0]['note'])
+        doc = self.only()
+        self.assertEqual((doc['folder'], doc['title'], self.whole(doc)), ('现场', '长', text))
+        self.assertLess(doc['size'], 60000)
+        self.assertEqual(self.sync(), [])
+        for _ in range(2):                                                      # 说明被图书管理员或者别人改了几版，本机的都不动
+            self.edit(doc, f'一篇说明 {time.time()}', OTHER)
+            self.assertEqual((self.sync(), self.sync(mine=True), page.read_text(encoding='utf-8')), ([], [], text))
+        folder, sync = self.other()
+        self.assertEqual((sync(), files(folder)), ([('far', '现场/长.md')], []))     # 别人的长文只列出来
+        self.assertEqual(sync(), [('far', '现场/长.md')])
+        page.write_text(text + '又添了一句。', encoding='utf-8')
+        self.assertEqual((self.sync(), self.sync()), ([('push', '现场/长.md')], []))
+        self.assertEqual((self.only()['id'], self.whole(doc)), (doc['id'], text + '又添了一句。'))
+
+    def test_words_of_a_private_guide_are_not_passed_on(self):
+        self.note('收着.md', '---\nshare: leads\n---\n正文里没有那句话')
+        self.sync(fresh=True)
+        self.guide(self.only(), '图书管理员在导读里总结的一句话。')
+        self.note('抄的.md', '图书管理员在导读里总结的一句话。')
+        self.assertEqual(self.sync(), [('blocked', '抄的.md')])
+        self.assertIn('「收着」', self.full[0]['note'])
+
+    def test_words_of_a_private_guide_stay_private_after_it_is_put_away_or_rewritten(self):
+        self.note('收着.md', '---\nshare: leads\n---\n正文里没有那句话')
+        self.sync(fresh=True)
+        doc = self.only()
+        self.guide(doc, '图书管理员在导读里总结的一句话。')
+        self.sync()
+        self.call(f"/docs/{doc['id']}/shelve", WORKER, dict(away=True))
+        self.note('抄的.md', '图书管理员在导读里总结的一句话。')
+        self.assertIn(('blocked', '抄的.md'), self.sync())
+        self.call(f"/docs/{doc['id']}/shelve", WORKER, dict(away=False))
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE doc_guides SET summary='换了一种说法',updated_at='2026-01-02'")
+        for _ in range(2):
+            self.assertIn(('blocked', '抄的.md'), self.sync())
+        self.assertEqual([doc['title'] for doc in self.call('/docs', OTHER)['docs']], [])
+
+    def test_a_long_note_becomes_short_and_long_again(self):
+        page = self.note('长.md', self.LONG('甲'))
+        self.sync(fresh=True)
+        doc = self.only()
+        for text in ('改短了，只剩这一句。', self.LONG('乙'), '又短了。'):
+            page.write_text(text, encoding='utf-8')
+            self.assertEqual((self.sync(), self.sync(), page.read_text(encoding='utf-8')), ([('push', '长.md')], [], text))
+            self.assertEqual((self.only()['id'], self.whole(doc)), (doc['id'], text))
+        page.write_text('', encoding='utf-8')                                   # 清空了的不传，线上的留着
+        self.assertEqual((self.sync(), self.whole(doc)), ([('blocked', '长.md')], '又短了。'))
+        page.unlink()
+        self.assertEqual((self.sync(), self.whole(doc)), ([('gone', '长.md')], '又短了。'))
+
+    def test_a_short_note_grows_long_while_others_have_it(self):
+        self.note('篇.md', '短的')
+        self.sync(fresh=True)
+        doc, (folder, sync) = self.only(), self.other()
+        self.assertEqual(sync(), [('fetch', '篇.md')])
+        text = self.LONG('甲')
+        self.note('篇.md', text)
+        self.assertEqual((self.sync(), self.sync(), self.only()['id']), ([('push', '篇.md')], [], doc['id']))
+        self.assertEqual((sync(), sync(mine=True), self.read('篇.md', folder)), ([('stale', '篇.md')],) * 2 + ('短的\n',))
+        (folder / '篇.md').rename(folder / '改名.md')                            # 改个名照样跟着，内容不动
+        self.assertEqual((sync(), self.sync(), self.read('改名.md')), ([('move', '改名.md'), ('stale', '改名.md')], [('moved', '改名.md')], text))
+        save(folder / '改名.md', '我在旧的上面改了')                              # 没见过那份长文，加 --mine 也不换掉它
+        for mine in (False, True):
+            self.assertEqual((sync(mine=mine), self.whole(doc), self.read('改名.md', folder)), ([('clash', '改名.md')], text, '我在旧的上面改了'))
+        save(folder / '改名.md', text)                                          # 下载下来换掉本机的，就对上了
+        self.assertEqual((sync(), sync()), ([('link', '改名.md')], []))
+        save(folder / '改名.md', text + '我添的。')
+        self.assertEqual((sync(), self.whole(doc)), ([('push', '改名.md')], text + '我添的。'))
+        self.assertEqual((self.sync(), self.read('改名.md')), ([('stale', '改名.md')], text))
+
+    def test_two_long_notes_with_the_same_name(self):
+        text = self.LONG('甲')
+        self.note('长.md', text)
+        self.sync(fresh=True)
+        doc = self.only()
+        same, sync = self.other()
+        save(same / '长.md', text)
+        self.assertEqual((sync(), sync(), self.only()['rev']), ([('link', '长.md')], [], doc['rev']))
+        different, sync = self.other(name='第三台')
+        mine = self.LONG('丙')
+        for written in (mine, '短短一篇', text.replace('托盘', '货架')):              # 字数一样的也不当成一样
+            save(different / '长.md', written)
+            for force in (False, True):
+                self.assertEqual((sync(mine=force), self.whole(doc), self.read('长.md', different)), ([('twin', '长.md')], text, written))
+        (different / '长.md').rename(different / '另一篇.md')
+        self.assertEqual((sync(), len(self.call('/docs', WORKER)['docs'])), ([('far', '长.md'), ('new', '另一篇.md')], 2))
+
+    def test_both_sides_changed_a_long_note(self):
+        page = self.note('长.md', self.LONG('甲'))
+        self.sync(fresh=True)
+        doc, (folder, sync) = self.only(), self.other()
+        save(folder / '长.md', page.read_text(encoding='utf-8'))
+        sync()
+        save(folder / '长.md', self.LONG('乙'))
+        self.assertEqual(sync(), [('push', '长.md')])
+        self.assertEqual(self.sync(), [('stale', '长.md')])
+        page.write_text(self.LONG('丙'), encoding='utf-8')
+        self.assertEqual((self.sync(), self.whole(doc)), ([('clash', '长.md')], self.LONG('乙')))
+        self.assertIn('mission attachment get', self.full[0]['note'])
+        self.assertEqual((self.sync(mine=True), self.whole(doc), self.sync()), ([('push', '长.md')], self.LONG('丙'), []))
+        self.assertEqual((sync(), self.read('长.md', folder)), ([('stale', '长.md')], self.LONG('乙')))
+
+    def test_a_long_note_cut_off_halfway_goes_on(self):
+        text = self.LONG('甲', 200000)
+        page = self.note('长.md', text)
+        real, sent = self.me(WORKER), []
+
+        def flaky(method, path, data=None, blob=None, raw=False):
+            if blob is not None:
+                sent.append(int(path.partition('?at=')[2]))
+                if len(sent) == 3:
+                    raise KeyboardInterrupt
+            return real(method, path, data, blob, raw)
+        with self.assertRaises(KeyboardInterrupt):
+            mission_vault.sync(flaky, 'site', self.store, self.folder, True, project='仓库', to='all')
+        self.assertEqual((self.call('/docs', WORKER)['docs'], sent[0]), ([], 0))
+        mission_vault.sync(flaky, 'site', self.store, self.folder, True)
+        self.assertEqual((sent[2], sent[3]), (sent[3], 2 * mission_keeper.CHUNK))          # 从断的地方接着，不从头来
+        doc = self.only()
+        self.assertEqual((self.whole(doc), self.sync()), (text, []))
+
+        def once(method, path, data=None, blob=None, raw=False):                             # 网站收下了、回话丢了
+            found = real(method, path, data, blob, raw)
+            if (method, path) == ('POST', '/docs'):
+                raise mission_cli.CLIError('断了', 'outcome_unknown', 5)
+            return found
+        broken = lambda: self.assertRaises(mission_cli.CLIError, mission_vault.sync, once, 'site', self.store, self.folder, True)
+        page.write_text(text + '第二版', encoding='utf-8')
+        broken()
+        self.assertEqual((self.sync(), self.only()['id'], self.whole(doc)), ([], doc['id'], text + '第二版'))
+        save(self.folder / '新长.md', self.LONG('丁'))
+        broken()
+        save(self.folder / '新长.md', self.LONG('丁') + '断了以后又写的')                     # 断了以后又改过：还是那一篇，换新的一版
+        (self.folder / '长.md').rename(self.folder / '改了名.md')
+        self.assertEqual((self.sync(), len(self.call('/docs', WORKER)['docs'])), ([('move', '改了名.md'), ('push', '新长.md')], 2))
+        self.assertEqual(self.sync(), [])
+        save(self.folder / '又一篇.md', self.LONG('戊'))
+        broken()
+        (self.folder / '又一篇.md').rename(self.folder / '又一篇改名.md')                      # 断了以后改了名，也认得
+        self.assertEqual((self.sync(), len(self.call('/docs', WORKER)['docs'])), ([('move', '又一篇改名.md')], 3))
+
+    def test_long_notes_are_checked_for_private_words_too(self):
+        secret = '供应商私下答应再降百分之七的价格。'
+        private = self.note('账/私.md', '---\nshare: leads\n---\n' + self.LONG('私密') + '中间这句是谈判底线，谁都别说。\n' + secret)
+        public = self.note('公.md', self.LONG('公开'))
+        self.sync(fresh=True)
+        self.assertEqual([doc['title'] for doc in self.call('/docs', OTHER)['docs']], ['公'])
+        self.note('抄.md', self.LONG('另外') + secret)                              # 长的抄了私有的
+        public.write_text(self.LONG('公开') + secret, encoding='utf-8')
+        self.assertEqual(self.sync(), [('blocked', '公.md'), ('blocked', '抄.md')])
+        public.write_text(self.LONG('公开') + '平常的改动。', encoding='utf-8')
+        (self.folder / '抄.md').unlink()
+        self.assertEqual(self.sync(), [('push', '公.md')])
+        private.write_text(private.read_text(encoding='utf-8').replace('中间这句是谈判底线，谁都别说。', ''), encoding='utf-8')
+        self.note('拆.md', '中间这句是谈判底线，谁都别说。')                          # 从私有的长文里剪出来，另存一篇
+        self.assertEqual(self.sync(), [('blocked', '拆.md'), ('push', '账/私.md')])
+
+    def test_pages_made_by_the_librarian_stay_online_unless_asked_for(self):
+        self.note('长.md', self.LONG('甲'))
+        self.sync(fresh=True)
+        doc = self.only()
+        ids = self.tidied(doc, 甲一='# 甲一\n\n## 原文\n\n前半', 甲二='# 甲二\n\n## 原文\n\n后半')
+        self.assertEqual((self.sync(), self.made, files(self.folder)), ([], 2, ['长.md']))
+        self.note('甲一.md', '我自己的一篇')                                                   # 碰巧同名：说清楚，谁也不动
+        for mine in (False, True):
+            self.assertEqual((self.sync(mine=mine), self.online(dict(id=ids[0]), WORKER)['made']), ([('twin', '甲一.md')], True))
+        (self.folder / '甲一.md').unlink()
+        self.assertEqual(self.sync(made=True), [('fetch', '甲一.md'), ('fetch', '甲二.md')])
+        self.assertEqual((self.sync(), self.made), ([], 0))                                  # 记住了
+        self.note('甲一.md', self.read('甲一.md') + '我改的')
+        self.assertEqual((self.sync(), self.online(dict(id=ids[0]), WORKER)['made']), ([('push', '甲一.md')], False))
+        self.assertEqual((self.sync(made=False), self.made), ([], 0))                        # 已经在本机的照常对着
+        mission_vault.sync(self.me(WORKER), 'site', self.store, self.folder, forget=True)
+        self.assertEqual(self.sync(fresh=True), [('link', '甲一.md'), ('link', '甲二.md'), ('link', '长.md')])   # 断开再对，一样的认上
+
+    def test_a_page_filed_from_a_task_is_an_ordinary_note(self):
+        """从任务附件整理来的那篇也带着原件编号，可是正文就是全部：照样拿回来、照样能改。"""
+        task = self.call('/tasks', OWNER, dict(self.data, project='仓库'), 201)
+        item = self.call('/attachments', OWNER, dict(name='标定.txt', size=3), 201)
+        self.me(OWNER)('POST', f"/attachments/{item['id']}/bytes?at=0", blob=b'abc')
+        self.call(f"/tasks/{task['id']}/attachments", OWNER, dict(ids=[item['id']]), 201)
+        doc = self.put('整理好的', '标定', folder='')
+        with connect(self.path, write=True) as db:
+            db.execute('UPDATE attachments SET doc_id=? WHERE id=?', (doc['id'], item['id']))
+        self.assertEqual((self.sync(fresh=True), self.sync()), ([('fetch', '标定.md')], []))
+        self.note('标定.md', '我补了一句')
+        self.assertEqual((self.sync(), self.online(doc)['body'], self.sync()), ([('push', '标定.md')], '我补了一句', []))
+        self.edit(doc, '别人又改了')
+        self.assertEqual((self.sync(), self.read('标定.md')), ([('pull', '标定.md')], '别人又改了\n'))
+
+    def test_words_in_a_made_page_are_private_too(self):
+        self.sync(fresh=True)
+        there = self.base / '私的'
+        there.mkdir()
+        save(there / '长.md', self.LONG('甲'))
+        self.sync(folder=there, project='账', to='leads')
+        doc, = self.call('/docs', WORKER)['docs']
+        self.tidied(doc, 甲一='# 甲一\n\n图书管理员写的摘要，价格谈到了三折。\n\n## 原文\n\n前半')
+        self.call(f"/docs/{doc['id']}/move", WORKER, dict(project='仓库'))
+        self.note('抄.md', '图书管理员写的摘要，价格谈到了三折。')
+        self.assertIn(('blocked', '抄.md'), self.sync())
+
+    def test_what_the_librarian_sorts_does_not_move_files_here(self):
+        page = self.note('待整理/乱.md', '乱写的一篇')
+        long = self.note('待整理/长.md', self.LONG('甲'))
+        self.sync(fresh=True)
+        for doc in self.call('/docs', WORKER)['docs']:
+            self.call(f"/docs/{doc['id']}/move", WORKER, dict(folder='原文' if doc['title'] == '长' else '测量', title=f"理好的{doc['title']}"))
+        before = mission_vault.stamp(page), mission_vault.stamp(long)
+        self.assertEqual((self.sync(), self.sync(), mission_vault.stamp(page), mission_vault.stamp(long)), ([('pull', '待整理/乱.md')], [], *before))
+        save(page, '又改了一句')
+        save(long, self.LONG('乙'))
+        self.assertEqual((self.sync(), self.titles(WORKER)), ([('push', '待整理/乱.md'), ('push', '待整理/长.md')], ['仓库/原文/理好的长', '仓库/测量/理好的乱']))
+
+    def test_what_was_sorted_is_not_sent_again_from_another_computer(self):
+        """扔进「待整理」的，图书管理员理好挪走了；换一台电脑、或者断开重新对，认得出是同一篇。"""
+        words, long = '乱写的一篇，说托盘。', self.LONG('甲')
+        self.note('待整理/乱.md', words)
+        self.note('待整理/长.md', long)
+        self.sync(fresh=True)
+        docs = {doc['title']: doc['id'] for doc in self.call('/docs', WORKER)['docs']}
+        for title, number in docs.items():
+            self.call(f'/docs/{number}/move', WORKER, dict(folder='原文' if title == '长' else '测量'))
+        folder, sync = self.other(WORKER)
+        save(folder / '待整理/乱.md', words)
+        save(folder / '待整理/长.md', long)
+        save(folder / '待整理/别的.md', '没传过的')
+        self.assertEqual([step for step in sync() if step[0] == 'new'], [('new', '待整理/别的.md')])
+        self.assertEqual(len(self.titles(WORKER)), 3)
+        mission_vault.sync(self.me(WORKER), 'site', self.store, self.folder, forget=True)
+        self.sync(fresh=True)
+        self.assertEqual(len(self.titles(WORKER)), 3)
+        save(folder / '待整理/乱.md', words + '又添了一句')                              # 认上以后，改的照常传
+        sync()
+        self.assertIn('又添了一句', self.online(dict(id=docs['乱']), WORKER)['body'])
+
+    def test_only_the_heap_is_synced(self):
+        """对着的就是「待整理」这个文件夹：理好挪走了也还是它，本机再改照样传上去。"""
+        page = self.note('乱.md', '乱写的一篇')
+        self.sync(fresh=True, at_folder='待整理')
+        doc, = self.call('/docs', WORKER)['docs']
+        self.assertEqual(doc['folder'], '待整理')
+        self.call(f"/docs/{doc['id']}/move", WORKER, dict(folder='测量', title='理好的'))
+        self.sync()
+        save(page, '乱写的一篇，又改了一句')
+        self.sync()
+        self.assertEqual((self.online(doc, WORKER)['body'], self.titles(WORKER), self.sync()), ('乱写的一篇，又改了一句', ['仓库/测量/理好的'], []))
+
+    def test_a_change_to_one_that_left_the_folder_is_said(self):
+        page = self.note('乱.md', '乱写的一篇')
+        self.sync(fresh=True, at_folder='现场')
+        doc, = self.call('/docs', WORKER)['docs']
+        self.call(f"/docs/{doc['id']}/move", WORKER, dict(folder='测量'))
+        save(page, '本机又改了一句')
+        self.sync()
+        self.assertIn('本机后来改的没有传', ' '.join(step.get('note', '') for step in self.full))
+        self.assertEqual(page.read_text(encoding='utf-8'), '本机又改了一句')
+
+    def test_long_notes_are_never_lost(self):
+        """长短来回变、两个人、随便断：每段字都还在某处，说明从来不会写进本机的文件。"""
+        with patch.object(library, 'BODY_LIMIT', 60):
+            for seed in range(int(os.environ.get('SYNC_SEEDS', 12))):
+                with self.subTest(seed=seed):
+                    self.shuffle(seed, lambda dice: '长' * dice.choice([0, 0, 80, 300]), converge=False)
+
+    def test_a_file_that_is_too_big_stays(self):
+        self.note('长.md', self.LONG('甲'))
+        self.note('别的.md', '照常')
+        with patch('mission_vault.WHOLE', 1000):
+            self.assertEqual(self.sync(fresh=True), [('blocked', '长.md'), ('new', '别的.md')])
+        self.note('长.md', self.LONG('甲') + '密码：abc12345!')
+        self.assertEqual(self.sync(), [('blocked', '长.md')])
 
     def test_breaking_off_and_going_on(self):
         for n in range(6):
@@ -1293,7 +1690,18 @@ class MemberTest(Fixture):
             with self.subTest(seed=seed):
                 self.shuffle(seed)
 
-    def shuffle(self, seed):
+    def tidied(self, doc, **pages):
+        """图书管理员把一份原文拆成了几篇；返回编号。"""
+        with connect(self.path, write=True) as db:
+            row = db.execute('SELECT * FROM docs WHERE id=?', (doc['id'],)).fetchone()
+            ids = []
+            for title, body in pages.items():
+                ids.append(library.add(db, row['user_id'], row['project'], row['folder'], title, body))
+                db.execute('UPDATE docs SET made=1,closed=1 WHERE id=?', (ids[-1],))
+                db.execute('INSERT INTO doc_sources (doc_id,source_id,name) VALUES (?,?,?)', (ids[-1], doc['id'], title))
+        return ids
+
+    def shuffle(self, seed, tail=lambda dice: '', converge=True):
         """两台电脑、两个人，随便改、随便断；每段字都还在某处，最后两边一样。"""
         dice, project, n, written = random.Random(seed), f'项目{seed}', 0, set()
         sides = [(uid, self.base / f'{seed}-{uid}', self.base / f'{seed}-{uid}.json') for uid in (WORKER, OTHER)]
@@ -1304,7 +1712,7 @@ class MemberTest(Fixture):
             uid, folder, store = dice.choice(sides)
             for _ in range(dice.randint(0, 3)):
                 n += 1
-                text, pages, act = f'第 {seed}-{n} 段', sorted(folder.rglob('*.md')), dice.randint(0, 5)
+                text, pages, act = f'第 {seed}-{n} 段' + tail(dice), sorted(folder.rglob('*.md')), dice.randint(0, 5)
                 if act <= 1 or not pages:
                     save(folder / dice.choice(['', '夹', '夹/里']) / f'{dice.randint(0, 5)}.md', text) if not pages else None
                     if pages:
@@ -1326,12 +1734,17 @@ class MemberTest(Fixture):
             self.hit(dice, lambda: run(uid, folder, store, dice.random() < .2))
             with connect(self.path) as db:
                 kept = {row[0] for row in db.execute('SELECT body FROM doc_revs')}
-            kept |= {path.read_text(encoding='utf-8').strip() for _, folder, _ in sides for path in folder.rglob('*.md')}
+            here = {path.read_text(encoding='utf-8').strip() for _, folder, _ in sides for path in folder.rglob('*.md')}
+            attached = Path(self.path).parent / 'attach'                              # 换下来的原件留 7 天
+            kept |= here | {path.read_text(encoding='utf-8').strip() for path in (attached.glob('*') if attached.exists() else ()) if path.name.isdecimal()}
             self.assertEqual(written - kept, set())
+            self.assertEqual([text for text in here if not text.startswith('第 ')], [])
         for _ in range(4):
             for side in sides:
                 run(*side, mine=True)
         left = [run(*side) for side in sides]
+        if not converge:
+            return
         self.assertEqual({kind for found in left for kind, _ in found} - {'gone'}, set())
         bodies = {row['id']: row for row in self.call(f'/docs?project={project}')['docs']}
         for _, folder, store in sides:
@@ -1369,7 +1782,8 @@ class CommandTest(Fixture):
 
     def test_the_library_from_the_command_line(self):
         doc = self.run_cli('vault', 'write', '仓库/现场/尺寸', '--body', '---\nstatus: 在做\n---\n托盘 40')['doc']
-        self.assertEqual((doc['project'], doc['folder'], doc['seen_by'], self.titles(OTHER)), ('仓库', '现场', '主负责人', []))
+        self.assertEqual((doc['project'], doc['folder'], doc['seen_by'], self.titles(OTHER)), ('仓库', '现场', '全员', ['仓库/现场/尺寸']))   # 没写给谁，跟着项目
+        self.assertIn('给 主负责人', self.say('vault', 'share', '仓库/现场', '--to', '主负责人'))
         self.assertIn('给 全员', self.say('vault', 'share', '仓库/现场', '--to', '全员'))
         self.run_cli('vault', 'write', doc['id'], '--rev', 1, '--body', '---\nstatus: 做完了\n---\n托盘 42', uid=WORKER)
         self.assertIn('现在是第 2 版', self.run_cli('vault', 'write', doc['id'], '--rev', 1, '--body', 'x', code=4)['message'])
@@ -1413,6 +1827,216 @@ class CommandTest(Fixture):
         self.assertEqual((f"资料 {two['id']}" in text, f"资料 {one['id']}" in text), (True, False))
         self.assertIn(f"旧名字，那里的链接要跟着改：资料 {two['id']}「计划」", self.say('vault', 'move', one['id'], '--title', '托盘尺寸'))
 
+    def test_notes_go_along_with_the_tasks(self):
+        folder, big = self.base / '笔记', self.call('/tasks', data=dict(self.data, title='做小车', kind='team', project='仓库', join_self=True), status=201)
+        save(folder / '尺寸.md', '40')
+        told = self.run_cli('task', 'comment', big['id'], '--body', '在量')
+        self.assertIn('mission vault sync <本机文件夹> --at 仓库', told['notes']['next'])   # 没对过文件夹：任务照办，只说一声
+        self.assertIn('还没有对上', self.say('task', 'comment', big['id'], '--body', '还在量'))
+        self.run_cli('vault', 'sync', folder, '--at', '仓库', '--yes')
+        save(folder / '接线.md', '红线接一号口')
+        save(folder / '登录.md', '密码：abcd1234efgh')
+        self.put('队友写的', '相机', folder='', uid=WORKER)
+        done = self.run_cli('task', 'deliver', big['id'], '--body', '接好了')
+        self.assertEqual((done['notes']['sent'], done['notes']['fetched'], [one['file'] for one in done['notes']['left']]), (1, 1, ['登录.md']))
+        self.assertIn('仓库/接线', self.titles(OTHER))
+        self.assertTrue((folder / '相机.md').is_file())
+        self.assertNotIn('仓库/登录', self.titles())
+        save(folder / '接线.md', '红线接二号口')
+        text = self.say('context', big['id'], '--body', '做到接线了')
+        self.assertIn('传上去 1 篇', text)
+        self.assertIn('没动：登录.md', text)
+        self.assertNotIn('notes', self.run_cli('task', 'show', big['id']))              # 只是看看，不动笔记
+        elsewhere = self.run_cli('task', 'create', '--title', '别的项目', '--requirements', '能用', '--deadline', self.data['deadline'], '--project', '厨房', '--tag', '讲解')
+        self.assertIn('--at 厨房', elsewhere['notes']['next'])
+        self.assertNotIn('notes', self.run_cli('task', 'create', '--title', '没有项目', '--requirements', '能用', '--deadline', self.data['deadline'], '--tag', '讲解'))
+        before = len(self.run_cli('task', 'show', big['id'])['deliveries'])
+        with patch.object(mission_vault, 'sync', side_effect=mission_cli.CLIError('网断了。', 'network_error', 5)):   # 笔记没对成，任务那边不能说没办成
+            self.assertEqual(self.run_cli('task', 'deliver', big['id'], '--body', '又一批')['notes']['left'], [dict(file=str(folder.resolve()), note='网断了，没有对完。做好的都记下了，下次会接着来，不会重复传')])
+        self.assertEqual(len(self.run_cli('task', 'show', big['id'])['deliveries']), before + 1)
+
+    def test_a_project_is_seen_and_changed_as_a_whole(self):
+        self.run_cli('leads', '--set', 'owner')
+        big = self.call('/tasks', data=dict(self.data, title='做小车', kind='team', project='仓库'), status=201)
+        folder = self.base / '笔记'
+        save(folder / '尺寸.md', '40')
+        self.run_cli('vault', 'sync', folder, '--at', '仓库', '--yes')
+        self.assertIn('仓库  大家都能看', self.say('project', '仓库', uid=OTHER))
+        self.assertIn('1 个任务开着  1 篇资料', self.say('project', uid=OTHER))
+        self.assertIn('只有owner能改', self.run_cli('project', '仓库', '--private', uid=OTHER, code=4)['message'])
+        text = self.say('project', '仓库', '--private', '--with', 'worker')
+        self.assertIn('私密，只给：owner、worker', text)
+        self.assertIn('1 个任务、1 篇资料跟着改了', text)
+        self.assertEqual((self.titles(OTHER), self.titles(WORKER)), ([], ['仓库/尺寸']))
+        self.assertEqual(self.run_cli('project', '仓库', uid=OTHER, code=4)['message'], self.run_cli('project', '没有的', uid=OTHER, code=4)['message'])
+        self.assertEqual(self.run_cli('project', uid=OTHER)['projects'], [])
+        save(folder / '接线.md', '红线')                                        # 新写的也只给项目里的人
+        shown = self.run_cli('project', '仓库')
+        self.assertEqual((shown['notes']['sent'], [task['id'] for task in shown['tasks']], self.titles(OTHER)), (1, [big['id']], []))
+        self.assertEqual({doc['title']: doc['seen_by'] for doc in self.call('/docs')['docs']}, {'尺寸': '「仓库」里的人', '接线': '「仓库」里的人'})
+        save(folder / '接线.md', '---\nshare: all\n---\n红线')                  # 私密项目里的全员就是项目里的人
+        self.assertEqual((self.run_cli('project', '仓库')['notes']['sent'], self.titles(OTHER)), (1, []))
+        save(folder / '接线.md', '---\nshare: leads\n---\n红线')
+        self.run_cli('vault', 'sync', '--yes')
+        self.assertEqual((self.titles(WORKER), self.run_cli('vault', 'sync')['sync'][0]['steps']), (['仓库/尺寸'], []))
+        self.assertIn('1 个任务、1 篇资料跟着改了', self.say('project', '仓库', '--public'))
+        self.assertEqual(self.titles(OTHER), ['仓库/尺寸'])
+        for wrong in (('project', '--private'), ('project', '--with', 'worker'), ('project', '仓库', '--with', 'worker'), ('project', '仓库', '--public', '--with', 'worker')):
+            self.run_cli(*wrong, code=2)
+        self.run_cli('project', '仓库', '--private', '--with', 'worker')
+        text = self.say('project', '仓库', '--with', 'other')                             # 加一个人，原来的还在
+        self.assertIn('私密，只给：other、owner、worker', text)
+        self.assertIn('新加了：other', text)
+        self.assertIn('本来就是这样，没动', self.say('project', '仓库', '--private'))
+        self.assertIn('去掉了，看不到了：worker', self.say('project', '仓库', '--without', 'worker'))
+        self.assertIn('去不掉', self.run_cli('project', '仓库', '--without', 'owner', code=2)['message'])
+        self.assertIn('没有「仓厍」这个项目', self.run_cli('project', '仓厍', '--private', code=4)['message'])
+        self.assertIn('整个「车库」都只给这些人看了', self.say('task', 'create', '--title', '修车库', '--requirements', '能用', '--deadline', self.data['deadline'], '--kind', 'team',
+                                                       '--project', '车库', '--tag', '讲解', '--viewer', WORKER))
+
+    def carrying(self, *files, project='仓库', at=None, **more):
+        """一个大任务，和一个对好了的文件夹。"""
+        big = self.call('/tasks', data=dict(self.data, title='做小车', kind='team', project=project, **more), status=201)
+        folder = self.base / '笔记'
+        for name in files:
+            save(folder / name, f'{name} 写的东西')
+        self.run_cli('vault', 'sync', folder, '--at', at or project, '--yes')
+        return big['id'], folder
+
+    def test_delegated_create_and_split_carry_notes_once_but_calendar_does_not(self):
+        _, folder = self.carrying('清单.md')
+        save(folder / '清单.md', '更新清单')
+        root = self.run_cli('task', 'create', '--kind', 'team', '--assignee', WORKER,
+                            '--title', '准备会场', '--project', '仓库', '--tag', '讲解',
+                            '--deadline', self.data['deadline'], '--requirements', '交清单')
+        self.assertEqual([m['id'] for m in root['members']], [WORKER])
+        self.assertEqual(root['notes']['sent'], 1)
+        save(folder / '场地.md', '今天量了场地')
+        piece = self.run_cli('task', 'split', root['id'], '--member', WORKER, '--title', '量高度',
+                             '--tag', '讲解', '--kind', 'light-normal', '--body', '记录')
+        self.assertEqual([m['id'] for m in piece['members']], [WORKER])
+        self.assertEqual(piece['notes']['sent'], 1)
+        save(folder / '尺寸.md', '高度为三米')
+        self.assertNotIn('notes', self.run_cli('task', 'calendar', '--project', '仓库'))
+        self.assertNotIn('仓库/尺寸', self.titles())
+        result = self.run_cli('note', '测量完成', '--task', piece['id'])
+        self.assertEqual(result['notes']['sent'], 1)
+
+    def test_the_task_is_done_whatever_happens_to_the_notes(self):
+        big, folder = self.carrying('尺寸.md')
+        store = self.base / f'{OWNER}.d' / 'library.json'
+        good, comment = store.read_text(encoding='utf-8'), lambda: self.run_cli('task', 'comment', big, '--body', '在量')['notes']
+        for wrong in (b'{"a', b'[]', b'\xff\xfe{', json.dumps({self.url: {str(folder): {'files': {}}}}).encode(), json.dumps({self.url: 3}).encode()):
+            store.write_bytes(wrong)
+            self.assertEqual(len(comment()['left']), 1, wrong)
+        store.write_text(good, encoding='utf-8')
+        for trouble in (KeyboardInterrupt, RuntimeError('没想到的'), OSError('盘坏了')):
+            with patch.object(mission_vault, 'plan', side_effect=trouble):
+                self.assertEqual(len(comment()['left']), 1)
+        before = self.titles()
+        (folder / '尺寸.md').rename(self.base / '先挪开.md')                          # 硬盘没挂上：一句话，不一篇篇劝人收起来
+        self.assertEqual([one['note'] for one in comment()['left']], ['文件夹现在是空的，没有动线上的'])
+        (self.base / '先挪开.md').rename(folder / '尺寸.md')
+        folder.chmod(0)
+        try:
+            self.assertEqual([one['note'] for one in comment()['left']], ['文件夹打不开，没有动线上的'])
+        finally:
+            folder.chmod(0o700)
+        folder.rename(self.base / '拔了')
+        self.assertEqual([one['note'] for one in comment()['left']], ['文件夹不在了，没有动线上的'])
+        self.assertEqual(self.titles(), before)
+
+    def test_a_cut_in_the_middle_says_how_far_it_got(self):
+        big, folder = self.carrying('尺寸.md')
+        for n in range(4):
+            save(folder / f'新{n}.md', f'第 {n} 篇写的东西')
+        more = self.base / '另一个'
+        save(more / '别的.md', '另一个文件夹')
+        self.run_cli('vault', 'sync', more, '--at', '仓库/别处', '--yes')
+        real, sent, tried = mission_cli.Client.call, [], []
+
+        def call(client, method, path, data=None, **rest):
+            tried.append(path)
+            if method == 'POST' and path == '/docs':
+                if len(sent) == 2:
+                    raise mission_cli.CLIError('写入结果未知', 'outcome_unknown', 5)
+                sent.append(path)
+            return real(client, method, path, data, **rest)
+        with patch.object(mission_cli.Client, 'call', call):
+            notes = self.run_cli('task', 'comment', big, '--body', '在量')['notes']
+        self.assertEqual((notes['sent'], notes['to'], len(notes['left'])), (2, ['全员'], 1))       # 断了就不再试别的文件夹
+        self.assertIn('网断了，没有对完', notes['left'][0]['note'])
+        self.assertEqual(sum('/project?' in path for path in tried), 1)
+        text = self.say('task', 'comment', big, '--body', '又在量')
+        self.assertIn('传上去 2 篇（新的给全员看）', text)
+        self.assertEqual(len([name for name in self.titles() if '新' in name]), 4)
+
+    def test_a_folder_paired_in_another_spelling(self):
+        big, folder = self.carrying('一.md', project='Robot', at='robot')
+        self.assertEqual((self.titles(), self.run_cli('vault', 'sync')['sync'][0]['at']), (['Robot/一'], 'Robot'))
+        self.run_cli('project', 'robot', '--private', '--with', 'worker')
+        save(folder / '二.md', '第二篇写的东西')
+        self.put('队友写的', '三', project='Robot', folder='', uid=WORKER)
+        notes = self.run_cli('task', 'comment', big, '--body', '在量')['notes']
+        self.assertEqual((notes['sent'], notes['fetched'], notes['to'], files(folder)), (1, 1, ['「Robot」里的人'], ['一.md', '三.md', '二.md']))
+        self.assertEqual(self.run_cli('vault', 'sync', folder, '--at', 'ROBOT', '--yes')['sync'][0]['steps'], [])
+
+    def test_all_projects_in_one_folder_with_a_private_one(self):
+        words = '机械臂的底座离桌边四十二厘米整'
+        self.run_cli('leads', '--set', 'owner')
+        self.call('/tasks', data=dict(self.data, title='做小车', kind='team', project='仓库', private=True, viewers=[WORKER]), status=201)
+        root = self.base / '全部'
+        save(root / '仓库/尺寸.md', words)
+        save(root / '厨房/菜.md', '西红柿炒鸡蛋')
+        self.run_cli('vault', 'sync', root, '--at', '/', '--yes')
+        save(root / '仓库/说明.md', words + '。另外补一句')                           # 同一个项目里引用，不用问
+        save(root / '厨房/抄.md', words)                                             # 抄到大家都看得到的项目，停下来问
+        listed = self.run_cli('vault', 'sync')['sync'][0]
+        self.assertIn('私密项目里的只给项目里的人', listed['to'])
+        notes = self.run_cli('project', '仓库')['notes']
+        self.assertEqual((notes['sent'], notes['to'], [one['file'] for one in notes['left']]), (1, ['「仓库」里的人'], ['厨房/抄.md']))
+        self.assertEqual(self.titles(OTHER), ['厨房/菜'])
+
+    def test_a_question_follows_who_can_see_it_now(self):
+        words = '机械臂的底座离桌边四十二厘米整'
+        self.run_cli('leads', '--set', 'owner')
+        self.carrying('先有的.md', private=True, viewers=[WORKER])
+        self.call('/tasks', data=dict(self.data, title='做饭', kind='team', project='厨房'), status=201)
+        yard = self.base / '厨房'
+        save(yard / '菜.md', '西红柿炒鸡蛋')
+        self.run_cli('vault', 'sync', yard, '--at', '厨房', '--yes')
+        save(self.base / '笔记' / '尺寸.md', words)
+        save(self.base / '笔记' / '账.md', '---\nshare: leads\n---\n这个月一共花了四万二千元')
+        self.run_cli('project', '仓库')
+        save(yard / '搬来.md', words + '。这边也这样装')
+        save(self.base / '笔记' / '小结.md', '这个月一共花了四万二千元。其他照旧')
+        ask = lambda project: {one['file']: one['note'] for one in self.run_cli('project', project)['notes']['left']}
+        self.assertIn('那篇只给「仓库」里的人看，这篇要给全员看', ask('厨房')['搬来.md'])
+        self.assertIn('那篇只给主负责人看，这篇要给「仓库」里的人看', ask('仓库')['小结.md'])
+        self.run_cli('project', '仓库', '--public')
+        self.assertIn('那篇只给主负责人看，这篇要给全员看', ask('仓库')['小结.md'])          # 说的是现在会给谁
+        self.assertEqual((ask('厨房'), '厨房/搬来' in self.titles(OTHER), '仓库/小结' in self.titles(OTHER)), ({}, True, False))      # 原来那篇公开了，不用再问
+        self.run_cli('project', '仓库', '--private')
+        self.run_cli('project', '仓库')
+        self.run_cli('project', '仓库', '--public')                                         # 又公开了，这台电脑还没对过那个文件夹
+        save(yard / '又一篇.md', words + '。再装一台')
+        self.assertEqual((ask('厨房'), '厨房/又一篇' in self.titles(OTHER)), ({}, True))
+
+    def test_put_away_notes_are_looked_up_together(self):
+        big, folder = self.carrying(*(f'{n}.md' for n in range(8)))
+        for doc in self.call('/docs')['docs']:
+            self.call(f"/docs/{doc['id']}/shelve", data=dict(away=True))
+        real, asked = mission_cli.Client.call, []
+
+        def call(client, method, path, data=None, **rest):
+            asked.append(path)
+            return real(client, method, path, data, **rest)
+        with patch.object(mission_cli.Client, 'call', call):
+            notes = self.run_cli('task', 'comment', big, '--body', '在量')['notes']
+        self.assertEqual((len(notes['left']), notes['more']), (5, 3))
+        self.assertIn('收起来了', notes['left'][0]['note'])
+        self.assertLess(len(asked), 8, asked)
+
     def test_leads(self):
         self.assertIn('owner', self.say('leads', uid=OTHER))
         self.assertEqual(self.run_cli('leads', '--set', 'owner', 'worker')['leads'], [dict(id=1, name='owner'), dict(id=2, name='worker')])
@@ -1425,19 +2049,129 @@ class CommandTest(Fixture):
         save(folder / '尺寸.md', '40')
         self.assertIn('--at', self.run_cli('vault', 'sync', folder, code=2)['message'])
         text = self.say('vault', 'sync', folder, '--at', '仓库/现场', '--skip', '3')
-        for part in ('↔  仓库/现场    新传的给：主负责人', '新的，传上去（15 篇）', '日志/  14 篇', '最外层  1 篇', '--yes'):
+        for part in ('↔  仓库/现场    新传的给：全员', '新的，传上去（15 篇）', '日志/  14 篇', '最外层  1 篇', '--yes'):
             self.assertIn(part, text)
         self.assertEqual(self.titles(), [])
         self.run_cli('vault', 'sync', folder, '--at', '仓库/现场', '--skip', '3', '--yes')
-        self.assertEqual((len(self.titles()), self.titles(OTHER), self.run_cli('vault', 'sync')['sync'][0]['steps']), (15, [], []))
+        self.assertEqual((len(self.titles()), len(self.titles(OTHER)), self.run_cli('vault', 'sync')['sync'][0]['steps']), (15, 15, []))
         self.assertIn('两边一样', self.say('vault', 'sync'))
         save(folder / '尺寸.md', '42')
         self.assertEqual(self.say('vault', 'sync', '--yes').count('尺寸.md'), 1)
-        self.assertEqual(self.run_cli('doc', 'sync', folder)['sync'][0]['to'], '主负责人')   # 旧写法也听记住的
+        self.assertEqual(self.run_cli('doc', 'sync', folder)['sync'][0]['to'], '全员')   # 旧写法也听记住的
         self.assertIn('mission vault', self.err)
         self.assertIn('都还在', self.say('vault', 'sync', folder, '--forget'))
         self.assertIn('还没有对过', self.say('vault', 'sync'))
         self.run_cli('vault', 'sync', '--at', '仓库', code=2)
+
+    def test_anything_can_be_dropped_in(self):
+        heap = self.base / '一堆'
+        save(heap / '想法.txt', '先量托盘')
+        save(heap / '子/想法.md', '再量货架')
+        save(heap / '子/密.txt', '好\n密码：abc12345!')
+        save(heap / '.藏着', 'x')
+        (heap / '图.png').write_bytes(b'\x89PNG\0\0')
+        self.assertIn('--at', self.run_cli('vault', 'drop', heap, code=2)['message'])
+        self.assertIn('没有这个文件', self.run_cli('vault', 'drop', heap / '没有', '--at', '仓库', code=2)['message'])
+        found = self.run_cli('vault', 'drop', heap, '--at', '仓库')
+        self.assertEqual((found['at'], found['to'], sorted((step['kind'], Path(step['file']).name, step['folder']) for step in found['dropped'])),
+                         ('仓库/待整理', '全员', [('blocked', '密.txt', '待整理/一堆/子'), ('new', '图.png', '待整理/一堆'), ('new', '想法.md', '待整理/一堆/子'), ('new', '想法.txt', '待整理/一堆')]))
+        self.assertNotIn('abc12345', str(found))
+        self.assertEqual((len(self.titles()), len(self.titles(OTHER))), (3, 3))                       # 不写给谁看，就跟着项目
+        text = self.say('vault', 'drop', heap / '想法.txt', '--at', '仓库/现场', '--to', '主负责人')     # 写了文件夹就放那里
+        self.assertIn('放在 现场，给 主负责人', text)
+        self.assertNotIn('仓库/现场/想法', self.titles(OTHER))
+        again = self.run_cli('vault', 'drop', heap, '--at', '仓库')['dropped']                      # 再运行一次，不会多出来
+        self.assertEqual((sorted(step['kind'] for step in again), len(self.titles())), (['blocked', 'same', 'same', 'same'], 4))
+        save(heap / '想法.txt', '又写了别的')                                                        # 改过的算另一份，不盖掉上次的
+        self.run_cli('vault', 'drop', heap / '想法.txt', '--at', '仓库/现场')
+        self.assertIn('仓库/现场/想法 (2)', self.titles())
+
+    def test_what_is_dropped_in_is_checked_for_private_words(self):
+        folder = self.base / '笔记'
+        save(folder / '私.md', '供应商私下答应再降百分之七的价格。')
+        self.run_cli('vault', 'sync', folder, '--at', '账', '--to', '主负责人', '--yes')
+        heap = self.base / '一堆'
+        save(heap / '抄.txt', '听说供应商私下答应再降百分之七的价格。\n供应商私下答应再降百分之七的价格。')
+        found, = self.run_cli('vault', 'drop', heap / '抄.txt', '--at', '仓库', '--to', '全员')['dropped']
+        self.assertEqual((found['kind'], self.titles(OTHER)), ('blocked', []))
+        self.assertIn('「私」的内容', found['note'])
+        self.assertEqual(self.run_cli('vault', 'drop', heap / '抄.txt', '--at', '仓库', '--to', '主负责人')['dropped'][0]['kind'], 'new')       # 只给主负责人就没关系
+        save(heap / '想好了.md', '---\nshare: all\n---\n供应商私下答应再降百分之七的价格。')
+        self.assertEqual(self.run_cli('vault', 'drop', heap / '想好了.md', '--at', '仓库', '--to', '全员')['dropped'][0]['who'], '全员')
+
+    def test_asking_the_librarian_to_tidy(self):
+        doc = self.run_cli('vault', 'write', '仓库/现场/长的', '--body', '一段原文。' * 2000)['doc']
+        self.assertIn(f"排上队了，图书管理员有空就理：资料 {doc['id']}", self.say('vault', 'tidy', '仓库/现场'))
+        self.assertIn('以后不整理了', self.say('vault', 'tidy', doc['id'], '--never'))
+        self.assertIn('看着办', self.say('vault', 'tidy', doc['id'], '--auto'))
+        with connect(self.path, write=True) as db:
+            db.execute("INSERT INTO doc_guides (doc_id,rev,summary,points,updated_at) VALUES (?,1,'讲托盘的尺寸','[{\"text\": \"托盘 40 厘米\", \"page\": \"拆出来的\"}]','2026-01-01')", (doc['id'],))
+            made = library.add(db, OWNER, '仓库', '现场', '拆出来的', '一段')
+            db.execute('UPDATE docs SET made=1,closed=1 WHERE id=?', (made,))
+            db.execute("INSERT INTO doc_sources (doc_id,source_id,name) VALUES (?,?,'拆出来的')", (made, doc['id']))
+        text = self.say('vault', 'read', doc['id'])
+        self.assertLess(text.index('托盘 40 厘米'), text.index('一段原文'))                          # 先给导读
+        self.assertIn(f'资料 {made}「拆出来的」', text)
+        self.assertIn(f"来自资料 {doc['id']}", self.say('vault', 'read', made))
+        self.assertIn('--pages', self.say('vault', 'put-away', doc['id']))
+        self.assertEqual(self.titles(), ['仓库/现场/拆出来的'])
+        self.say('vault', 'put-away', doc['id'], '--back')
+        self.say('vault', 'put-away', doc['id'], '--pages')
+        self.assertEqual(self.titles(), [])
+
+    def made(self, source, title, body='一段', folder='现场'):
+        with connect(self.path, write=True) as db:
+            number = library.add(db, OWNER, '仓库', folder, title, body)
+            db.execute('UPDATE docs SET made=1,closed=1 WHERE id=?', (number,))
+            db.execute('INSERT INTO doc_sources (doc_id,source_id,name) VALUES (?,?,?)', (number, source, title))
+        return number
+
+    def test_a_name_that_means_two_is_not_guessed(self):
+        docs = [self.put(title=title) for title in ('尺寸', '别的')]
+        twin = self.put(title='暂名')
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE docs SET title='尺寸' WHERE id=?", (twin['id'],))
+        said = self.run_cli('vault', 'tidy', '仓库/现场/尺寸', code=2)['message']
+        for number in (docs[0]['id'], twin['id']):
+            self.assertIn(str(number), said)
+        self.run_cli('vault', 'put-away', '仓库/现场/尺寸', code=2)
+        self.assertEqual(len(self.titles()), 3)
+
+    def test_a_whole_folder_skips_what_needs_no_tidying(self):
+        """说了哪几篇，就是哪几篇：整理出来的、已经理好的不再从头理。"""
+        done, fresh = self.put('理过的', '理过的'), self.put('没理的', '没理的')
+        made = self.made(done['id'], '拆出来的')
+        self.guide(done, '讲托盘的')
+        self.assertEqual(self.run_cli('vault', 'tidy', '仓库/现场')['ids'], [fresh['id']])
+        text = self.say('vault', 'tidy', '仓库/现场', '--never')
+        self.assertTrue(str(done['id']) in text and str(fresh['id']) in text and str(made) not in text, text)
+        self.assertEqual(self.run_cli('vault', 'tidy', done['id'])['ids'], [done['id']])     # 写了编号的就是要从头理
+        with connect(self.path, write=True) as db:
+            db.execute('DELETE FROM doc_guides')
+            db.execute("UPDATE docs SET tidy=''")
+            db.execute("INSERT INTO doc_guides (doc_id,rev,summary,points,updated_at) SELECT id,rev,'好','[]','2026-01-01' FROM docs")
+        self.assertIn('没有要整理的', self.say('vault', 'tidy', '仓库/现场'))
+
+    def test_who_wrote_it_is_said_right(self):
+        raw = self.put('原文的话', '原文那篇')
+        made = self.made(raw['id'], '拆出来的')
+        text = self.say('vault', 'read', made)
+        self.assertIn('图书管理员整理', text)
+        self.assertNotIn('经 AI', text)
+        self.assertEqual(text.count('图书管理员整理'), 1)
+        folder = self.base / '笔记'
+        save(folder / '一.md', '一')
+        self.assertIn('图书管理员整理的', self.say('vault', 'sync', folder, '--at', '仓库', '--made'))
+
+    def test_a_picture_is_not_listed_as_a_note(self):
+        item = self.call('/attachments', OWNER, dict(name='照片.png', size=3), 201)
+        self.me(OWNER)('POST', f"/attachments/{item['id']}/bytes?at=0", blob=b'abc')
+        self.call('/docs', OWNER, dict(file=item['id'], project='仓库'), 201)
+        folder = self.base / '笔记'
+        save(folder / '一.md', '一')
+        steps = self.run_cli('vault', 'sync', folder, '--at', '仓库')['sync'][0]['steps']
+        self.assertIn('待整理/照片.png', [step['file'] for step in steps])
+        self.assertNotIn('待整理/照片.md', [step['file'] for step in steps])
 
     def test_the_keeper_writes_back_as_the_member_who_logged_in(self):
         key = self.base / 'key'

@@ -41,7 +41,7 @@
         <small class="field-note">新写的标签会加进团队的标签表；私密任务的不会。</small>
       </div>
       <label class="field"><span>项目<small>可选，新项目直接输入名字</small></span>
-        <input name="project" maxlength="30" value="{{ form.get('project', '') }}" list="known-projects" placeholder="例如：校赛 2026" autocomplete="off" data-preview="project">
+        <input name="project" maxlength="30" value="{{ form.get('project', '') }}" list="known-projects" placeholder="例如：校赛 2026" autocomplete="off" data-preview="project" data-shut="{{ shut_projects|tojson|forceescape }}">
         <datalist id="known-projects">{% for name in projects %}<option value="{{ name }}">{% endfor %}</datalist></label>
     </div>
     <div class="field"><span>预计投入<small>决定完成后给多少经验、得到哪种勋章</small></span>
@@ -60,7 +60,8 @@
         {% for person in people %}<label class="chip"><input type="checkbox" name="members" value="{{ person.id }}" {% if person.id|string in picked_members %}checked{% endif %}>{{ ava(person.name, person.id) }}{{ person.name }}</label>{% endfor %}
       </div>
     </div>
-    {{ who_sees(people, viewers, closed) }}
+    {{ who_sees(people, viewers, closed, inside=form.get('project', '') if form.get('project', '') in shut_projects else '') }}
+    <small class="field-note team-only who-project">新项目跟着第一个大任务走：这里选了谁，整个项目就只给谁看（主负责人也看得到）。已经有的项目，在项目页改。</small>
     <div class="two">
       <label class="field team-only"><span>想要几个人<small>人够了就不再招人</small></span>
         <select name="team_size">{% set size = form.get('team_size', '') %}<option value="">不限</option>{% for n in [2, 3, 4, 5, 6, 8, 10] %}<option value="{{ n }}" {% if size == n|string %}selected{% endif %}>{{ n }} 人</option>{% endfor %}</select></label>

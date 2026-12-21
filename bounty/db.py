@@ -91,6 +91,25 @@ CREATE TABLE IF NOT EXISTS doc_links (   -- 正文里链到的名字，找「提
  PRIMARY KEY(doc_id,name)
 );
 CREATE INDEX IF NOT EXISTS doc_links_by_name ON doc_links(name);
+CREATE TABLE IF NOT EXISTS doc_sources (   -- 图书管理员整理出来的那篇，来自哪份原文；谁能看跟着原文走
+ doc_id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE,
+ source_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+ name TEXT NOT NULL,  -- 整理时起的标题，人改了名也不变
+ rev INTEGER NOT NULL DEFAULT 1,   -- 图书管理员写的是那篇的第几版；0 是不再归它管：有人改过，原文里又有了新的，另开了一篇
+ draft TEXT NOT NULL DEFAULT ''    -- 重新整理时交来的新正文，交齐了才换上
+);
+CREATE INDEX IF NOT EXISTS doc_sources_by_source ON doc_sources(source_id,name);
+CREATE TABLE IF NOT EXISTS doc_guides (   -- 原文的导读
+ doc_id INTEGER PRIMARY KEY REFERENCES docs(id) ON DELETE CASCADE,
+ rev INTEGER NOT NULL DEFAULT 0,           -- 按第几版写的；0 是还没写成过
+ summary TEXT NOT NULL DEFAULT '',
+ points TEXT NOT NULL DEFAULT '[]',
+ left_out INTEGER NOT NULL DEFAULT 0,
+ note TEXT NOT NULL DEFAULT '',            -- 没成的原因
+ tries INTEGER NOT NULL DEFAULT 0,
+ tried INTEGER NOT NULL DEFAULT 0,         -- tries 数的是第几版
+ updated_at TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS leads (
  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
 );
@@ -214,6 +233,17 @@ CREATE TABLE IF NOT EXISTS task_viewers (
  PRIMARY KEY(task_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS task_viewers_by_user ON task_viewers(user_id);
+CREATE TABLE IF NOT EXISTS projects (   -- 有过大任务的项目：谁能看、谁能改；没有这一行就是所有人
+ name TEXT PRIMARY KEY COLLATE NOCASE,
+ private INTEGER NOT NULL DEFAULT 0,
+ owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL   -- 最早给它发大任务的人：和主负责人一样，能改谁能看
+);
+CREATE TABLE IF NOT EXISTS project_people (   -- 私密项目里有谁
+ project TEXT NOT NULL COLLATE NOCASE REFERENCES projects(name) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ by_lead INTEGER NOT NULL DEFAULT 0,   -- 1：只因为是主负责人才在里面，不是主负责人了就不在了
+ PRIMARY KEY(project,user_id)
+);
 CREATE TABLE IF NOT EXISTS lines_tally (
  user_id INTEGER NOT NULL REFERENCES users(id),
  term TEXT NOT NULL,
@@ -433,8 +463,22 @@ def initialize(path):
         db.execute('CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id)')
         if 'closed' not in {row['name'] for row in db.execute('PRAGMA table_info(docs)')}:   # 1：只给主负责人、写它的人和点了名的人
             db.execute('ALTER TABLE docs ADD COLUMN closed INTEGER NOT NULL DEFAULT 0')
+        for table in ('tasks', 'docs'):   # 1：谁能看是跟着私密项目定的；0：自己定的，项目改了也不动它
+            if 'by_project' not in {row['name'] for row in db.execute(f'PRAGMA table_info({table})')}:
+                db.execute(f'ALTER TABLE {table} ADD COLUMN by_project INTEGER NOT NULL DEFAULT 0')
+        for table, column, kind in (('docs', 'made', 'INTEGER NOT NULL DEFAULT 0'),        # 1：图书管理员整理出来的，还没有人动过
+                                    ('docs', 'tidy', "TEXT NOT NULL DEFAULT ''"),          # 要不要整理：'' 自动，ask 有人要，never 不整理
+                                    ('attachments', 'chars', 'INTEGER NOT NULL DEFAULT 0'),   # 抽出来的文字一共多少字
+                                    ('attachments', 'wrote', 'INTEGER NOT NULL DEFAULT 0')):  # 资料库的原件：自动写的正文是那篇的第几版
+            if column not in {row['name'] for row in db.execute(f'PRAGMA table_info({table})')}:
+                db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
+        # 挑哪份来整理只看这个索引，不读正文
+        db.execute('CREATE INDEX IF NOT EXISTS docs_long ON docs(LENGTH(body),project,folder,rev,updated_at,tidy,shelved_at,task_id)')
         from .library import relink
         relink(db)
+        # 退回 0.7.0 的时候有人改过、收起来过整理出来的几篇：旧代码不记这件事，升回来补上，以后就不碰它们了
+        db.execute("""UPDATE docs SET made=0 WHERE made=1 AND EXISTS(SELECT 1 FROM doc_sources m JOIN docs b ON b.id=m.source_id LEFT JOIN doc_guides e ON e.doc_id=b.id
+            WHERE m.doc_id=docs.id AND (m.rev NOT IN (0,docs.rev) OR docs.shelved_at>e.updated_at AND docs.created_at<=e.updated_at AND docs.shelved_at IS NOT b.shelved_at))""")
         if 'brief' not in task_columns:
             db.execute("ALTER TABLE tasks ADD COLUMN brief TEXT NOT NULL DEFAULT ''")
         if 'place' not in task_columns:
@@ -521,6 +565,10 @@ def initialize(path):
             db.execute('UPDATE tasks SET assignee_id=NULL WHERE assignee_id IS NOT NULL')
         for table in ('tasks', 'docs'):
             _never_reuse(db, table)
+        from . import projects
+        if 'projects' not in tables:
+            projects.begin(db)
+        projects.mend(db)
 
 
 def _never_reuse(db, table):
