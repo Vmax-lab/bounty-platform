@@ -258,34 +258,30 @@ class LoginReturnTest(unittest.TestCase):
             csrf = state['csrf']
         return self.client.post('/logout', data={'csrf': csrf})
 
-    def test_logout_stops_after_the_registered_redirect_without_issuing_a_new_login(self):
+    def test_logout_goes_directly_to_signed_out_without_restarting_login(self):
         self.login()
         accounts = self.app.extensions['team_accounts']
         browser = self.client.get_cookie('mission_session').value
         _, cli = accounts.cli_login('member')
         _, other = accounts.oidc_login({'team_id': 'member', 'portal_pk': 10})
         response = self.logout()
-        provider = urlsplit(response.location)
-        self.assertEqual(provider.netloc, 'auth.example.test')
-        self.assertEqual(provider.path, '/application/o/mission/end-session/')
-        self.assertEqual(parse_qs(provider.query), {'client_id': ['fixture'], 'post_logout_redirect_uri': ['http://localhost/']})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, '/signed-out')
         self.assertIsNone(self.client.get_cookie('mission_session'))
         self.assertIsNone(accounts.principal(browser))
         self.assertTrue(accounts.principal(cli))
         self.assertTrue(accounts.principal(other))
-        # Returning from the provider must not restart login, even on refresh.
-        self.assertEqual(self.client.get('/api/v1/me').status_code, 401)
-        self.assertIn('login-return.js', self.client.get('/?cal=week').text)
-        done = self.client.get('/')
-        self.assertEqual(done.location, '/signed-out')
         for _ in range(2):
-            page = self.client.get(done.location)
+            page = self.client.get(response.location)
             self.assertEqual(page.status_code, 200)
             self.assertTrue(page.cache_control.no_store)
-            for label in ('已退出 Mission', '重新登录', '回主站', 'href="/auth/login"', 'href="https://portal.example.test/"'):
+            for label in ('已退出 Mission', '其他网站已有的登录不受影响。', '重新登录', '回主站',
+                          'href="/auth/login"', 'href="https://portal.example.test/"'):
                 self.assertIn(label, page.text)
             for private in ('login-return.js', 'Alice', 'site-menu', 'alerts.js'):
                 self.assertNotIn(private, page.text)
+        self.assertEqual(self.client.get('/api/v1/me').status_code, 401)
+        self.assertIn('login-return.js', self.client.get('/?cal=week').text)
         self.assertIn('login-return.js', self.client.get('/').text)
         self.login()
         self.assertEqual(self.client.get('/signed-out').location, '/')

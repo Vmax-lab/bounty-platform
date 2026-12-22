@@ -6,7 +6,6 @@ from pathlib import Path
 import secrets
 import sqlite3
 import time
-from urllib.parse import urlencode
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.flask_client import OAuth
 from joserfc.errors import JoseError
@@ -163,10 +162,6 @@ def install(app, accounts_path, config_path):
             g.user = profile(g.identity) if g.identity else None
             # Keep the original GET in the address bar until its fragment can be saved.
             if not g.user and request.method == 'GET' and request.accept_mimetypes.best != 'application/json' and not request.is_json:
-                # The registered logout return is /. Consume the hint only on that
-                # visit, then give refresh its own public URL without restarting SSO.
-                if request.endpoint == 'index' and not request.args and session.pop('after_logout', False):
-                    return redirect(url_for('signed_out'))
                 cli = request.endpoint == 'mission_cli.access' and request.args.get('login') == '1'
                 if cli or request.endpoint in _READ_PAGES:
                     return render_template('login_return.html', action='login')
@@ -256,9 +251,7 @@ def install(app, accounts_path, config_path):
         except sqlite3.OperationalError:
             abort(503)
         session.clear()
-        session['after_logout'] = True
-        response = redirect(config['identityUrl'].rstrip('/')+'/application/o/mission/end-session/?'+urlencode({
-            'client_id': config['clientId'], 'post_logout_redirect_uri': origin+'/'}))
+        response = redirect(url_for('signed_out'))
         response.delete_cookie(cookie, path='/', secure=secure, httponly=True, samesite='Lax')
         return response
 
