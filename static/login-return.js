@@ -1,6 +1,8 @@
 // Only restore Mission reading views. The destination page still checks access.
 (() => {
-  const key = 'mission.login.return';
+  const action = document.currentScript.dataset.return;
+  // A login can happen during a portal visit. Each trip consumes only its own target.
+  const key = action === 'remember' || action === 'resume' ? 'mission.portal.return' : 'mission.login.return';
   const pages = [
     [/^\/$/, 'q tag category project status effort place medal unlock scope cal need mine page date who'],
     [/^\/tasks\/\d+$/, 'view all split'],
@@ -44,18 +46,26 @@
     return url.pathname + url.search + url.hash;
   }
 
-  const login = document.getElementById('login');
-  if (login) {
-    const to = new URL(login.href);
+  function remember() {
     try {
+      sessionStorage.removeItem(key);
       const target = readingPage(location.pathname + location.search + location.hash);
-      if (target) {
-        sessionStorage.setItem(key, target);
-        to.searchParams.set('resume', '1');
-      }
-    } catch { /* Storage unavailable: use the normal login. */ }
+      if (!target) return false;
+      sessionStorage.setItem(key, target);
+      return true;
+    } catch { return false; }
+  }
+
+  if (action === 'remember') {
+    document.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (event.target.closest('.top a[data-portal-return]')) remember();
+    });
+  } else if (action === 'login') {
+    const to = new URL(document.getElementById('login').href);
+    if (remember()) to.searchParams.set('resume', '1');
     location.replace(to.href);
-  } else {
+  } else if (action === 'finish' || action === 'resume') {
     let to;
     try {
       const target = sessionStorage.getItem(key);

@@ -153,7 +153,7 @@ def install(app, accounts_path, config_path):
     def central_user():
         session.pop('user_id', None)
         g.identity = g.user = None
-        if request.endpoint != 'static' and request.path not in ('/auth/callback', '/auth/login', '/auth/register', '/healthz'):
+        if request.endpoint != 'static' and request.path not in ('/auth/callback', '/auth/login', '/auth/register', '/resume', '/healthz'):
             try:
                 g.identity = accounts.principal(request.cookies.get(cookie))
             except sqlite3.OperationalError:
@@ -169,7 +169,7 @@ def install(app, accounts_path, config_path):
                     return redirect(url_for('signed_out'))
                 cli = request.endpoint == 'mission_cli.access' and request.args.get('login') == '1'
                 if cli or request.endpoint in _READ_PAGES:
-                    return render_template('login_return.html', start=True)
+                    return render_template('login_return.html', action='login')
 
     @app.errorhandler(401)
     @app.errorhandler(403)
@@ -236,7 +236,13 @@ def install(app, accounts_path, config_path):
         # If the browser did not accept the cookie, don't automatically start another login.
         if not g.user:
             abort(401)
-        return render_template('login_return.html', start=False)
+        return render_template('login_return.html', action='finish')
+
+    @app.get('/resume')
+    def portal_resume():
+        # Restore the reading URL before asking for login, even after a password change.
+        # The destination checks the current user's access as usual.
+        return render_template('login_return.html', action='resume')
 
     @app.get('/signed-out')
     def signed_out():

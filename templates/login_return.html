@@ -1,13 +1,15 @@
 {% from 'components/sites.html' import top_out with context %}
+{% set start = action == 'login' %}
 <!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>登录 · Mission</title>
+  <title>{{ '返回' if action == 'resume' else '登录' }} · Mission</title>
+  {% if action == 'resume' %}<noscript><meta http-equiv="refresh" content="0; url={{ url_for('index') }}"></noscript>{% endif %}
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  <script src="{{ url_for('static', filename='login-return.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='login-return.js') }}" data-return="{{ action }}" defer></script>
 </head>
 <body>
   {% if start %}{{ top_out() }}{% endif %}

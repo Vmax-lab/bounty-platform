@@ -156,7 +156,9 @@ mission 不设管理员。所有已登录成员都能整理标签；任务的发
 
 启用 `TEAM_IDENTITY_CONFIG` 后，`TEAM_ACCOUNTS_DATABASE` 指向由独立身份服务发布的无密码视图，不能继续指向迁移前的密码库。视图每 15 秒刷新、60 秒后过期，缺失或过期时拒绝登录，不回退到本地密码。网页通过 OIDC/PKCE 登录，使用本域的 `__Host-mission_session`，忽略旧父域 cookie。客户端配置包含 `origin`、`issuer`、`clientId`、`clientSecret`、`portalOrigin`、`identityUrl`，只读挂载，不提交仓库。
 
-可选的 `stargateOrigin` 指向 STARGATE 首页所在的 HTTPS 源。留空时，站点切换中的 STARGATE 前往主站 `/account#amax`。Emby 和 Tail 分别前往主站 `/account#media`、`/account#network`。这些入口不授予权限。
+可选的 `stargateOrigin` 指向 STARGATE 首页所在的 HTTPS 源。留空时，站点切换中的 STARGATE 前往主站 `/account?from=mission#amax`。Emby 和 Tail 分别前往主站 `/account?from=mission#media`、`/account?from=mission#network`。这些入口不授予权限。
+
+账号菜单和「在主站查看」链接只传固定来源 `from=mission`。主站按配置返回 Mission 的 `/resume`。该页只读取本标签页留存的本站阅读位置，登录和权限仍由原页面检查。主站首页链接不带来源，无需新增登录服务回调地址。
 
 网页登录退出仍使用登记的 `origin` 根路径。撤销本站会话后，浏览器从登录服务回到该路径时，Mission 将这一次访问引到可刷新的 `/signed-out`。无需修改登录服务的回跳地址。
 

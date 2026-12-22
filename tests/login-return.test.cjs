@@ -13,18 +13,30 @@ function tab() {
     getItem: key => items.get(key) ?? null,
     removeItem: key => items.delete(key),
   };
-  function navigate(start, path) {
-    let next;
+  function navigate(mode, path, click) {
+    let next, onClick;
     const location = new URL(path, origin);
     location.replace = href => { next = new URL(href, origin).href; };
-    const document = {getElementById: id => {
-      if (id === 'login') return start ? {href: origin + '/auth/login'} : null;
-      if (id === 'home') return {href: origin + '/'};
-    }};
+    const document = {
+      currentScript: {dataset: {return: mode}},
+      addEventListener(event, handler) { if (event === 'click') onClick = handler; },
+      getElementById(id) {
+        if (id === 'login' && mode === 'login') return {href: origin + '/auth/login'};
+        if (id === 'home') return {href: origin + '/'};
+      },
+    };
     vm.runInNewContext(script, {document, location, sessionStorage, URL});
+    if (click) {
+      assert.equal(next, undefined, 'reading a page must not trigger a redirect');
+      onClick({button: 0, target: {closest: () => true}, ...click});
+    }
     return next;
   }
-  return {items, start: path => navigate(true, path), finish: () => navigate(false, '/auth/return')};
+  return {
+    items, start: path => navigate('login', path), finish: () => navigate('finish', '/auth/return'),
+    leave: (path, click = {}) => navigate('remember', path, click),
+    resume: () => navigate('resume', '/resume?next=https://other.example.test/#talk'),
+  };
 }
 
 test('separate tabs resume once, without sending business URLs or auth parameters to login', () => {
@@ -68,6 +80,46 @@ test('resume a document, filters, notes, posts and the CLI approval step only', 
   }
   for (const path of ['/files/2/bytes', '/tasks/calendar', '/library/asks/4/state']) {
     assert.equal(t.start(path), origin + '/auth/login');
+    assert.equal(t.items.size, 0);
+  }
+});
+
+test('two tabs return from settings once, independently of login and its pending target', () => {
+  const one = tab(), two = tab();
+  const date = '/?cal=day&date=2026-12-22&who=7';
+  one.start('/notes#n1');
+  one.leave('/tasks/42?view=talk&code=omit#talk');
+  two.leave(date);
+  assert.deepEqual([...one.items.values()], ['/notes#n1', '/tasks/42?view=talk#talk']);
+  assert.equal(two.resume(), origin + date);
+  assert.equal(one.resume(), origin + '/tasks/42?view=talk#talk');
+  assert.equal(one.resume(), origin + '/');
+  assert.equal(one.finish(), origin + '/notes#n1');
+  assert.equal(one.items.size + two.items.size, 0);
+});
+
+test('only a normal same-tab click on a marked settings link saves the current view', () => {
+  const t = tab();
+  t.leave('/mine?view=wrap');
+  for (const click of [{target: {closest: () => null}}, {metaKey: true}, {shiftKey: true},
+    {ctrlKey: true}, {altKey: true}, {button: 1}, {defaultPrevented: true}]) {
+    t.leave('/notes', click);
+  }
+  assert.equal(t.resume(), origin + '/mine?view=wrap');
+  t.leave('/mine');
+  t.leave('/files/2/bytes');
+  assert.equal(t.resume(), origin + '/');
+  t.leave('/library/4?rev=1#main');
+  t.leave('/cli?login=1#login');
+  assert.equal(t.resume(), origin + '/cli#login');
+});
+
+test('portal returns discard unrecognized stored destinations and ignore URL parameters', () => {
+  const t = tab();
+  for (const path of ['//other.example.test/', '/resume', '/auth/return', '/signed-out', '/logout', '/api/v1/me', '/files/2']) {
+    t.leave('/mine');
+    t.items.set(t.items.keys().next().value, path);
+    assert.equal(t.resume(), origin + '/');
     assert.equal(t.items.size, 0);
   }
 });

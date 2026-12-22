@@ -52,6 +52,13 @@
     return element.animate(frames, {duration: 300, easing: A, fill: 'none', ...options});
   }
 
+  // 空链接会丢掉锚点。仅在原阅读页的 GET 重试时重新加载，保留从主站带回的阅读位置。
+  document.querySelector('.state-act a[data-retry-read]')?.addEventListener('click', event => {
+    if (!location.hash || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    location.reload();
+  });
+
   /* ---------- 顶栏菜单、表格的筛选、回收站的更多 ---------- */
   const headerMenus = [...document.querySelectorAll('.site-box,.me-box')];
   const menus = [...headerMenus, ...document.querySelectorAll('.facet,.row-more')];
