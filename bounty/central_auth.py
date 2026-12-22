@@ -120,7 +120,9 @@ def install(app, accounts_path, config_path):
     config = json.loads(Path(config_path).read_text())
     origin, issuer = config['origin'].rstrip('/'), config['issuer'].rstrip('/')
     portal = config.get('portalOrigin', '').rstrip('/')
-    app.jinja_env.globals['portal_home'] = portal + '/' if portal else None
+    stargate = (config.get('stargateOrigin') or '').rstrip('/')
+    app.jinja_env.globals.update(portal_home=portal + '/' if portal else None,
+                                stargate_home=stargate + '/' if stargate else None)
     secure = origin.startswith('https:')
     cookie = '__Host-mission_session' if secure else 'mission_session'
     app.config.update(TEAM_AUTH=True, CENTRAL_LOGIN=True, SESSION_COOKIE_NAME='__Host-mission_state' if secure else 'mission_state',
@@ -161,6 +163,10 @@ def install(app, accounts_path, config_path):
             g.user = profile(g.identity) if g.identity else None
             # Keep the original GET in the address bar until its fragment can be saved.
             if not g.user and request.method == 'GET' and request.accept_mimetypes.best != 'application/json' and not request.is_json:
+                # The registered logout return is /. Consume the hint only on that
+                # visit, then give refresh its own public URL without restarting SSO.
+                if request.endpoint == 'index' and not request.args and session.pop('after_logout', False):
+                    return redirect(url_for('signed_out'))
                 cli = request.endpoint == 'mission_cli.access' and request.args.get('login') == '1'
                 if cli or request.endpoint in _READ_PAGES:
                     return render_template('login_return.html', start=True)
@@ -181,6 +187,8 @@ def install(app, accounts_path, config_path):
             retry = url_for('auth', mode='login', resume=1 if resume else None)
         elif request.endpoint == 'mission_cli.access':
             retry = url_for('mission_cli.access', _anchor='login')
+        elif request.endpoint == 'logout':
+            retry = url_for('index')
         elif request.endpoint in _READ_PAGES:
             retry = '' if request.method == 'GET' else url_for('index')
         else:
@@ -230,9 +238,19 @@ def install(app, accounts_path, config_path):
             abort(401)
         return render_template('login_return.html', start=False)
 
+    @app.get('/signed-out')
+    def signed_out():
+        if g.user:
+            return redirect(url_for('index'))
+        return render_template('signed_out.html')
+
     def logout():
-        accounts.logout(request.cookies.get(cookie))
+        try:
+            accounts.logout(request.cookies.get(cookie))
+        except sqlite3.OperationalError:
+            abort(503)
         session.clear()
+        session['after_logout'] = True
         response = redirect(config['identityUrl'].rstrip('/')+'/application/o/mission/end-session/?'+urlencode({
             'client_id': config['clientId'], 'post_logout_redirect_uri': origin+'/'}))
         response.delete_cookie(cookie, path='/', secure=secure, httponly=True, samesite='Lax')

@@ -52,13 +52,28 @@
     return element.animate(frames, {duration: 300, easing: A, fill: 'none', ...options});
   }
 
-  /* ---------- 头像菜单、表格的筛选、回收站的更多：点外面或按 Esc 收起 ---------- */
-  const menus = [...document.querySelectorAll('.me-box,.facet,.row-more')];
+  /* ---------- 顶栏菜单、表格的筛选、回收站的更多 ---------- */
+  const headerMenus = [...document.querySelectorAll('.site-box,.me-box')];
+  const menus = [...headerMenus, ...document.querySelectorAll('.facet,.row-more')];
   if (menus.length) {
-    document.addEventListener('click', event => menus.forEach(menu => { if (menu.open && !menu.contains(event.target)) menu.open = false; }));
+    function dismiss(menu) {
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    }
+    // Tab 离开顶栏菜单时保留新的焦点。选当前站或按 Esc 才回到原按钮。
+    function closeOutside(list, target) {
+      for (const menu of list) {
+        if (menu.open && !menu.contains(target)) menu.open = false;
+      }
+    }
+    document.addEventListener('click', event => closeOutside(menus, event.target));
+    document.addEventListener('focusin', event => closeOutside(headerMenus, event.target));
+    document.querySelector('.site-box [data-close]')?.addEventListener('click', event => {
+      dismiss(event.currentTarget.closest('details'));
+    });
     document.addEventListener('keydown', event => {
       const menu = event.key === 'Escape' && menus.find(one => one.open);
-      if (menu) { menu.open = false; menu.querySelector('summary').focus(); }
+      if (menu) dismiss(menu);
     });
   }
 

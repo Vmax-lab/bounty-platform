@@ -2,6 +2,7 @@
 .cli-guide header p { margin-top: 6px; color: var(--sub); }
 .cli-toc { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
 .cli-toc a { display: inline-flex; align-items: center; min-height: 32px; padding: 0 13px; border-radius: 999px; background: var(--paper); font-size: 12.5px; font-weight: 700; color: var(--ink-2); }
+@media (max-width: 760px), (pointer: coarse) { .cli-toc a { min-height: 44px; } }
 .cli-toc a:hover { background: var(--ink); color: #fff; }
 .cli-guide .panel { margin-top: 20px; padding: 24px; scroll-margin-top: calc(var(--top) + 16px); }
 .cli-guide h2 { margin-bottom: 16px; }

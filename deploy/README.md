@@ -156,6 +156,10 @@ mission 不设管理员。所有已登录成员都能整理标签；任务的发
 
 启用 `TEAM_IDENTITY_CONFIG` 后，`TEAM_ACCOUNTS_DATABASE` 指向由独立身份服务发布的无密码视图，不能继续指向迁移前的密码库。视图每 15 秒刷新、60 秒后过期，缺失或过期时拒绝登录，不回退到本地密码。网页通过 OIDC/PKCE 登录，使用本域的 `__Host-mission_session`，忽略旧父域 cookie。客户端配置包含 `origin`、`issuer`、`clientId`、`clientSecret`、`portalOrigin`、`identityUrl`，只读挂载，不提交仓库。
 
+可选的 `stargateOrigin` 指向 STARGATE 首页所在的 HTTPS 源。留空时，站点切换中的 STARGATE 前往主站 `/account#amax`。Emby 和 Tail 分别前往主站 `/account#media`、`/account#network`。这些入口不授予权限。
+
+网页登录退出仍使用登记的 `origin` 根路径。撤销本站会话后，浏览器从登录服务回到该路径时，Mission 将这一次访问引到可刷新的 `/signed-out`。无需修改登录服务的回跳地址。
+
 `/healthz` 同时确认业务库和账号视图可读。正式库不导入演示账号或测试任务。业务数据继续独立备份；公共账号库与配套 `.key` 另行一致性备份。独立身份迁移前保存一致性备份，在同一维护窗口将两个应用切换到无密码视图；保持原用户 ID 和任务归属。切换后原密码库只作受限备份，不能再让旧进程写入。
 
 身份视图及会话目录由身份服务维护者先建立；`deploy/compose.yml` 另需设置 `TEAM_ACCOUNTS_DIR`（宿主机目录）、`TEAM_ACCOUNTS_GID`（专用共享组）和 `BOUNTY_PROXY_NETWORK`。日常业务备份仍沿用 `deploy/backup.py` 与 systemd 定时器；身份服务的数据和会话按其维护流程独立备份。
