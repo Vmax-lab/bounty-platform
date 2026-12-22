@@ -367,6 +367,72 @@ class CLITest(Fixture):
         self.assertGreater(latest, before[0]['last_id'])
         self.assertEqual(snapshot(), [dict(kind='solo', id=tid, parent_id=None, last_id=latest)])
 
+    def test_web_page_explains_what_to_paste_and_what_logout_affects(self):
+        page = self.browser.get('/cli')
+        self.assertIn('终端里无需输入网站密码', page.text)
+        self.assertIn('mission me', page.text)
+        self.assertIn('只撤销当前命令行会话', page.text)
+        self.assertIn('MISSION_TOKEN', page.text)
+        self.assertNotIn('textarea readonly', page.text)
+
+    def terminal(self, *args, token=''):
+        out, err, keyboard = io.StringIO(), io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {'MISSION_TOKEN': token, 'MISSION_SERVER': '', 'MISSION_CONFIG': ''}), \
+                patch('sys.stdin', keyboard), patch.object(keyboard, 'isatty', return_value=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(['--server', self.url, '--config', str(self.config), *args])
+            self.assertEqual(os.environ['MISSION_TOKEN'], token)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_interactive_login_pastes_a_web_credential_and_keeps_the_prompt_on_stderr(self):
+        for no_browser in (False, True):
+            with self.subTest(no_browser=no_browser), patch('webbrowser.open') as launch, \
+                    patch('getpass.getpass', return_value=self.tokens[1]) as hidden:
+                args = ['--no-browser'] if no_browser else []
+                code, out, err = self.terminal('login', *args)
+                self.assertEqual(code, 0)
+                self.assertIn(self.url + '/cli', err)
+                self.assertIn('无需输入网站密码', err)
+                self.assertIn('mission me', err)
+                self.assertNotIn('网站密码', out)
+                self.assertNotIn(self.tokens[1], out + err)
+                hidden.assert_called_once()
+                self.assertIn('粘贴', hidden.call_args.args[0])
+                if no_browser:
+                    launch.assert_not_called()
+                else:
+                    launch.assert_called_once_with(self.url + '/cli')
+        with patch('webbrowser.open') as launch, patch('getpass.getpass') as hidden:
+            code, result, err = self.command('login', '--token-stdin', stdin=self.tokens[1])
+            self.assertEqual((code, result['ok']), (0, True))
+            self.assertNotIn('网站密码', err)
+            self.assertNotIn(self.tokens[1], json.dumps(result) + err)
+            hidden.assert_not_called()
+            launch.assert_not_called()
+
+    def test_member_guidance_does_not_replace_machine_or_ambiguous_errors(self):
+        for status, exit_code, hint in ((401, 3, 'mission login'), (403, 3, '权限'), (503, 5, '暂时无法确认')):
+            with self.subTest(status=status), patch.object(Client, 'call', side_effect=CLIError('原消息', 'original', exit_code, status)):
+                code, out, err = self.terminal('me')
+                self.assertEqual((code, out), (exit_code, ''))
+                self.assertIn(hint, err)
+                self.assertNotIn('停用', err)
+                code, result, _ = self.command('me')
+                self.assertEqual(code, exit_code)
+                self.assertEqual(result, dict(ok=False, error=dict(code='original', message='原消息', status=status)))
+        with patch.object(Client, 'call', side_effect=CLIError('写入结果未知', 'outcome_unknown', 5, 503)):
+            self.assertEqual(self.terminal('logout'), (5, '', '写入结果未知\n'))
+
+    def test_logout_describes_the_current_cli_only(self):
+        code, out, err = self.terminal('logout', token=self.tokens[1])
+        self.assertEqual(code, 0)
+        self.assertIn('当前命令行', out)
+        self.assertIn('MISSION_TOKEN', out)
+        self.assertNotIn(self.tokens[1], out + err)
+        self.assertEqual(self.command('me', token=self.tokens[1])[0], 3)
+        code, result, _ = self.command('logout', token=self.tokens[2])
+        self.assertEqual((code, result), (0, dict(ok=True, data=dict(logged_out=True))))
+
     def test_real_http_login_create_submit_logout_and_config_permissions(self):
         code, result, err = self.command('login', '--token-stdin', stdin=self.tokens[1])
         self.assertEqual(code, 0, result)

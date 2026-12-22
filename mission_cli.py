@@ -633,14 +633,17 @@ def perform(args, global_args, parser):
         else:
             if not sys.stdin.isatty():
                 raise CLIError('非交互登录请用 --token-stdin；AI 调用可设置 MISSION_TOKEN。')
-            print('在网页登录后生成命令行访问凭据：' + server + '/cli', file=sys.stderr)
+            print('Mission 网页 ' + server + '/cli', file=sys.stderr)
+            print('在网页点击「生成一份命令行访问凭据」。终端里无需输入网站密码。', file=sys.stderr)
             if not args.no_browser:
                 webbrowser.open(server + '/cli')
-            token = getpass.getpass('访问凭据（不显示输入）：').strip()
+            token = getpass.getpass('请粘贴命令行访问凭据（输入不显示） ').strip()
         result = Client(server, token, global_args.timeout).call('GET', '/me')
         config.setdefault('tokens', {})[server] = token
         config['server'] = server
         save_config(path, config)
+        if not args.token_stdin and not global_args.json:
+            print('命令行已登录。可运行 mission me 核对当前账号。', file=sys.stderr)
         return result
     client = Client(server, token, global_args.timeout)
     if args.command == 'logout':
@@ -1223,7 +1226,11 @@ def show(result, machine):
         print(json.dumps(result, ensure_ascii=False))
         return
     data = result['data']
-    if isinstance(data, dict) and 'days' in data and 'items' in data and 'view' in data:
+    if isinstance(data, dict) and data.get('logged_out') is True:
+        print('已退出当前命令行会话。网页登录不受影响。')
+        if os.environ.get('MISSION_TOKEN'):
+            print('环境变量 MISSION_TOKEN 仍在，请在当前环境中移除或更新它。')
+    elif isinstance(data, dict) and 'days' in data and 'items' in data and 'view' in data:
         days = {day['date']: day['total'] for day in data['days']}
         print(f"{data['start']} 至 {data['days'][-1]['date']}  {data['tz']}  共 {data['total']} 件截止")
         previous, printed = None, set()
@@ -1467,6 +1474,7 @@ def main(argv=None):
     argv_from_shell = argv is None
     argv = list(sys.argv[1:] if argv is None else argv)
     machine = '--json' in argv
+    args = None
     try:
         common, parser = build_parser()
         global_args, remaining = common.parse_known_args(argv)
@@ -1488,7 +1496,14 @@ def main(argv=None):
         if machine:
             display(result, True)
         else:
-            print(str(error), file=sys.stderr)
+            message = str(error)
+            if args and args.command in ('login', 'me'):
+                message = {
+                    401: '无法使用这份命令行访问凭据。请重新运行 mission login，在 Mission 网页生成新的访问凭据。',
+                    403: '访问权限不足，请到主站查看 Mission 的服务状态。',
+                    503: '暂时无法确认账号状态，请稍后重试。',
+                }.get(error.status, message)
+            print(message, file=sys.stderr)
         return error.exit_code
     except (OSError, ValueError) as error:
         result = dict(ok=False, error=dict(code='client_error', message='无法完成本地操作，请检查输入和配置文件权限。'))
