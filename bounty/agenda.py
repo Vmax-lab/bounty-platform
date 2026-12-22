@@ -3,8 +3,10 @@ from calendar import monthrange
 from datetime import date, datetime, time, timedelta, timezone
 
 from . import archive, discover, private, teams
+from .db import roster
 from .service import InvalidAction, STATUSES, TEAM_TZ, now, zone
 
+TRAIL = 120   # 每个人的进展往回看这么多天
 PILE = 60   # 过期的和做完的，各列最近这么多件，其余只给件数
 # 随大任务归组；大任务结项时没人接的分工不再需要做
 NEEDED = "r.deleted_at IS NULL AND NOT (t.parent_id IS NOT NULL AND r.status='done' AND t.status='open')"
@@ -103,6 +105,7 @@ def flow(db, viewer, args, filters, *, default_tz, at, hue):
 
     自己或任一分工符合筛选就列出整件大任务，match 标出分工自己符不符合。
     date 早于今天时回看那个月：当时开着的都列，做完的、过期的也在内。
+    给了 who 就只看这个人在做的：大任务和分工各算一件。
     """
     clauses, values, limit, _ = filters
     tz, today = where(args, default_tz, at)
@@ -110,21 +113,27 @@ def flow(db, viewer, args, filters, *, default_tz, at, hue):
     first, after, _ = period('month', day)
     month_end = (after - timedelta(days=1)).isoformat()
     only_mine(args, viewer, clauses, values)
+    who = args.get('who')
+    if who and not (who.isascii() and who.isdigit() and len(who) < 10):
+        raise InvalidAction('who 请填写成员编号。')
 
     def local(text):
         return datetime.fromisoformat(text).astimezone(tz)
 
     db.execute('BEGIN')
+    if who and not db.execute('SELECT 1 FROM users WHERE id=?', (who,)).fetchone():
+        raise InvalidAction('没有这位成员。')
+    own = {row[0] for row in db.execute('SELECT task_id FROM task_members WHERE user_id=?', (who,))} if who else ()
     roots, shares = [], {}
     for row in db.execute(f"""SELECT t.id,t.parent_id,t.title,t.brief,t.kind,t.status,t.importance,t.urgency,t.deadline,
                 t.created_at,r.project,r.private,({' AND '.join(clauses)}) hit,
-                CASE WHEN t.parent_id IS NULL AND t.status='done' THEN
+                CASE WHEN t.status='done' THEN
                     (SELECT MAX(e.created_at) FROM events e WHERE e.task_id=t.id AND e.kind='accept') END finished
             FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
             WHERE t.deleted_at IS NULL AND {NEEDED} AND {private.see(db, viewer)} ORDER BY t.deadline,t.id""", values):
-        if row['parent_id'] is None:
+        if row['id'] in own if who else row['parent_id'] is None:
             roots.append(row)
-        else:
+        if row['parent_id'] is not None:
             shares.setdefault(row['parent_id'], []).append(dict(
                 id=row['id'], title=row['title'], brief=row['brief'], status=row['status'], date=local(row['deadline']).date().isoformat(),
                 overdue=archive.is_expired(row, at), match=bool(row['hit'])))
@@ -132,7 +141,7 @@ def flow(db, viewer, args, filters, *, default_tz, at, hue):
     tasks, late, done = [], [], []
     for row in roots:
         mine = shares.get(row['id'], [])
-        if not row['hit'] and not any(share['match'] for share in mine):
+        if not row['hit'] and (who or not any(share['match'] for share in mine)):
             continue
         start, end = local(row['created_at']).date().isoformat(), local(row['deadline']).date().isoformat()
         expired = archive.is_expired(row, at)
@@ -155,3 +164,61 @@ def flow(db, viewer, args, filters, *, default_tz, at, hue):
         task['members'] = [dict(id=person['id'], name=person['name']) for person in people[task['id']]]
     return dict(today=today, date=day, tz=str(tz), tasks=page, tasks_total=len(tasks), late=late[:PILE], late_total=len(late),
                 done=done[:PILE], done_total=len(done))
+
+
+def crew(db, viewer, args, filters, *, default_tz, at, hue):
+    """看人：每个人手上开着的任务、这个月做完几件、最近每天推进了几次；没人接的单列。
+
+    任务按筛选来，进展只跟着项目筛选。看不到的私密任务连件数和进展都不算。
+    """
+    clauses, values, *_ = filters
+    tz, today = where(args, default_tz, at)
+    only_mine(args, viewer, clauses, values)
+
+    def local(text):
+        return datetime.fromisoformat(text).astimezone(tz).date().isoformat()
+
+    db.execute('BEGIN')
+    seen, tasks, done = private.see(db, viewer), {}, []
+    for row in db.execute(f"""SELECT t.id,t.title,t.brief,t.kind,t.status,t.deadline,r.project,r.private,
+                CASE WHEN t.status='done' THEN (SELECT MAX(e.created_at) FROM events e WHERE e.task_id=t.id AND e.kind='accept') END finished,
+                (SELECT COUNT(*) FROM tasks c WHERE c.parent_id=t.id AND c.deleted_at IS NULL) shares
+            FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+            WHERE {' AND '.join([*clauses, NEEDED, seen])} ORDER BY t.deadline,t.id""", values):
+        if row['status'] != 'done':
+            tasks[row['id']] = dict(id=row['id'], title=row['title'], brief=row['brief'], kind=row['kind'], status=row['status'], project=row['project'],
+                                    private=bool(row['private']), hue=hue(row['project']), end=local(row['deadline']),
+                                    overdue=archive.is_expired(row, at), shares=row['shares'])
+        elif row['finished'] and local(row['finished'])[:7] == today[:7]:
+            done.append(row['id'])
+
+    everyone = {person['id']: dict(id=person['id'], name=person['name'], tasks=[], days=[], done=0) for person in roster(db)}
+    names = {row['id']: row['name'] for row in db.execute('SELECT id,name FROM users')}
+    held, finished = set(), set(done)
+    for row in db.execute('SELECT task_id,user_id FROM task_members ORDER BY task_id'):
+        tid, uid = row['task_id'], row['user_id']
+        if tid in tasks:   # 已经不在的成员，手上还有没关的也列出来，好转给别人
+            held.add(tid)
+            everyone.setdefault(uid, dict(id=uid, name=names[uid], tasks=[], days=[], done=0))['tasks'].append(tasks[tid])
+        elif tid in finished and uid in everyone:
+            everyone[uid]['done'] += 1
+
+    since = (date.fromisoformat(today) - timedelta(days=TRAIL)).isoformat()
+    moves, project = {}, args.get('project')
+    for row in db.execute(f"""SELECT p.user_id,d.created_at,r.project FROM deliveries d JOIN delivery_people p ON p.delivery_id=d.id
+            JOIN tasks t ON t.id=d.task_id JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+            WHERE d.created_at>=? AND {seen}{' AND r.project=?' if project else ''}""",
+                          ((date.fromisoformat(since) - timedelta(days=1)).isoformat(), *([project] if project else []))):
+        day = local(row['created_at'])
+        if since <= day <= today and row['user_id'] in everyone:
+            count = moves.setdefault(row['user_id'], {}).setdefault(day, {})
+            count[row['project']] = count.get(row['project'], 0) + 1
+    for uid, days in moves.items():
+        everyone[uid]['days'] = [dict(date=day, n=sum(count.values()), project=max(count, key=lambda name: (count[name], name or '')))
+                                 for day, count in sorted(days.items())]
+    for person in everyone.values():
+        person['tasks'].sort(key=lambda task: (task['end'], task['id']))
+    order = sorted(everyone.values(), key=lambda person: (person['id'] != viewer, -len(person['tasks']), person['name'], person['id']))
+    return dict(today=today, tz=str(tz), since=since, people=[person for person in order if person['tasks']],
+                rest=[person for person in order if not person['tasks']],
+                spare=[task for tid, task in tasks.items() if task['status'] == 'open' and tid not in held])

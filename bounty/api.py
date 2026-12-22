@@ -331,11 +331,18 @@ def task_calendar():
     return dated(agenda.calendar, TEAM_TZ if request.blueprint == api.name else g.tz)
 
 
+def project_hue(project):
+    return current_app.jinja_env.globals['tag_look'](project or '其他任务')['hue']
+
+
 def task_flow():
     """网页日历的月视图，只给浏览器会话。"""
-    def hue(project):
-        return current_app.jinja_env.globals['tag_look'](project or '其他任务')['hue']
-    return dated(agenda.flow, g.tz, default_limit='24', hue=hue)
+    return dated(agenda.flow, g.tz, default_limit='24', hue=project_hue)
+
+
+def task_crew():
+    """网页日历的「看人」，只给浏览器会话。"""
+    return dated(agenda.crew, g.tz, hue=project_hue)
 
 
 def dated(read, tz, default_limit='50', **more):
@@ -1113,3 +1120,4 @@ def install(app):
     app.register_blueprint(api)
     app.add_url_rule('/tasks/calendar', view_func=task_calendar, methods=['GET'])
     app.add_url_rule('/tasks/calendar/flow', view_func=task_flow, methods=['GET'])
+    app.add_url_rule('/tasks/calendar/people', view_func=task_crew, methods=['GET'])

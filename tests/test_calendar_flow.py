@@ -8,7 +8,7 @@ from tests.test_api_cli import Fixture
 NOW = '2026-12-20T04:00:00+00:00'   # 上海 12 月 20 日中午
 
 
-class CalendarFlow(Fixture):
+class Board(Fixture):
     def setUp(self):
         super().setUp()
         clock = patch('bounty.agenda.now', return_value=NOW)
@@ -35,6 +35,8 @@ class CalendarFlow(Fixture):
     def ids(self, rows):
         return [row['id'] for row in rows]
 
+
+class CalendarFlow(Board):
     def test_today_future_and_past_each_list_what_was_open_then(self):
         near = self.put('快到了', '2026-12-21T10:00:00+00:00')
         far = self.put('明年三月', '2027-03-31T10:00:00+00:00', start='2026-11-28T00:00:00+00:00')

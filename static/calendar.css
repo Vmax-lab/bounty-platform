@@ -252,3 +252,87 @@ button.arc-date:focus-visible{outline-offset:0;border-radius:8px}
   .cal:not([data-cal=month]) .cal-bar h2 b{font-size:22px}
   .cal:not([data-cal=month]) .cal-views a{min-width:38px;padding:0}
 }
+
+/* ---------- 看人 ---------- */
+.cal-bar{grid-template-columns:auto minmax(0,1fr) auto auto}
+.cal-by{justify-self:start}
+.cal-by button{min-width:58px;justify-content:center}
+.cal[data-who=all] :is(.cal-step,.cal-views){visibility:hidden}
+.folk{position:relative;isolation:isolate;margin-top:6px}
+.folk svg{display:block;max-width:none;overflow:visible}
+.folk text{font-family:var(--num);font-weight:700;fill:var(--ink)}
+.folk .arc-day{font-size:11px;fill:var(--sub)}
+.folk .arc-flag{font:800 11.5px var(--sans);fill:#fff}
+.folk .folk-date{font-size:19px;letter-spacing:-.04em}
+.folk .folk-week{font:700 10px var(--sans);fill:var(--sub)}
+.folk-rows{display:grid;margin:0;padding:0;list-style:none}
+.folk-row{position:relative;display:block;width:100%;padding:0;border:0;border-top:1px solid var(--line-2);background:none;color:inherit;text-align:left;cursor:pointer}
+.folk-row:hover .folk-who b{color:var(--blue-text)}
+.folk-who{position:absolute;left:0;top:0;bottom:0;width:calc(var(--side) - 14px);display:grid;grid-template-columns:38px minmax(0,1fr);gap:11px;align-items:center}
+.folk-who .ava{width:38px;height:38px;font-size:15px}
+.folk-who>span:last-child{display:grid;gap:3px;min-width:0}
+.folk-who b{display:flex;align-items:center;gap:6px;font-size:15.5px;line-height:1.2}
+.folk-who b i{padding:0 6px;border-radius:5px;background:var(--ink);color:#fff;font-size:11px;font-style:normal;line-height:17px}
+.folk-who small{overflow:hidden;font-size:12.5px;font-weight:700;color:var(--sub);text-overflow:ellipsis;white-space:nowrap}
+.folk-who small span+span{margin-left:9px}
+.folk-who small em{margin-left:9px;font-style:normal;color:var(--red-text)}
+.folk-who .folk-next{font-weight:400}
+.folk-who .folk-next .num{font-weight:700;color:var(--ink)}
+.folk-plus{display:grid;place-items:center;width:38px;height:38px;border:2px dashed var(--faint);border-radius:50%;color:var(--sub);font-size:19px;font-weight:700}
+.folk-days{position:absolute;left:var(--side);top:var(--top)}
+.folk-run{position:absolute;left:var(--ox);top:var(--top);bottom:0;width:var(--run);overflow:hidden}
+.folk-run>span{display:block}
+.folk-who .arc-lock{display:inline;margin-right:3px;vertical-align:-1px}
+.folk-who .arc-lock svg{display:inline}
+.folk-ground{position:absolute;z-index:-1;left:var(--ox);bottom:0}
+.folk-sun{position:absolute;z-index:1;left:var(--ox);bottom:0;width:4px;margin-left:-2px;background:var(--yellow);pointer-events:none}
+.folk-sun>i{position:absolute;z-index:-1;transform-origin:100% 100%;right:0;top:0;width:58px;height:58px;border-radius:100% 0 0 0;background:var(--yellow)}
+.folk-sun b{position:absolute;right:7px;top:15px;font-size:32px;line-height:1;letter-spacing:-.045em}
+.folk-sun small{position:absolute;right:7px;top:45px;font-size:10px;font-weight:800;line-height:1;white-space:nowrap}
+.folk-idle{display:grid;gap:10px;margin-top:4px}
+.folk-idle>b{font-size:14px}
+.folk-idle p{display:flex;flex-wrap:wrap;gap:6px 8px}
+.folk-idle button{display:inline-flex;align-items:center;gap:6px;padding:3px 11px 3px 3px;border:0;border-radius:99px;background:var(--paper);font-size:12.5px;font-weight:700;color:var(--ink-2);cursor:pointer}
+.folk-idle .ava{width:24px;height:24px;font-size:11px}
+.arc-keys u{width:12px;height:12px;border-radius:50%;background:var(--ink)}
+.arc-keys em.late{border-color:var(--red)}
+.arc-moved{position:absolute;display:flex;align-items:center;gap:12px;pointer-events:none}
+.arc-moved>span{font-size:13.8px;font-weight:800;white-space:nowrap}
+.arc-moved b{font-size:27px;font-weight:700;line-height:1;letter-spacing:-.04em}
+.folk-pick{display:flex;flex-wrap:wrap;gap:6px}
+.folk-pick button{display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 13px 0 4px;border:0;border-radius:99px;background:var(--paper);font-size:13px;font-weight:700;color:var(--ink-2);cursor:pointer}
+.folk-pick button:first-child{padding-left:11px;color:var(--sub)}
+.folk-pick svg{width:15px;height:15px}
+.folk-pick .ava{width:28px;height:28px;font-size:12px}
+.folk-pick [aria-current]{background:var(--ink);color:#fff}
+.small .folk-who{right:0;bottom:auto;width:auto;height:40px;grid-template-columns:26px minmax(0,1fr);gap:8px}
+.small .folk-who :is(.ava,.folk-plus){width:26px;height:26px;font-size:12px}
+.small .folk-who>span:last-child{grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:baseline}
+.small .folk-who b{font-size:14.5px;white-space:nowrap}
+.small .folk-next{display:none}
+.small .folk-row{border-top-color:var(--line-2)}
+.folk.small .folk-date{font-size:14px}
+@media(max-width:760px){
+  .cal-bar{grid-template-columns:minmax(0,1fr) auto}
+  .cal-by{grid-column:1/-1;grid-row:2;justify-self:stretch}
+  .cal-by a{flex:1;height:40px}
+  .m .cal[data-who=all] .cal-bar h2{grid-column:1/-1}
+  .cal[data-who=all] :is(.cal-step,.cal-views){display:none}
+  .folk-pick{flex-wrap:nowrap;overflow-x:auto;margin:0 calc(var(--gutter)*-1);padding:0 var(--gutter);scrollbar-width:none}
+  .folk-pick button{flex:none;height:44px;padding-right:15px}
+}
+.small .folk-who{z-index:2;background:var(--ground)}
+.cal-by a{justify-content:center}
+@media(min-width:761px){
+  .folk-pick{gap:6px 5px}
+  .folk-pick button{gap:6px;height:34px;padding:0 10px 0 4px;font-size:12.5px}
+  .folk-pick .ava{width:26px;height:26px;font-size:11.5px}
+}
+/* 入场：太阳升起来，进展亮起来，一捆捆线从今天往后走 */
+.enter .folk-sun>i{animation:sun-in 420ms var(--pop) both}
+.enter .folk-days{animation:arc-show 300ms ease calc(80ms + var(--i)*35ms) both}
+.enter .folk-run{animation:folk-out 700ms cubic-bezier(.3,.1,.2,1) calc(140ms + var(--i)*45ms) both}
+.enter .folk-run>span{animation:folk-in 700ms cubic-bezier(.3,.1,.2,1) calc(140ms + var(--i)*45ms) both}
+.enter .arc-moved{animation:arc-show 300ms ease 160ms both}
+@keyframes folk-out{from{transform:translateX(-100%)}}
+@keyframes folk-in{from{transform:translateX(100%)}}

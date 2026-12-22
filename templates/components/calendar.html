@@ -4,15 +4,16 @@
 
 {# 找任务的另一种排法：按截止日看日、周、月。内容由 calendar.js 向接口要；这里放外框和要反复用的小图形。 #}
 {% macro calendar() -%}
-<section class="cal" data-cal="{{ cal }}" data-date="{{ cal_date }}" data-api="{{ url_for('task_calendar') }}" data-flow="{{ url_for('task_flow') }}" data-query="{{ cal_query|tojson|forceescape }}"
+<section class="cal" data-cal="{{ cal }}" data-date="{{ cal_date }}" data-api="{{ url_for('task_calendar') }}" data-flow="{{ url_for('task_flow') }}" data-crew="{{ url_for('task_crew') }}" data-me="{{ g.user.id }}" data-query="{{ cal_query|tojson|forceescape }}"
   data-task="{{ url_for('detail', task_id=0) }}" data-login="{{ url_for('auth', mode='login') }}" aria-label="按截止日看任务">
   <div class="cal-bar">
     <h2 data-title aria-live="polite"></h2>
+    <nav class="timeseg cal-by" aria-label="看事还是看人"><a href="{{ page_url(cal=cal, who='') }}" data-by="task"{% if not request.args.get('who') %} aria-current="true"{% endif %}>看事</a><a href="{{ page_url(cal='month', who='all') }}" data-by="people"{% if request.args.get('who') %} aria-current="true"{% endif %}>看人</a></nav>
     <div class="cal-step"><button type="button" class="icon-btn" data-step="-1" aria-label="往前">{{ icon('back') }}</button><button type="button" class="btn btn-line btn-sm" data-today><span>回到</span>今天</button><button type="button" class="icon-btn" data-step="1" aria-label="往后">{{ icon('arrow') }}</button></div>
     <nav class="timeseg cal-views" aria-label="一次看多久">{% for key, label in calendars.items() %}<a href="{{ page_url(cal=key) }}" data-view="{{ key }}"{% if key == cal %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</nav>
   </div>
   <div class="cal-body" data-body aria-busy="true"></div>
   <noscript><p class="empty panel"><b>日历要打开脚本才能看</b><a class="btn btn-line btn-sm" href="{{ page_url(cal='', date='', mine='', status=status) }}">换成列表</a></p></noscript>
-  <template data-parts>{% for key in medals %}<i data-part="{{ key }}">{{ medal(key) }}</i>{% endfor %}{% for key in statuses %}<i data-part="{{ key }}">{{ wave(key) }}</i>{% endfor %}{% for key in ('lock', 'arrow', 'close') %}<i data-part="{{ key }}">{{ icon(key) }}</i>{% endfor %}</template>
+  <template data-parts>{% for key in medals %}<i data-part="{{ key }}">{{ medal(key) }}</i>{% endfor %}{% for key in statuses %}<i data-part="{{ key }}">{{ wave(key) }}</i>{% endfor %}{% for key in ('lock', 'arrow', 'back', 'close') %}<i data-part="{{ key }}">{{ icon(key) }}</i>{% endfor %}</template>
 </section>
 {%- endmacro %}
