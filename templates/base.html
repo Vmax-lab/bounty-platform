@@ -54,6 +54,7 @@
   {% else %}{% set section = '' %}{% endif %}
   <header class="top">
     <div class="top-in">
+      {% if portal_home %}<a class="portal-home" href="{{ portal_home }}" referrerpolicy="no-referrer">回主站</a>{% endif %}
       <a class="logo" href="{{ url_for('index') }}">{{ logo() }}{{ wordmark() }}</a>
       <nav class="nav" aria-label="主导航">
         <a href="{{ url_for('index') }}" {% if section == 'discover' %}aria-current="page"{% endif %}>发现</a>

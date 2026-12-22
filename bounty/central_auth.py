@@ -7,7 +7,7 @@ import secrets
 import time
 from urllib.parse import urlencode
 from authlib.integrations.flask_client import OAuth
-from flask import abort, g, redirect, request, session, url_for
+from flask import abort, g, redirect, render_template, request, session, url_for
 from team_accounts import TeamAccounts, AccountError, COOKIE_SECONDS, IDLE_MS, TOUCH_MS
 from .db import connect
 
@@ -104,6 +104,8 @@ def install(app, accounts_path, config_path):
     from .team_auth import _profiles
     config = json.loads(Path(config_path).read_text())
     origin, issuer = config['origin'].rstrip('/'), config['issuer'].rstrip('/')
+    portal = config.get('portalOrigin', '').rstrip('/')
+    app.jinja_env.globals['portal_home'] = portal + '/' if portal else None
     secure = origin.startswith('https:')
     cookie = '__Host-mission_session' if secure else 'mission_session'
     app.config.update(TEAM_AUTH=True, SESSION_COOKIE_NAME='__Host-mission_state' if secure else 'mission_state',
@@ -137,12 +139,17 @@ def install(app, accounts_path, config_path):
         if request.endpoint != 'static' and request.path not in ('/auth/callback', '/auth/login', '/auth/register', '/healthz'):
             g.identity = accounts.principal(request.cookies.get(cookie))
             g.user = profile(g.identity) if g.identity else None
+            # Keep the original GET in the address bar until its fragment can be saved.
+            if not g.user and request.method == 'GET' and request.endpoint in ('index', 'detail', 'mine'):
+                return render_template('login_return.html', start=True)
 
     def auth(mode):
         if mode == 'register':
             return redirect(config['portalOrigin'].rstrip('/')+'/register')
         if mode != 'login':
             abort(404)
+        # Only the hint travels in the login session. The destination stays in this tab.
+        session['resume'] = request.args.get('resume') == '1'
         return client.authorize_redirect(origin+'/auth/callback')
 
     @app.get('/auth/callback')
@@ -150,11 +157,17 @@ def install(app, accounts_path, config_path):
         token = client.authorize_access_token()
         identity, local_token = accounts.oidc_login(token.get('userinfo') or {})
         profile(identity)
+        destination = 'login_return' if session.get('resume') else 'index'
         session.clear()
         session['csrf'] = secrets.token_hex(24)
-        response = redirect(url_for('index'))
+        response = redirect(url_for(destination))
         response.set_cookie(cookie, local_token, max_age=COOKIE_SECONDS, secure=secure, httponly=True, samesite='Lax', path='/')
         return response
+
+    @app.get('/auth/return')
+    def login_return():
+        # If the browser did not accept the cookie, don't automatically start another login.
+        return render_template('login_return.html', start=False, retry=not g.user)
 
     def logout():
         accounts.logout(request.cookies.get(cookie))
