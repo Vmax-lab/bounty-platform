@@ -434,6 +434,27 @@
     return near && near.off <= reach && (x >= 0 || x >= p.x0(near.task) - p.past) ? near.task.id : 0;
   }
 
+  // 手机上清单按截止日分开，每天顶上一行整行能点，进那一天
+  function dayHead(date) {
+    return el('button', {type: 'button', class: 'arc-open', 'data-open': date, 'aria-label': `${md(date)}，周${WEEK[weekday(date)]}，看这一天`},
+      el('b', {class: 'num'}, `${+date.slice(5, 7)}/${+date.slice(8)}`), el('span', {}, `周${WEEK[weekday(date)]}${date === today ? ' · 今天' : ''}`), part('arrow'));
+  }
+  // 手机上点图里的日期：手指底下只有一个就进那天；挤着几个就滑到清单里最近的那天，再点一下，免得进错
+  function tapDate(event) {
+    const {p, figure} = drawnMonth, box = figure.getBoundingClientRect(), x = event.clientX - box.left - p.ox;
+    if (!p.small || event.clientY - box.top > p.oy) return false;
+    const near = p.count.map((n, g) => ({n, g, off: Math.abs(p.mid(g) - x)})).filter(one => one.n && one.off <= 22).sort((a, b) => a.off - b.off);
+    if (!near.length) return false;
+    const date = plus(p.from, near[0].g);
+    feel.sfx('tap');
+    if (near.length === 1) { go({view: 'day', date}, {push: true}); return true; }
+    const head = body.querySelector(`.arc-open[data-open="${date}"]`);
+    close();
+    head.focus({preventScroll: true});
+    head.scrollIntoView({block: 'center', behavior: feel.motionOn() ? 'smooth' : 'instant'});
+    feel.play(head, [{transform: 'translateX(0)'}, {transform: 'translateX(8px)'}, {transform: 'translateX(0)'}], {duration: 360, easing: feel.C});
+    return true;
+  }
   function drawMonth(data) {
     paint(data.tasks);
     const p = plan(data), tags = task => [task.status === 'open' && el('i', {class: 'arc-need'}, '缺人'), el('small', {class: hurry(task) ? 'hot' : null}, left(task))];
@@ -444,8 +465,8 @@
       rings(p), ruler(p), lines(p), lateMark(p, data), dates(p), names, doneMark(p, data));
     figure.querySelector('.arc-rings').style.cssText = `left:${p.ox}px;top:${p.oy}px`;
     const rest = data.tasks_total - (p.small ? data.tasks : p.tasks).length, filtered = Object.keys(query).length > 0, past = p.from < today;
-    const list = p.small && data.tasks.length > 0 && el('div', {class: 'arc-list'}, data.tasks.map(task => el('a', {href: link(task)}, el('i', {style: `--c:${hueOf(task)}`, class: task.shares.length ? 'thick' : null}),
-      el('b', {}, locked(task), el('span', {}, label(task))), el('span', {}, tags(task), task.shares.length > 0 && el('small', {class: 'num'}, `${task.shares.filter(share => share.status === 'done').length}/${task.shares.length}`)))));
+    const list = p.small && data.tasks.length > 0 && el('div', {class: 'arc-list'}, data.tasks.map((task, i) => [task.end !== data.tasks[i - 1]?.end && dayHead(task.end), el('a', {href: link(task)}, el('i', {style: `--c:${hueOf(task)}`, class: task.shares.length ? 'thick' : null}),
+      el('b', {}, locked(task), el('span', {}, label(task))), el('span', {}, tags(task), task.shares.length > 0 && el('small', {class: 'num'}, `${task.shares.filter(share => share.status === 'done').length}/${task.shares.length}`)))]).flat().filter(Boolean));
     const late = p.small && data.late_total > 0 && el('button', {type: 'button', class: 'arc-band', 'data-band': true, 'aria-expanded': 'false'}, el('b', {}, el('span', {class: 'num'}, String(data.late_total)), ' 件过期没关'),
       el('span', {'aria-hidden': 'true'}, data.late.slice(0, 40).map(() => el('i', {}))));
     const projects = [...new Set(p.tasks.map(task => task.project))];
@@ -548,6 +569,7 @@
   // 点弧：离得最近的那道打开，点空处收起
   body.addEventListener('click', event => {
     if (!drawnMonth || !event.target.closest('.arc-fig') || event.target.closest('button,a,.arc-card')) return;
+    if (tapDate(event)) return;
     const id = nearest(event);
     if (id) { feel.sfx('tap'); open(id); } else close();
   });
