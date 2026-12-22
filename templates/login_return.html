@@ -6,14 +6,14 @@
   <meta name="referrer" content="no-referrer">
   <title>登录 · Mission</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  {% if not retry %}<script src="{{ url_for('static', filename='login-return.js') }}" defer></script>{% endif %}
+  <script src="{{ url_for('static', filename='login-return.js') }}" defer></script>
 </head>
 <body>
   <main class="empty login-return">
     <h1>Mission</h1>
-    {% if start or retry %}
-    <p>{{ '需要重新登录' if retry else '登录后继续' }}</p>
-    <a class="btn" id="login" href="{{ url_for('auth', mode='login') }}">{{ '重新登录' if retry else '登录' }}</a>
+    {% if start %}
+    <p>登录后继续</p>
+    <a class="btn" id="login" href="{{ url_for('auth', mode='login') }}">登录</a>
     {% else %}
     <a class="btn" id="home" href="{{ url_for('index') }}">回到发现</a>
     {% endif %}

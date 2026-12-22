@@ -35,7 +35,7 @@ img,svg{max-width:100%}
 .top-in{max-width:var(--wrap);margin:0 auto;height:var(--top);padding:0 var(--gutter);display:flex;align-items:center;gap:26px}
 .portal-home{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;white-space:nowrap;font-weight:700;color:var(--sub)}
 .portal-home:hover{color:var(--ink);text-decoration:underline}
-.login-return .btn{min-height:44px}
+.login-return .btn,.error-page .btn,.cli-guide .btn,.cal-none .btn{min-height:44px}
 .logo{display:flex;align-items:center;gap:8px;white-space:nowrap}
 .logo svg{width:30px;height:30px;flex:none}
 .logo svg *{transform-box:fill-box;transform-origin:center;transition:transform 420ms var(--pop)}

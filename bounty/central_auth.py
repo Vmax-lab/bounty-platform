@@ -4,12 +4,27 @@ import json
 import math
 from pathlib import Path
 import secrets
+import sqlite3
 import time
 from urllib.parse import urlencode
+from authlib.integrations.base_client import OAuthError
 from authlib.integrations.flask_client import OAuth
+from joserfc.errors import JoseError
+from requests import RequestException
 from flask import abort, g, redirect, render_template, request, session, url_for
 from team_accounts import TeamAccounts, AccountError, COOKIE_SECONDS, IDLE_MS, TOUCH_MS
 from .db import connect
+
+
+# Only HTML views can resume. Downloads, polling, API calls and writes keep their own responses.
+_READ_PAGES = {
+    'index', 'project', 'mine', 'new_task', 'detail', 'team_tags', 'honors', 'big_list', 'recap_page',
+    'play', 'play_blocks', 'play_lines', 'play_daily', 'play_random', 'play_stamp',
+    'archive.board', 'archive.trash', 'stages.edit', 'work.board', 'work.person', 'shame.board',
+    'talk.board', 'talk.new', 'talk.thread', 'notes.mine', 'notes.person', 'notes.everyone', 'notes.at_me',
+    'notes.go', 'library.board', 'library.show', 'library.new', 'library.edit', 'library.share',
+    'library.leads', 'library.question',
+}
 
 
 # One rule for login and current membership. A local profile may outlive either.
@@ -108,7 +123,7 @@ def install(app, accounts_path, config_path):
     app.jinja_env.globals['portal_home'] = portal + '/' if portal else None
     secure = origin.startswith('https:')
     cookie = '__Host-mission_session' if secure else 'mission_session'
-    app.config.update(TEAM_AUTH=True, SESSION_COOKIE_NAME='__Host-mission_state' if secure else 'mission_state',
+    app.config.update(TEAM_AUTH=True, CENTRAL_LOGIN=True, SESSION_COOKIE_NAME='__Host-mission_state' if secure else 'mission_state',
                       SESSION_COOKIE_SECURE=secure, SESSION_COOKIE_DOMAIN=None, SESSION_COOKIE_SAMESITE='Lax')
     accounts = CentralAccounts(config.get('projectionDatabase') or accounts_path)
     app.extensions['team_accounts'] = accounts
@@ -137,25 +152,69 @@ def install(app, accounts_path, config_path):
         session.pop('user_id', None)
         g.identity = g.user = None
         if request.endpoint != 'static' and request.path not in ('/auth/callback', '/auth/login', '/auth/register', '/healthz'):
-            g.identity = accounts.principal(request.cookies.get(cookie))
+            try:
+                g.identity = accounts.principal(request.cookies.get(cookie))
+            except sqlite3.OperationalError:
+                if request.blueprint == 'mission_api':
+                    raise
+                abort(503)
             g.user = profile(g.identity) if g.identity else None
             # Keep the original GET in the address bar until its fragment can be saved.
-            if not g.user and request.method == 'GET' and request.endpoint in ('index', 'detail', 'mine'):
-                return render_template('login_return.html', start=True)
+            if not g.user and request.method == 'GET' and request.accept_mimetypes.best != 'application/json' and not request.is_json:
+                cli = request.endpoint == 'mission_cli.access' and request.args.get('login') == '1'
+                if cli or request.endpoint in _READ_PAGES:
+                    return render_template('login_return.html', start=True)
+
+    @app.errorhandler(401)
+    @app.errorhandler(403)
+    @app.errorhandler(503)
+    def account_error(error):
+        if request.blueprint == 'mission_api':
+            from .api import http_error
+            return http_error(error)
+        if request.accept_mimetypes.best == 'application/json' or request.is_json:
+            return error
+        if request.endpoint in ('auth', 'identity_callback', 'login_return'):
+            # Never retry a callback with its old authorization code.
+            # A completed sign-in in another tab may already have cleared this session.
+            resume = session.get('resume') or request.endpoint == 'login_return' or error.code == 401
+            retry = url_for('auth', mode='login', resume=1 if resume else None)
+        elif request.endpoint == 'mission_cli.access':
+            retry = url_for('mission_cli.access', _anchor='login')
+        elif request.endpoint in _READ_PAGES:
+            retry = '' if request.method == 'GET' else url_for('index')
+        else:
+            return error
+        return render_template('error.html', error=error, retry_url=retry), error.code
 
     def auth(mode):
         if mode == 'register':
             return redirect(config['portalOrigin'].rstrip('/')+'/register')
         if mode != 'login':
             abort(404)
-        # Only the hint travels in the login session. The destination stays in this tab.
-        session['resume'] = request.args.get('resume') == '1'
-        return client.authorize_redirect(origin+'/auth/callback')
+        # A direct sign-in in a second tab must not clear a pending return.
+        # Each tab still reads only its own target, falling back to Discover.
+        if request.args.get('resume') == '1':
+            session['resume'] = True
+        try:
+            return client.authorize_redirect(origin+'/auth/callback')
+        except RequestException:
+            abort(503)
 
     @app.get('/auth/callback')
     def identity_callback():
-        token = client.authorize_access_token()
-        identity, local_token = accounts.oidc_login(token.get('userinfo') or {})
+        try:
+            token = client.authorize_access_token()
+        except RequestException:
+            abort(503)
+        except OAuthError as error:
+            abort(503 if error.error in ('server_error', 'temporarily_unavailable') else 401)
+        except JoseError:
+            abort(401)
+        try:
+            identity, local_token = accounts.oidc_login(token.get('userinfo') or {})
+        except sqlite3.OperationalError:
+            abort(503)
         profile(identity)
         destination = 'login_return' if session.get('resume') else 'index'
         session.clear()
@@ -167,7 +226,9 @@ def install(app, accounts_path, config_path):
     @app.get('/auth/return')
     def login_return():
         # If the browser did not accept the cookie, don't automatically start another login.
-        return render_template('login_return.html', start=False, retry=not g.user)
+        if not g.user:
+            abort(401)
+        return render_template('login_return.html', start=False)
 
     def logout():
         accounts.logout(request.cookies.get(cookie))

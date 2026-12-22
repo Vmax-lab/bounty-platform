@@ -6,9 +6,11 @@ import time
 import unittest
 from pathlib import Path
 from importlib.resources import files
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from flask import Flask
+from requests import Timeout
 from app import create_app
 from bounty.central_auth import CentralAccounts
 
@@ -137,6 +139,127 @@ class LoginReturnTest(unittest.TestCase):
             demo = create_app(dict(TESTING=True, DATA_DIR=tmp, SECRET_KEY='fixture')).test_client()
             self.assertEqual(demo.get('/mine').location, '/auth/login')
             self.assertNotIn('回主站', demo.get('/auth/login').text)
+
+    def test_another_tab_cannot_cancel_return_or_reuse_a_finished_login(self):
+        def start(path):
+            response = self.client.get(path)
+            return parse_qs(urlsplit(response.location).query)['state'][0]
+
+        def finish(state):
+            return self.client.get('/auth/callback', query_string={'state': state, 'code': 'fixture'})
+
+        # Share a browser cookie but let Authlib issue and validate two different states.
+        metadata = {'authorization_endpoint': 'https://auth.example.test/authorize'}
+        grant = {'userinfo': {'team_id': 'member', 'portal_pk': 10}}
+        with patch.object(self.provider, 'load_server_metadata', return_value=metadata), \
+                patch.object(self.provider, 'fetch_access_token', return_value=grant) as exchange:
+            for second_path in ('/auth/login', '/auth/login?resume=1'):
+                with self.subTest(second_path=second_path):
+                    exchange.reset_mock()
+                    first = start('/auth/login?resume=1')
+                    second = start(second_path)
+                    self.assertEqual(finish(first).location, '/auth/return')
+                    expired = finish(second)
+                    self.assertEqual(expired.status_code, 401)
+                    self.assertEqual(exchange.call_count, 1)
+                    self.assertIn('href="/auth/login?resume=1"', expired.text)
+                    self.assertNotIn('login-return.js', expired.text)
+                    self.assertEqual(finish(start('/auth/login?resume=1')).location, '/auth/return')
+                    self.assertEqual(exchange.call_count, 2)
+
+    def test_more_web_views_resume_but_files_and_machine_endpoints_do_not(self):
+        for path in ('/tasks/archive?q=word', '/tasks/trash', '/tasks/7/edit', '/talk/4', '/talk/new?task=7',
+                     '/notes/team', '/notes/u/3', '/notes/at', '/library/5?rev=2', '/library/asks/3',
+                     '/shame', '/team/work/2?period=week', '/project?name=book', '/tags', '/honors', '/recap'):
+            with self.subTest(path=path):
+                self.assertIn('login-return.js', self.client.get(path).text)
+        for path in ('/tasks/calendar', '/tasks/calendar/flow', '/tasks/calendar/people', '/shame', '/files/2/state'):
+            with self.subTest(path=path):
+                reply = self.client.get(path, headers={'Accept': 'application/json'})
+                self.assertEqual(reply.status_code, 401)
+                self.assertTrue(reply.is_json)
+        for path in ('/files/2', '/library/asks/3/state'):
+            self.assertEqual(self.client.get(path).location, '/auth/login')
+        self.assertEqual(self.client.head('/mine').status_code, 302)
+
+    def test_cli_returns_to_approval_and_never_issues_on_get_or_replays_an_expired_post(self):
+        help_page = self.client.get('/cli')
+        self.assertIn('href="/cli?login=1#login"', help_page.text)
+        self.assertNotIn('login-return.js', help_page.text)
+        with self.client.session_transaction() as state:
+            csrf = state['csrf']
+        sign_in = self.client.post('/cli', data={'csrf': csrf})
+        self.assertEqual(sign_in.location, '/cli?login=1#login')
+        self.assertIn('login-return.js', self.client.get(sign_in.location).text)
+        with patch.dict(self.app.extensions['mission_cli_auth'], issue=Mock(return_value='synthetic')) as auth:
+            self.assertEqual(self.login().location, '/auth/return')
+            self.client.get('/auth/return')
+            page = self.client.get('/cli')
+            self.assertIn('生成一份命令行访问凭据', page.text)
+            self.assertNotIn('textarea readonly', page.text)
+            self.assertEqual(self.client.post('/cli', data={'csrf': csrf}).status_code, 400)
+            auth['issue'].assert_not_called()
+            with self.client.session_transaction() as state:
+                token = state['csrf']
+            self.assertIn('synthetic', self.client.post('/cli', data={'csrf': token}).text)
+            auth['issue'].assert_called_once_with()
+
+    def test_invalid_login_and_denied_grant_have_different_next_steps(self):
+        missing = self.client.get('/auth/return')
+        self.assertEqual(missing.status_code, 401)
+        self.assertIn('重新登录', missing.text)
+        self.assertNotIn('login-return.js', missing.text)
+        invalid = self.client.get('/auth/callback?error=access_denied&error_description=internal-marker')
+        self.assertEqual(invalid.status_code, 401)
+        self.assertIn('重新登录', invalid.text)
+        self.assertNotIn('internal-marker', invalid.text)
+        with sqlite3.connect(self.path) as db:
+            db.execute('UPDATE identity_access SET allowed=0')
+        denied = self.login()
+        self.assertEqual(denied.status_code, 403)
+        self.assertIn('此账号暂不能使用 Mission', denied.text)
+        self.assertIn('https://portal.example.test/account#mission', denied.text)
+        self.assertNotIn('重新登录', denied.text)
+        self.assertIsNone(self.client.get_cookie('mission_session'))
+
+    def test_directory_offline_or_session_lost_during_calendar_navigation(self):
+        self.login()
+        calendar = self.client.get('/?cal=day&date=2026-12-20&who=1')
+        self.assertIn('data-login=""', calendar.text)
+        with patch.object(self.app.extensions['team_accounts'], 'path', str(self.path.with_name('offline.sqlite'))):
+            self.assertEqual(self.client.get('/mine').status_code, 503)
+            self.assertEqual(self.login().status_code, 503)
+        self.client.delete_cookie('mission_session')
+        response = self.client.get('/tasks/calendar?view=day&date=2026-12-21')
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json['error']['code'], 'unauthorized')
+        self.assertIn('login-return.js', self.client.get('/?cal=day&date=2026-12-21&who=1').text)
+
+    def test_unavailable_directory_and_provider_suggest_safe_retries(self):
+        with patch.object(self.provider, 'authorize_access_token', side_effect=Timeout('internal-marker')):
+            failure = self.client.get('/auth/callback?code=old-code')
+        self.assertEqual(failure.status_code, 503)
+        self.assertNotIn('internal-marker', failure.text)
+        self.assertNotIn('old-code', failure.text)
+        self.assertIn('href="/auth/login"', failure.text)
+        self.login()
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE account_metadata SET value='0' WHERE key='updated_at'")
+        error = self.client.get('/library/4?rev=3')
+        self.assertEqual(error.status_code, 503)
+        self.assertIn('暂时无法确认账号状态', error.text)
+        self.assertIn('重试', error.text)
+        self.assertNotIn('login-return.js', error.text)
+        api = self.client.get('/api/v1/me')
+        self.assertEqual(api.status_code, 503)
+        self.assertEqual(api.json['error']['code'], 'http_error')
+        self.assertEqual(self.client.get('/healthz').status_code, 503)
+        with self.client.session_transaction() as state:
+            csrf = state['csrf']
+        failed = self.client.post('/cli', data={'csrf': csrf})
+        self.assertEqual(failed.status_code, 503)
+        self.assertIn('href="/cli#login"', failed.text)
+        self.assertNotIn('textarea readonly', failed.text)
 
 
 if __name__=='__main__':unittest.main()

@@ -20,8 +20,13 @@ mission --version</code></pre>
   <section class="panel" id="login">
     <h2>2. 登录命令行</h2>
     {% if not g.user %}
-      <p><a class="btn" href="{{ url_for('auth', mode='login') }}" target="_blank" rel="noopener">先在网页中登录</a></p>
-      <p>登录后返回并刷新本页。</p>
+      {% if config.CENTRAL_LOGIN %}
+        <a class="btn" href="{{ url_for('mission_cli.access', login=1, _anchor='login') }}">先在网页中登录</a>
+        <p>登录后回到这里，再由你生成访问凭据。</p>
+      {% else %}
+        <p><a class="btn" href="{{ url_for('auth', mode='login') }}" target="_blank" rel="noopener">先在网页中登录</a></p>
+        <p>登录后返回并刷新本页。</p>
+      {% endif %}
     {% elif not available %}
       <p>当前账号接入尚不支持命令行，请联系维护者配置独立身份接入。</p>
     {% else %}
