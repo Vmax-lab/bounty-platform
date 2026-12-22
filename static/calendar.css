@@ -105,7 +105,11 @@ button.arc-date:focus-visible{outline-offset:0;border-radius:8px}
 .arc-rest a{font-weight:700;color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .arc-list{display:grid;padding:4px 14px;border-radius:20px;background:var(--paper)}
 .arc-list a{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:10px;align-items:center;min-height:48px;border-top:1px solid var(--line)}
-.arc-list a:first-child{border-top:0}
+.arc-open{display:flex;align-items:center;gap:8px;min-height:48px;padding:8px 0 0;border:0;background:none;color:inherit;text-align:left;cursor:pointer}
+.arc-open:not(:first-child){margin-top:6px;border-top:2.5px solid var(--ink)}
+.arc-list .arc-open b{font-size:20px;line-height:1}
+.arc-list .arc-open span{flex:1;font-size:13px;font-weight:700;color:var(--sub)}
+.arc-open svg{flex:none;width:18px;height:18px}
 .arc-list i:not(.arc-need){justify-self:center;width:5px;height:24px;background:var(--c)}
 .arc-list i.thick{width:12px}
 .arc-list b{display:flex;align-items:center;gap:5px;min-width:0;font-size:14px}
