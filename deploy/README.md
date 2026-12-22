@@ -45,6 +45,38 @@ Docker 网络内检查实际镜像、数据库升级、业务计数、健康与�
 请求写入，保留当前数据并报错，先核对新写入，禁止拿旧备份直接覆盖。身份、GPU 平台和节点
 均不参与。日常备份定时器不处理这里的回退资料，维护者按需要保留最近可用的回退版本。
 
+## 每日业务备份与恢复
+
+`bounty-backup.timer` 每天 04:15 UTC 起随机延迟最多 5 分钟，由 `bounty-backup.service` 运行
+`/usr/bin/python3 /opt/bounty-platform/backup.py`。维护者单独更新宿主机的脚本。手动调用仍可用
+`--root <根目录>` 指定包含 `data/` 和 `backups/` 的目录，默认是 `/opt/bounty-platform`。
+
+- 脚本使用 `umask 077`，独占锁定 `backups/` 后在其中的 `.bounty-backup.tmp/` 写入 SQLite 在线副本。
+  通过 `integrity_check`、关闭数据库并复制好 `secret.key` 后，才在同一目录内原子改名为 UTC 时间戳，
+  例如 `20250131T041500123456Z`。公布前失败会非零退出，已有备份不动。
+- 同时运行的第二份命令拿不到锁会退出。进程被强制终止后，系统释放锁，下次持锁运行会清理这个固定的临时目录。
+  临时位置若是链接或含预期文件之外的内容，脚本保留现场并报错，先核对来源再处理。
+- 按时间戳保留最近 30 份完整备份。旧版目录无需迁移。正式目录中应只有非空普通文件
+  `bounty.sqlite3` 和 `secret.key`，历史库还需通过只读 `quick_check`。残缺目录、非备份项和符号链接不占名额，也不会被轮转删除。
+  `mission-release-*` 发布回退目录也不占每日备份名额，轮转时不会删除。
+- 公布后标准输出立即打印最终目录。若随后删除旧副本失败，新备份仍保留，命令非零退出。
+  从 `journalctl -u bounty-backup.service` 查看 `rotation failed` 和具体原因，排除问题后下次成功备份会再轮转。
+
+从安装脚本所在目录只读列出可选恢复点，第一行是最新的一份。不要直接按目录总数或修改时间选取。
+
+```sh
+python3 -B - <<'PY'
+from pathlib import Path
+from backup import is_complete
+for path in sorted(Path('backups').iterdir(), reverse=True):
+    if is_complete(path):
+        print(path)
+PY
+```
+
+恢复时先将同一份里的两个文件复制到新的隔离目录，检查副本的 `PRAGMA integrity_check` 并重读预期任务记录。
+不要把旧库直接覆盖到正在使用的目录。此备份不含附件原件、身份服务数据或发布回退资料。
+
 ## 升级到 0.7.0（团队的库）
 
 1. 照常发布。启动时自动补上：资料能不能全员看、点了谁、主负责人名单、正文里的链接。任务和资料两张表会照原样重建一次，
