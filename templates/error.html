@@ -9,7 +9,7 @@
   {{ state('此账号暂不能使用 Mission', '如需开通，请联系站务管理员。', '查看服务状态' if portal_home else '回到登录',
            portal_home ~ 'account#mission' if portal_home else url_for('auth', mode='login')) }}
 {% elif error.code == 503 and request.endpoint == 'logout' %}
-  {{ state('暂时无法确认退出结果', '请稍后回到 Mission，再试一次。', '返回 Mission', retry_url, 'unknown') }}
+  {{ state('暂时无法退出，请稍后再试', '当前登录状态未改变，请稍后回到 Mission 再试一次。', '返回 Mission', retry_url, 'unknown') }}
 {% elif error.code == 503 %}
   {{ state('暂时无法确认账号状态', '请稍后重试，暂时不用改密码。', '重试', retry_url, 'unknown') }}
 {% else %}

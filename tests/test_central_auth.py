@@ -20,7 +20,11 @@ def directory(path):
         db.executescript(files('team_accounts').joinpath('schema.sql').read_text())
         db.executescript('''CREATE TABLE identity_users(id TEXT PRIMARY KEY,provider_pk INTEGER,epoch TEXT);
         CREATE TABLE identity_access(user_id TEXT,app_id TEXT,allowed INTEGER,expires REAL);
-        CREATE TABLE identity_session_scopes(token_hash TEXT PRIMARY KEY,app_id TEXT,epoch TEXT);''')
+        CREATE TABLE identity_session_scopes(token_hash TEXT PRIMARY KEY,app_id TEXT,epoch TEXT);
+        CREATE TABLE web_logins(app_id TEXT NOT NULL CHECK(app_id IN ('www','amax','mission')),
+         session_key TEXT NOT NULL,sid_hash TEXT NOT NULL,expires_at INTEGER,
+         PRIMARY KEY(app_id,session_key),CHECK((app_id='www')=(expires_at IS NOT NULL)));
+        CREATE TABLE ended_web_logins(sid_hash TEXT PRIMARY KEY NOT NULL,last_seen_at INTEGER NOT NULL);''')
         db.execute("INSERT INTO account_metadata VALUES('authority','authentik')")
         db.execute("INSERT INTO account_metadata VALUES('initialized','fixture')")
         db.execute("INSERT INTO account_metadata VALUES('updated_at',?)",(str(time.time()*1000),))
@@ -38,7 +42,8 @@ class CentralIdentityTest(unittest.TestCase):
     def tearDown(self):self.context.pop();self.temp.cleanup()
     def execute(self,query,*params):
         with sqlite3.connect(self.path) as db:db.execute(query,params)
-    def token(self):return self.accounts.oidc_login({'team_id':'member','portal_pk':10})[1]
+    def token(self, sid='fixture-sid'):
+        return self.accounts.oidc_login({'team_id':'member','portal_pk':10,'sid':sid,'auth_time':int(time.time())})[1]
     def test_application_scope_password_epoch_and_revocation(self):
         token=self.token();self.assertEqual(self.accounts.principal(token)['id'],'member')
         self.execute("UPDATE identity_session_scopes SET app_id='amax'");self.assertIsNone(self.accounts.principal(token))
@@ -53,7 +58,7 @@ class CentralIdentityTest(unittest.TestCase):
             with self.assertRaises(Exception) as result:self.accounts.principal(token)
             self.assertEqual(result.exception.code,503)
     def test_unverified_provider_identity_cannot_create_a_session(self):
-        with self.assertRaises(Exception) as result:self.accounts.oidc_login({'team_id':'member','portal_pk':11})
+        with self.assertRaises(Exception) as result:self.accounts.oidc_login({'team_id':'member','portal_pk':11,'sid':'fixture-sid','auth_time':int(time.time())})
         self.assertEqual(result.exception.code,403)
 
     def test_cli_session_is_independent_and_obeys_identity_revocation(self):
@@ -95,12 +100,12 @@ class LoginReturnTest(unittest.TestCase):
         self.client = self.app.test_client()
         self.provider = self.app.extensions['authlib.integrations.flask_client'].central
 
-    def login(self):
+    def login(self, sid='fixture-sid'):
         with patch.object(self.provider, 'authorize_redirect', return_value='provider') as start:
             self.client.get('/auth/login?resume=1')
             start.assert_called_once_with('http://localhost/auth/callback')
         with patch.object(self.provider, 'authorize_access_token',
-                          return_value={'userinfo': {'team_id': 'member', 'portal_pk': 10}}):
+                          return_value={'id_token': 'synthetic', 'userinfo': {'team_id': 'member', 'portal_pk': 10, 'sid': sid, 'auth_time': int(time.time())}}):
             return self.client.get('/auth/callback')
 
     def test_protected_pages_keep_the_browser_at_the_original_url_until_login(self):
@@ -134,7 +139,7 @@ class LoginReturnTest(unittest.TestCase):
         with patch.object(self.provider, 'authorize_redirect', return_value='provider'):
             self.client.get('/auth/login?next=https://other.example.test')
         with patch.object(self.provider, 'authorize_access_token',
-                          return_value={'userinfo': {'team_id': 'member', 'portal_pk': 10}}):
+                          return_value={'id_token': 'synthetic', 'userinfo': {'team_id': 'member', 'portal_pk': 10, 'sid': 'direct-sid', 'auth_time': int(time.time())}}):
             self.assertEqual(self.client.get('/auth/callback').location, '/')
         visitor = self.app.test_client()
         visitor.get('/mine')
@@ -158,8 +163,9 @@ class LoginReturnTest(unittest.TestCase):
 
         # Share a browser cookie but let Authlib issue and validate two different states.
         metadata = {'authorization_endpoint': 'https://auth.example.test/authorize'}
-        grant = {'userinfo': {'team_id': 'member', 'portal_pk': 10}}
+        grant = {'id_token': 'synthetic', 'userinfo': {'team_id': 'member', 'portal_pk': 10, 'sid': 'tab-sid', 'auth_time': int(time.time())}}
         with patch.object(self.provider, 'load_server_metadata', return_value=metadata), \
+                patch.object(self.provider, 'parse_id_token', return_value=grant['userinfo']), \
                 patch.object(self.provider, 'fetch_access_token', return_value=grant) as exchange:
             for second_path in ('/auth/login', '/auth/login?resume=1'):
                 with self.subTest(second_path=second_path):
@@ -263,7 +269,7 @@ class LoginReturnTest(unittest.TestCase):
         accounts = self.app.extensions['team_accounts']
         browser = self.client.get_cookie('mission_session').value
         _, cli = accounts.cli_login('member')
-        _, other = accounts.oidc_login({'team_id': 'member', 'portal_pk': 10})
+        _, other = accounts.oidc_login({'team_id': 'member', 'portal_pk': 10, 'sid': 'other-browser-sid', 'auth_time': int(time.time())})
         response = self.logout()
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.location, '/signed-out')
@@ -290,10 +296,10 @@ class LoginReturnTest(unittest.TestCase):
     def test_failed_logout_cannot_report_success(self):
         self.login()
         self.assertEqual(self.client.post('/logout', data={'csrf': 'wrong'}).status_code, 400)
-        with patch.object(self.app.extensions['team_accounts'], 'logout', side_effect=sqlite3.OperationalError):
+        with patch.object(self.app.extensions['team_accounts'], 'web_logout', side_effect=sqlite3.OperationalError):
             failure = self.logout()
         self.assertEqual(failure.status_code, 503)
-        self.assertIn('暂时无法确认退出结果', failure.text)
+        self.assertIn('暂时无法退出，请稍后再试', failure.text)
         self.assertNotIn('已退出 Mission', failure.text)
         self.assertNotIn('data-retry-read', failure.text)
         self.assertIn('class="me-menu"', self.client.get('/').text)
