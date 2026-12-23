@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import time
+from urllib.parse import urlencode, urlsplit
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.flask_client import OAuth
 from joserfc.errors import JoseError
@@ -33,6 +34,50 @@ _GRANTED = """FROM accounts a
     WHERE a.enabled=1 AND g.allowed=1 AND (g.expires IS NULL OR g.expires>?)"""
 _PROFILE = """INSERT INTO users(name,password,identity_id) VALUES(?,'!',?)
     ON CONFLICT(identity_id) DO UPDATE SET name=excluded.name WHERE users.name<>excluded.name"""
+_WEB_LIFETIME_MS = 30 * 86400 * 1000
+_WEB_CLOCK_SKEW_MS = 60 * 1000
+
+
+def _digest(value):
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+def _token_hash(token):
+    if not isinstance(token, str) or len(token) != 64 or any(c not in '0123456789abcdef' for c in token):
+        return None
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _valid_sid_and_auth_time(claims):
+    sid, auth_time = claims.get('sid'), claims.get('auth_time')
+    if (not isinstance(sid, str) or not sid.strip() or not sid.isprintable()
+            or type(auth_time) is not int or auth_time <= 0):
+        return None
+    return _digest(sid), auth_time
+
+
+def _can_issue_web(db, sid_hash, auth_time, now):
+    # Check inside the same write transaction that installs the new login.
+    # Returning False commits the bumped last_seen_at without issuing a login.
+    if db.execute('UPDATE ended_web_logins SET last_seen_at=max(last_seen_at,?) WHERE sid_hash=?',
+                  (now, sid_hash)).rowcount:
+        return False
+    return -_WEB_CLOCK_SKEW_MS <= now - auth_time * 1000 < _WEB_LIFETIME_MS
+
+
+def _end_web_login(db, sid_hash, now):
+    """Caller holds BEGIN IMMEDIATE and resolved sid_hash from its own active web login."""
+    db.execute('''INSERT INTO ended_web_logins VALUES(?,?)
+                  ON CONFLICT(sid_hash) DO UPDATE SET last_seen_at=max(last_seen_at,excluded.last_seen_at)''',
+               (sid_hash, now))
+    db.execute('''DELETE FROM login_sessions_v2 WHERE token_hash IN (
+                  SELECT w.session_key FROM web_logins w JOIN identity_session_scopes s
+                    ON s.token_hash=w.session_key AND s.app_id=w.app_id
+                  WHERE w.sid_hash=? AND w.app_id IN ('amax','mission'))''', (sid_hash,))
+    db.execute('''DELETE FROM identity_session_scopes WHERE (app_id,token_hash) IN (
+                  SELECT app_id,session_key FROM web_logins
+                  WHERE sid_hash=? AND app_id IN ('amax','mission'))''', (sid_hash,))
+    db.execute('DELETE FROM web_logins WHERE sid_hash=?', (sid_hash,))
 
 
 class CentralAccounts(TeamAccounts):
@@ -73,13 +118,51 @@ class CentralAccounts(TeamAccounts):
                 db.execute('SELECT id,name,identity_id FROM users ORDER BY name,id')
                 if row['identity_id'] in granted]
 
-    def oidc_login(self, claims):
+    def oidc_login(self, claims, *, previous=None, together=False):
+        parsed = _valid_sid_and_auth_time(claims or {})
+        if not parsed:
+            abort(403, description='你暂时没有任务平台的使用权限，请在统一门户查看。')
+        sid_hash, auth_time = parsed
+        prev_key = _token_hash(previous)
         with self.connection(write=True) as db:
             user = db.execute('SELECT * FROM accounts WHERE id=?', (claims.get('team_id'),)).fetchone()
             identity = self.access(db, user['id']) if user else None
             if not user or not user['enabled'] or not identity or identity['provider_pk'] != claims.get('portal_pk'):
                 abort(403, description='你暂时没有任务平台的使用权限，请在统一门户查看。')
-            return self._mission_session(db, user, identity)
+            now = int(time.time() * 1000)
+            if not _can_issue_web(db, sid_hash, auth_time, now):
+                return None
+            if prev_key:
+                old = db.execute('''SELECT l.user_id, l.expires_at, s.epoch, w.sid_hash
+                    FROM login_sessions_v2 l
+                    JOIN identity_session_scopes s ON s.token_hash=l.token_hash AND s.app_id='mission'
+                    LEFT JOIN web_logins w ON w.app_id='mission' AND w.session_key=l.token_hash
+                    WHERE l.token_hash=? AND l.expires_at>?''', (prev_key, now)).fetchone()
+                if old:
+                    if old['sid_hash'] == sid_hash:
+                        # Duplicate callback for the same SSO session: keep the existing key
+                        # without extending expiry so an in-flight sign-out still finds it.
+                        if old['user_id'] != user['id'] or old['epoch'] != identity['epoch']:
+                            return None
+                        return self.public(user), previous
+                    old_valid = False
+                    if old['sid_hash'] and together:
+                        if old['user_id'] == user['id']:
+                            old_valid = old['epoch'] == identity['epoch']
+                        else:
+                            old_user = db.execute('SELECT enabled FROM accounts WHERE id=?', (old['user_id'],)).fetchone()
+                            old_identity = self.access(db, old['user_id']) if old_user and old_user['enabled'] else None
+                            old_valid = bool(old_identity and old['epoch'] == old_identity['epoch'])
+                    if old['sid_hash'] and together and old_valid:
+                        _end_web_login(db, old['sid_hash'], now)
+                    else:
+                        db.execute('DELETE FROM login_sessions_v2 WHERE token_hash=?', (prev_key,))
+                        db.execute("DELETE FROM identity_session_scopes WHERE app_id='mission' AND token_hash=?", (prev_key,))
+                        if old['sid_hash']:
+                            db.execute("DELETE FROM web_logins WHERE app_id='mission' AND session_key=?", (prev_key,))
+            pub, token = self._mission_session(db, user, identity)
+            db.execute("INSERT INTO web_logins VALUES('mission',?,?,NULL)", (_token_hash(token), sid_hash))
+            return pub, token
 
     def _mission_session(self, db, user, identity):
         token = self.issue(db, user)
@@ -96,28 +179,65 @@ class CentralAccounts(TeamAccounts):
                 abort(403, description='你暂时没有任务平台的使用权限。')
             return self._mission_session(db, user, identity)
 
-    def principal(self, token):
-        if not isinstance(token, str) or len(token) != 64 or any(c not in '0123456789abcdef' for c in token):
-            return None
-        key, now = hashlib.sha256(token.encode()).hexdigest(), int(time.time()*1000)
+    def web_principal(self, token, *, check_link=False):
+        key = _token_hash(token)
+        if not key:
+            return None, False
+        now = int(time.time() * 1000)
         with self.connection(write=True) as db:
             login = db.execute('SELECT * FROM login_sessions_v2 WHERE token_hash=?', (key,)).fetchone()
             if not login or login['expires_at'] <= now:
-                return None
+                return None, False
             scope = db.execute('SELECT * FROM identity_session_scopes WHERE token_hash=?', (key,)).fetchone()
             identity = self.access(db, login['user_id'])
             user = db.execute('SELECT * FROM accounts WHERE id=?', (login['user_id'],)).fetchone()
             if not scope or scope['app_id'] != 'mission' or not identity or scope['epoch'] != identity['epoch'] or not user or not user['enabled']:
-                return None
-            if now-login['touched_at'] >= TOUCH_MS:
-                db.execute('UPDATE login_sessions_v2 SET touched_at=?,expires_at=? WHERE token_hash=?', (now, now+IDLE_MS, key))
-            return self.public(user)
+                return None, False
+            if now - login['touched_at'] >= TOUCH_MS:
+                db.execute('UPDATE login_sessions_v2 SET touched_at=?,expires_at=? WHERE token_hash=?', (now, now + IDLE_MS, key))
+            linked = False
+            if check_link:
+                linked = db.execute('''SELECT 1 FROM web_logins w
+                    WHERE w.app_id='mission' AND w.session_key=?
+                      AND NOT EXISTS (SELECT 1 FROM ended_web_logins e WHERE e.sid_hash=w.sid_hash)''',
+                    (key,)).fetchone() is not None
+            return self.public(user), linked
+
+    def principal(self, token):
+        return self.web_principal(token, check_link=False)[0]
+
+    def web_logout(self, token, *, together=False):
+        """Revoke this browser's Mission login; end the shared SSO login only when linked and enabled."""
+        key = _token_hash(token)
+        if not key:
+            return False
+        now = int(time.time() * 1000)
+        with self.connection(write=True) as db:
+            row = db.execute('''SELECT l.user_id, l.expires_at, s.epoch, w.sid_hash
+                FROM login_sessions_v2 l
+                JOIN identity_session_scopes s ON s.token_hash=l.token_hash AND s.app_id='mission'
+                LEFT JOIN web_logins w ON w.app_id='mission' AND w.session_key=l.token_hash
+                WHERE l.token_hash=?''', (key,)).fetchone()
+            if not row:
+                return False
+            if together and row['sid_hash'] and row['expires_at'] > now:
+                identity = self.access(db, row['user_id'])
+                user = db.execute('SELECT * FROM accounts WHERE id=?', (row['user_id'],)).fetchone()
+                ended = db.execute('SELECT 1 FROM ended_web_logins WHERE sid_hash=?', (row['sid_hash'],)).fetchone()
+                if user and user['enabled'] and identity and row['epoch'] == identity['epoch'] and not ended:
+                    _end_web_login(db, row['sid_hash'], now)
+                    return True
+            db.execute('DELETE FROM login_sessions_v2 WHERE token_hash=?', (key,))
+            db.execute("DELETE FROM identity_session_scopes WHERE app_id='mission' AND token_hash=?", (key,))
+            db.execute("DELETE FROM web_logins WHERE app_id='mission' AND session_key=?", (key,))
+            return False
 
 
 def install(app, accounts_path, config_path):
     from .team_auth import _profiles
     config = json.loads(Path(config_path).read_text())
     origin, issuer = config['origin'].rstrip('/'), config['issuer'].rstrip('/')
+    one_sign_out = config.get('one_sign_out') is True
     portal = config.get('portalOrigin', '').rstrip('/')
     stargate = (config.get('stargateOrigin') or '').rstrip('/')
     app.jinja_env.globals.update(portal_home=portal + '/' if portal else None,
@@ -148,18 +268,29 @@ def install(app, accounts_path, config_path):
         issue=lambda: accounts.cli_login(g.identity['id'])[1],
         authenticate=cli_principal, revoke=accounts.logout)
 
+    def end_session_url():
+        endpoint = (client.server_metadata or {}).get('end_session_endpoint')
+        if not endpoint:
+            if '/application/o/' in urlsplit(issuer).path:
+                endpoint = issuer + '/end-session/'
+            else:
+                endpoint = (config.get('identityUrl') or issuer).rstrip('/') + '/application/o/mission/end-session/'
+        return endpoint + ('&' if '?' in endpoint else '?') + urlencode({'client_id': config['clientId']})
+
     @app.before_request
     def central_user():
         session.pop('user_id', None)
         g.identity = g.user = None
-        if request.endpoint != 'static' and request.path not in ('/auth/callback', '/auth/login', '/auth/register', '/resume', '/healthz'):
+        g.logout_together = False
+        if request.endpoint != 'static' and request.path not in ('/auth/callback', '/auth/login', '/auth/register', '/resume', '/healthz', '/logout'):
             try:
-                g.identity = accounts.principal(request.cookies.get(cookie))
-            except sqlite3.OperationalError:
+                g.identity, is_linked = accounts.web_principal(request.cookies.get(cookie), check_link=one_sign_out)
+            except sqlite3.Error:
                 if request.blueprint == 'mission_api':
                     raise
                 abort(503)
             g.user = profile(g.identity) if g.identity else None
+            g.logout_together = bool(g.user and one_sign_out and is_linked)
             # Keep the original GET in the address bar until its fragment can be saved.
             if not g.user and request.method == 'GET' and request.accept_mimetypes.best != 'application/json' and not request.is_json:
                 cli = request.endpoint == 'mission_cli.access' and request.args.get('login') == '1'
@@ -195,6 +326,7 @@ def install(app, accounts_path, config_path):
             return redirect(config['portalOrigin'].rstrip('/')+'/register')
         if mode != 'login':
             abort(404)
+        session.pop('login_retry', None)
         # A direct sign-in in a second tab must not clear a pending return.
         # Each tab still reads only its own target, falling back to Discover.
         if request.args.get('resume') == '1':
@@ -214,10 +346,22 @@ def install(app, accounts_path, config_path):
             abort(503 if error.error in ('server_error', 'temporarily_unavailable') else 401)
         except JoseError:
             abort(401)
+        claims = token.get('userinfo') or {}
+        if not token.get('id_token') or not _valid_sid_and_auth_time(claims):
+            abort(403, description='你暂时没有任务平台的使用权限，请在统一门户查看。')
         try:
-            identity, local_token = accounts.oidc_login(token.get('userinfo') or {})
-        except sqlite3.OperationalError:
+            issued = accounts.oidc_login(claims, previous=request.cookies.get(cookie), together=one_sign_out)
+        except sqlite3.Error:
             abort(503)
+        if issued is None:
+            if session.pop('login_retry', False):
+                abort(401)
+            session['login_retry'] = True
+            try:
+                return client.authorize_redirect(origin+'/auth/callback', prompt='login')
+            except RequestException:
+                abort(503)
+        identity, local_token = issued
         profile(identity)
         destination = 'login_return' if session.get('resume') else 'index'
         session.clear()
@@ -247,11 +391,11 @@ def install(app, accounts_path, config_path):
 
     def logout():
         try:
-            accounts.logout(request.cookies.get(cookie))
-        except sqlite3.OperationalError:
+            ended_together = accounts.web_logout(request.cookies.get(cookie), together=one_sign_out)
+        except sqlite3.Error:
             abort(503)
         session.clear()
-        response = redirect(url_for('signed_out'))
+        response = redirect(end_session_url() if ended_together else url_for('signed_out'))
         response.delete_cookie(cookie, path='/', secure=secure, httponly=True, samesite='Lax')
         return response
 

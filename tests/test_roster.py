@@ -25,7 +25,11 @@ class RosterTest(unittest.TestCase):
             db.executescript(files('team_accounts').joinpath('schema.sql').read_text())
             db.executescript('''CREATE TABLE identity_users(id TEXT PRIMARY KEY,provider_pk INTEGER,epoch TEXT);
                 CREATE TABLE identity_access(user_id TEXT,app_id TEXT,allowed INTEGER,expires REAL);
-                CREATE TABLE identity_session_scopes(token_hash TEXT PRIMARY KEY,app_id TEXT,epoch TEXT);''')
+                CREATE TABLE identity_session_scopes(token_hash TEXT PRIMARY KEY,app_id TEXT,epoch TEXT);
+                CREATE TABLE web_logins(app_id TEXT NOT NULL CHECK(app_id IN ('www','amax','mission')),
+                 session_key TEXT NOT NULL,sid_hash TEXT NOT NULL,expires_at INTEGER,
+                 PRIMARY KEY(app_id,session_key),CHECK((app_id='www')=(expires_at IS NOT NULL)));
+                CREATE TABLE ended_web_logins(sid_hash TEXT PRIMARY KEY NOT NULL,last_seen_at INTEGER NOT NULL);''')
             db.executemany('INSERT INTO account_metadata VALUES (?,?)',
                            [('authority', 'authentik'), ('initialized', 'fixture'), ('updated_at', str(time.time()*1000))])
             for pk, key in enumerate(('owner', 'new', 'twin', 'expired', 'disabled', 'denied', 'other', 'orphan')):
@@ -50,7 +54,7 @@ class RosterTest(unittest.TestCase):
         with self.app.test_request_context():
             provider = self.app.extensions['team_accounts']
             self.headers = {'Authorization': 'Bearer ' + provider.cli_login('owner')[1]}
-            self.browser.set_cookie('mission_session', provider.oidc_login({'team_id': 'owner', 'portal_pk': 0})[1])
+            self.browser.set_cookie('mission_session', provider.oidc_login({'team_id': 'owner', 'portal_pk': 0, 'sid': 'roster-sid', 'auth_time': int(time.time())})[1])
 
     def members(self):
         result = self.client.get('/api/v1/members', headers=self.headers)

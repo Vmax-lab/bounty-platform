@@ -18,7 +18,11 @@ class APIIdentityTest(unittest.TestCase):
                 db.executescript(files('team_accounts').joinpath('schema.sql').read_text())
                 db.executescript('''CREATE TABLE identity_users(id TEXT PRIMARY KEY,provider_pk INTEGER,epoch TEXT);
                     CREATE TABLE identity_access(user_id TEXT,app_id TEXT,allowed INTEGER,expires REAL);
-                    CREATE TABLE identity_session_scopes(token_hash TEXT PRIMARY KEY,app_id TEXT,epoch TEXT);''')
+                    CREATE TABLE identity_session_scopes(token_hash TEXT PRIMARY KEY,app_id TEXT,epoch TEXT);
+                    CREATE TABLE web_logins(app_id TEXT NOT NULL CHECK(app_id IN ('www','amax','mission')),
+                     session_key TEXT NOT NULL,sid_hash TEXT NOT NULL,expires_at INTEGER,
+                     PRIMARY KEY(app_id,session_key),CHECK((app_id='www')=(expires_at IS NOT NULL)));
+                    CREATE TABLE ended_web_logins(sid_hash TEXT PRIMARY KEY NOT NULL,last_seen_at INTEGER NOT NULL);''')
                 db.executemany('INSERT INTO account_metadata VALUES (?,?)',
                                [('authority', 'authentik'), ('initialized', 'fixture'), ('updated_at', str(time.time() * 1000))])
                 db.execute("INSERT INTO accounts VALUES('member','alice','Alice','member',1,X'',X'',0)")
@@ -32,7 +36,7 @@ class APIIdentityTest(unittest.TestCase):
                                   TEAM_ACCOUNTS_DATABASE=str(accounts), TEAM_IDENTITY_CONFIG=str(config)))
             provider = app.extensions['team_accounts']
             with app.test_request_context():
-                browser_token = provider.oidc_login({'team_id': 'member', 'portal_pk': 10})[1]
+                browser_token = provider.oidc_login({'team_id': 'member', 'portal_pk': 10, 'sid': 'api-id-sid', 'auth_time': int(time.time())})[1]
             browser = app.test_client(); base = 'https://mission.example.test'
             browser.set_cookie('__Host-mission_session', browser_token, domain='mission.example.test', secure=True)
             self.assertEqual(browser.get('/cli', base_url=base).status_code, 200)
