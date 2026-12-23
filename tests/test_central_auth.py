@@ -149,11 +149,14 @@ class LoginReturnTest(unittest.TestCase):
         page = self.client.get('/?from=home')
         self.assertIn('<div class="doors" aria-hidden="true">', page.text)
         self.assertNotIn('class="doors"', self.client.get('/').text)
+        self.assertNotIn('doors-end', self.client.get('/').text)
         response = self.login()
         self.assertIn('<div class="doors" aria-hidden="true" hidden>', self.client.get(response.location).text)
         page = self.client.get('/?from=home').text
         self.assertLess(page.index('class="doors"'), page.index('style.css'), 'the doors show before any stylesheet has arrived')
         self.assertEqual(page.count('style.css'), 1)
+        self.assertIn('<link rel="expect" href="#doors-end" blocking="render">', page, 'nothing is painted before the whole door is here')
+        self.assertLess(page.index('class="doors"'), page.index('<i id="doors-end" hidden>'))
         for path in ('/', '/mine?from=home', '/?from=elsewhere'):
             self.assertNotIn('class="doors"', self.client.get(path).text, path)
 
