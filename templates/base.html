@@ -8,6 +8,8 @@
 <html lang="zh-CN" data-motion="on" data-tz="{{ g.get('tz_name', '') }}">
 <head>
   <meta charset="utf-8">
+  {# 纸门整扇到了再画第一帧：慢网下这一页是一段段到的，不等就会先白一下、绳结晚一步。 #}
+  {% if arriving %}<link rel="expect" href="#doors-end" blocking="render">{% endif %}
   {# 跨页过渡要在首次渲染前声明，等外部样式表加载时 Chrome 可能已取消过渡。 #}
   <style>@media (prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style>
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
