@@ -51,6 +51,8 @@ def install(app):
         token = None
         if request.method == 'POST':
             if not g.get('user'):
+                if app.config.get('CENTRAL_LOGIN'):
+                    return redirect(url_for('mission_cli.access', login=1, _anchor='login'))
                 return redirect(url_for('auth', mode='login'))
             provider = app.extensions.get('mission_cli_auth')
             if not provider:

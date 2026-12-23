@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>登录 · Mission</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='login-return.js') }}" defer></script>
+</head>
+<body>
+  <main class="empty login-return">
+    <h1>Mission</h1>
+    {% if start %}
+    <p>登录后继续</p>
+    <a class="btn" id="login" href="{{ url_for('auth', mode='login') }}">登录</a>
+    {% else %}
+    <a class="btn" id="home" href="{{ url_for('index') }}">回到发现</a>
+    {% endif %}
+    {% if portal_home %}<a class="portal-home" href="{{ portal_home }}">回主站</a>{% endif %}
+  </main>
+</body>
+</html>

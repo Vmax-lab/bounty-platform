@@ -3,9 +3,24 @@
 {% block title %}{{ error.code }} · 結 YUI{% endblock %}
 {% block content %}
 <div class="wrap error-page">
+  {% if error.code == 401 %}
+  <h1>需要重新登录</h1>
+  <p>当前登录没有完成，请重新登录后继续。</p>
+  <a class="btn" href="{{ retry_url }}">重新登录</a>
+  {% elif error.code == 403 %}
+  <h1>此账号暂不能使用 Mission</h1>
+  <p>如需开通，请联系站务管理员。</p>
+  {% if portal_home %}<a class="btn" href="{{ portal_home }}account#mission" referrerpolicy="no-referrer">查看服务状态</a>{% endif %}
+  {% elif error.code == 503 %}
+  <h1>暂时无法确认账号状态</h1>
+  <p>请稍后重试，暂时不用改密码。</p>
+  <a class="btn" href="{{ retry_url }}">重试</a>
+  {% else %}
   {% if error.code == 404 %}<b class="big num lost" aria-label="404"><i aria-hidden="true">4</i><i class="lost-sun" aria-hidden="true"></i><i aria-hidden="true">4</i></b>{% else %}<b class="big num">{{ error.code }}</b>{% endif %}
-  <h1>{{ {400: '这个请求没能处理', 404: '没找到这个页面', 413: '内容太长了'}.get(error.code, '出了点问题') }}</h1>
+  <h1>{{ {400: '这个请求没能处理', 404: '无法打开这个页面' if config.CENTRAL_LOGIN else '没找到这个页面', 413: '内容太长了'}.get(error.code, '出了点问题') }}</h1>
   <p>{{ error.description if error.code == 400 else ('任务可能已经被删除，或者没有开放给你；也可能是链接打错了。' if error.code == 404 else '请精简一下再提交。') }}</p>
   <a class="btn" href="{{ url_for('index') }}">{{ icon('back') }}回到发现</a>
+  {% endif %}
+  {% if portal_home and not g.user %}<a class="portal-home" href="{{ portal_home }}" referrerpolicy="no-referrer">回主站</a>{% endif %}
 </div>
 {% endblock %}

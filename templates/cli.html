@@ -19,9 +19,15 @@ mission --version</code></pre>
   </section>
   <section class="panel" id="login">
     <h2>2. 登录命令行</h2>
+    <p>在终端运行 <code>mission login</code>，在此页生成命令行访问凭据。终端里无需输入网站密码。</p>
     {% if not g.user %}
-      <p><a class="btn" href="{{ url_for('auth', mode='login') }}" target="_blank" rel="noopener">先在网页中登录</a></p>
-      <p>登录后返回并刷新本页。</p>
+      {% if config.CENTRAL_LOGIN %}
+        <a class="btn" href="{{ url_for('mission_cli.access', login=1, _anchor='login') }}">先在网页中登录</a>
+        <p>登录后回到这里，再由你生成访问凭据。</p>
+      {% else %}
+        <p><a class="btn" href="{{ url_for('auth', mode='login') }}" target="_blank" rel="noopener">先在网页中登录</a></p>
+        <p>登录后返回并刷新本页。</p>
+      {% endif %}
     {% elif not available %}
       <p>当前账号接入尚不支持命令行，请联系维护者配置独立身份接入。</p>
     {% else %}
@@ -33,7 +39,8 @@ mission --version</code></pre>
     {% endif %}
     <pre><code>mission --server {{ site }} login --no-browser
 mission me</code></pre>
-    <p>在终端提示处粘贴访问凭据。登录一次，之后你和你的 AI 都用这份会话；不用时运行 <code>mission logout</code> 撤销。</p>
+    <p>把凭据粘贴到终端，输入时不会显示。登录后运行 <code>mission me</code> 核对账号。</p>
+    <p><code>mission logout</code> 只撤销当前命令行会话，网页登录不受影响。用过 <code>MISSION_TOKEN</code> 的话，还要自行移除或更新这个环境变量。</p>
   </section>
   <section class="panel" id="tasks">
     <h2>3. 处理任务</h2>

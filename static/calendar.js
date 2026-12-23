@@ -145,11 +145,17 @@
     box.querySelectorAll('[data-view]').forEach(link => link.dataset.view === view ? link.setAttribute('aria-current', 'true') : link.removeAttribute('aria-current'));
   }
   // 地址、筛选链接和搜索框都跟着走：换个筛选、刷新、发给别人，看到的还是这一段
+  function withView(href) {
+    const url = new URL(href, location.href);
+    url.searchParams.set('cal', state.view);
+    url.searchParams.set('date', state.date);
+    state.who ? url.searchParams.set('who', state.who) : url.searchParams.delete('who');
+    return url.href;
+  }
   function remember(push) {
-    const set = href => { const url = new URL(href, location.href); url.searchParams.set('cal', state.view); url.searchParams.set('date', state.date); state.who ? url.searchParams.set('who', state.who) : url.searchParams.delete('who'); return url.href; };
-    history[push ? 'pushState' : 'replaceState'](history.state, '', set(location.href));
-    document.querySelectorAll('.find-head a, .find-tags a').forEach(link => { if (new URL(link.href).searchParams.has('cal')) link.href = set(link.href); });
-    box.querySelectorAll('[data-view]').forEach(link => { const url = new URL(set(link.href)); url.searchParams.set('cal', link.dataset.view); link.href = url.href; });
+    history[push ? 'pushState' : 'replaceState'](history.state, '', withView(location.href));
+    document.querySelectorAll('.find-head a, .find-tags a').forEach(link => { if (new URL(link.href).searchParams.has('cal')) link.href = withView(link.href); });
+    box.querySelectorAll('[data-view]').forEach(link => { const url = new URL(withView(link.href)); url.searchParams.set('cal', link.dataset.view); link.href = url.href; });
     const form = document.querySelector('.frow');
     for (const name of ['cal', 'date', 'who']) {
       const input = form.querySelector(`input[name=${name}]`) || form.appendChild(el('input', {type: 'hidden', name}));
@@ -654,10 +660,15 @@
   }
 
   function sorry(error, again) {
-    if (error.status === 401) return el('div', {class: 'cal-none'}, el('b', {}, '登录过期了'), el('a', {class: 'btn btn-sm', href: box.dataset.login}, '重新登录'));
+    if (error.status === 401) {
+      // The failed switch has not yet reached history. Reopen that reading view.
+      const href = box.dataset.login || withView(location.pathname + location.search);
+      return el('div', {class: 'cal-none'}, el('b', {}, '登录过期了'), el('a', {class: 'btn btn-sm', href}, '重新登录'));
+    }
     const button = el('button', {type: 'button', class: 'btn btn-line btn-sm'}, '再试一次');
     button.addEventListener('click', event => { event.stopPropagation(); button.closest('.cal-none').remove(); again(); });
-    return el('div', {class: 'cal-none', role: 'alert'}, el('b', {}, error.status === 400 && error.message || '没拿到任务，可能是网络断了'), button);
+    const hint = error.status === 503 ? '暂时无法加载日历，请稍后再试。' : error.status === 400 && error.message || '没拿到任务，可能是网络断了';
+    return el('div', {class: 'cal-none', role: 'alert'}, el('b', {}, hint), button);
   }
 
   /* ---------- 换一段 ---------- */

@@ -5,7 +5,7 @@
 {# 找任务的另一种排法：按截止日看日、周、月。内容由 calendar.js 向接口要；这里放外框和要反复用的小图形。 #}
 {% macro calendar() -%}
 <section class="cal" data-cal="{{ cal }}" data-date="{{ cal_date }}" data-api="{{ url_for('task_calendar') }}" data-flow="{{ url_for('task_flow') }}" data-crew="{{ url_for('task_crew') }}" data-me="{{ g.user.id }}" data-query="{{ cal_query|tojson|forceescape }}"
-  data-task="{{ url_for('detail', task_id=0) }}" data-login="{{ url_for('auth', mode='login') }}" aria-label="按截止日看任务">
+  data-task="{{ url_for('detail', task_id=0) }}" data-login="{{ '' if config.CENTRAL_LOGIN else url_for('auth', mode='login') }}" aria-label="按截止日看任务">
   <div class="cal-bar">
     <h2 data-title aria-live="polite"></h2>
     <nav class="timeseg cal-by" aria-label="看事还是看人"><a href="{{ page_url(cal=cal, who='') }}" data-by="task"{% if not request.args.get('who') %} aria-current="true"{% endif %}>看事</a><a href="{{ page_url(cal='month', who='all') }}" data-by="people"{% if request.args.get('who') %} aria-current="true"{% endif %}>看人</a></nav>
