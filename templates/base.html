@@ -1,4 +1,5 @@
 {% from 'components/icon.html' import icon %}
+{% from 'components/sites.html' import sites, account_target, top_out, state with context %}
 {% from 'components/ui.html' import logo, wordmark, ava %}
 <!doctype html>
 <html lang="zh-CN" data-motion="on" data-tz="{{ g.get('tz_name', '') }}">
@@ -9,7 +10,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="light">
   <meta name="csrf-token" content="{{ session.csrf }}">
-  <title>{% if alerts.total %}({{ alerts.total }}) {% endif %}{% block title %}結 YUI{% endblock %}</title>
+  {% set mission_page_title %}{% block title %}結 YUI{% endblock %}{% endset %}
+  <title>{% if alerts.total %}({{ alerts.total }}) {% endif %}{% if config.CENTRAL_LOGIN and mission_page_title.endswith(' · 結 YUI') %}{{ mission_page_title.removesuffix(' · 結 YUI') }} · Mission{% else %}{{ mission_page_title }}{% endif %}</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='15' cy='20' r='8' fill='none' stroke='%23E54465' stroke-width='4'/%3E%3Ccircle cx='25' cy='20' r='8' fill='none' stroke='%232866B1' stroke-width='4'/%3E%3Cpath d='M17.07 12.27A8 8 0 0 1 21.93 16' fill='none' stroke='%23E54465' stroke-width='4'/%3E%3C/svg%3E">
   <script>
     // 在样式生效前定下动效开关，避免先动一下再停
@@ -36,6 +38,7 @@
   {% if request.blueprint == 'library' or request.endpoint == 'detail' %}<link rel="stylesheet" href="{{ url_for('static', filename='library.css') }}">{% endif %}
   {% if request.endpoint in ('index', 'project', 'mine', 'detail', 'archive.board', 'big_list') %}<link rel="stylesheet" href="{{ url_for('static', filename='projects.css') }}">{% endif %}
   <script src="{{ url_for('static', filename='ui.js') }}" defer></script>
+  {% if g.user and portal_home %}<script src="{{ url_for('static', filename='login-return.js') }}" data-return="remember" defer></script>{% endif %}
   <script src="{{ url_for('static', filename='iso.js') }}" defer></script>
   <script src="{{ url_for('static', filename='board.js') }}" defer></script>
   {% if g.user %}<script src="{{ url_for('static', filename='notes.js') }}" defer></script>
@@ -54,8 +57,8 @@
   {% else %}{% set section = '' %}{% endif %}
   <header class="top">
     <div class="top-in">
-      {% if portal_home %}<a class="portal-home" href="{{ portal_home }}" referrerpolicy="no-referrer">回主站</a>{% endif %}
-      <a class="logo" href="{{ url_for('index') }}">{{ logo() }}{{ wordmark() }}</a>
+      {% if portal_home %}{{ sites() }}{% endif %}
+      <a class="logo" href="{{ url_for('index') }}" aria-label="{{ 'Mission' if config.CENTRAL_LOGIN else '結 YUI' }} · 发现">{{ logo() }}{{ wordmark() }}</a>
       <nav class="nav" aria-label="主导航">
         <a href="{{ url_for('index') }}" {% if section == 'discover' %}aria-current="page"{% endif %}>发现</a>
         <a href="{{ url_for('mine') }}" data-alerts {% if section == 'mine' %}aria-current="page"{% endif %}>我的{% if alerts.total %}<b aria-label="{{ alerts.total }} 件事等你">{{ alerts.total }}</b>{% endif %}</a>
@@ -64,15 +67,21 @@
       </nav>
       <div class="top-right">
         <a class="btn btn-new" href="{{ url_for('new_task') }}">{{ icon('plus') }}发布任务</a>
-        <details class="me-box">
-          <summary class="me-btn" title="{{ g.user.name }} · Lv.{{ me.level }}"><span class="lv">Lv.{{ me.level }}</span><span class="name">{{ g.user.name }}</span>{{ icon('down') }}</summary>
+        {% set account_name = g.user.name|trim or (g.identity and g.identity.username) or '已登录成员' %}
+        <details class="me-box" name="top-menu">
+          <summary class="me-btn" aria-label="账号菜单，{{ account_name }}，Lv.{{ me.level }}" title="{{ account_name }} · Lv.{{ me.level }}"><span class="lv">Lv.{{ me.level }}</span><span class="name">{{ account_name }}</span>{{ icon('down') }}</summary>
           <div class="me-menu">
-            <a class="me-head" href="{{ url_for('honors') }}">{{ ava(g.user.name, g.user.id) }}<span><b>{{ g.user.name }}</b><small>Lv.{{ me.level }} {{ me.name }} · 再 {{ me.to_next }} 经验升级</small></span></a>
+            <a class="me-head" href="{{ url_for('honors') }}">{{ ava(account_name, g.user.id) }}<span><b>{{ account_name }}{% if config.CENTRAL_LOGIN %}<i>Mission</i>{% endif %}</b><small>Lv.{{ me.level }} {{ me.name }} · 再 {{ me.to_next }} 经验升级</small></span></a>
+            {% if portal_home %}
+            <a class="me-two" {{ account_target() }}>{{ icon('person') }}<span>账号与安全<small>资料、密码和我的服务</small></span></a>
+            <a class="me-two" {{ account_target('#network') }}>{{ icon('laptop') }}<span>我的设备<small>查看 Tail 资格</small></span></a>
+            <p class="me-group">本站</p>
+            {% endif %}
             <a href="{{ url_for('team_tags') }}">{{ icon('tag') }}标签管理</a>
             <a href="{{ url_for('mission_cli.access') }}">{{ icon('term') }}命令行与 AI</a>
             <button type="button" class="me-row" data-sound-toggle aria-pressed="false" title="音效：关"><span data-icon>{{ icon('mute') }}</span>音效<span class="sw" aria-hidden="true"><i></i></span></button>
             <button type="button" class="me-row motion-row" data-motion-toggle aria-pressed="false" title="动效：开">{{ icon('motion') }}动效<span class="sw" aria-hidden="true"><i></i></span></button>
-            <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="me-out">退出</button></form>
+            <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="me-out">退出{% if config.CENTRAL_LOGIN %}<small>只退出 Mission，其他网站已有的登录不受影响。</small>{% endif %}</button></form>
           </div>
         </details>
       </div>
@@ -85,6 +94,8 @@
     <a href="{{ url_for('notes.everyone') }}" {% if section == 'team' %}aria-current="page"{% endif %}>{{ icon('people') }}大家{% if talk_unread or shame_latest %}<i class="ndot" data-dot="team:{{ talk_unread }}:{{ shame_latest }}"{% if not talk_unread %} data-shame-dot="{{ shame_latest }}" hidden{% endif %} aria-label="寄合有新帖或耻辱柱有人新上柱"></i>{% endif %}</a>
     <a href="{{ url_for('honors') }}" {% if section == 'honors' %}aria-current="page"{% endif %}>{{ icon('medal') }}成就{% if mailbox or play_new %}<i class="ndot gold" data-dot="honors:{{ mailbox }}:{{ play_new }}" aria-label="有新勋章或新解锁"></i>{% endif %}</a>
   </nav>
+  {% elif config.CENTRAL_LOGIN %}
+    {% block public_nav %}{{ top_out() }}{% endblock %}
   {% endif %}
   <div class="notices">
     {% if g.user %}{% for category, message in get_flashed_messages(with_categories=true) %}

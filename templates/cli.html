@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% from 'components/ui.html' import csrf %}
 {% block title %}命令行与 AI · 結 YUI{% endblock %}
+{% block public_nav %}{{ top_out(href=url_for('mission_cli.access', login=1, _anchor='login')) }}{% endblock %}
 {% block scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='cli.css') }}">{% endblock %}
 {% block content %}
 {% set site = request.host_url.rstrip('/') %}

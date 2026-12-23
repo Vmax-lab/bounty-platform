@@ -81,10 +81,15 @@ class LoginReturnTest(unittest.TestCase):
         root = Path(tmp.name)
         self.path = root / 'identity.sqlite'
         directory(self.path)
+        self.site()
+
+    def site(self, **options):
+        root = self.path.parent
         config = root / 'identity.json'
         config.write_text(json.dumps(dict(origin='http://localhost', issuer='https://auth.example.test',
                                           clientId='fixture', clientSecret='fixture',
-                                          portalOrigin='https://portal.example.test/')))
+                                          identityUrl='https://auth.example.test',
+                                          portalOrigin='https://portal.example.test/', **options)))
         self.app = create_app(dict(TESTING=True, DATA_DIR=str(root / 'business'), SECRET_KEY='fixture',
                                    TEAM_ACCOUNTS_DATABASE=str(self.path), TEAM_IDENTITY_CONFIG=str(config)))
         self.client = self.app.test_client()
@@ -115,7 +120,10 @@ class LoginReturnTest(unittest.TestCase):
         self.assertIn('login-return.js', self.client.get(response.location).text)
         page = self.client.get('/mine')
         self.assertEqual(page.status_code, 200)
-        self.assertNotIn('login-return.js', page.text)
+        # The shared script only remembers an explicit portal click on a business page.
+        self.assertIn('data-return="remember"', page.text)
+        self.assertNotIn('class="empty login-return"', page.text)
+        self.assertNotIn('data-return="login"', page.text)
         self.assertIn('href="https://portal.example.test/"', page.text)
         self.assertIn('回主站', page.text)
         self.assertIn('href="/"', page.text)
@@ -166,6 +174,132 @@ class LoginReturnTest(unittest.TestCase):
                     self.assertNotIn('login-return.js', expired.text)
                     self.assertEqual(finish(start('/auth/login?resume=1')).location, '/auth/return')
                     self.assertEqual(exchange.call_count, 2)
+
+    def test_site_switcher_and_account_menu_keep_local_actions_and_do_not_guess_addresses(self):
+        self.login()
+        page = self.client.get('/mine').text
+        self.assertIn('我的任务 · Mission</title>', page)
+        self.assertIn('aria-label="站点切换，当前为 Mission"', page)
+        menu = page.split('class="site-menu"', 1)[1].split('</details>', 1)[0]
+        names = ['J4RV1S 主站', 'STARGATE', 'Mission', 'Emby', 'Tail']
+        positions = [menu.index(name) for name in names]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('aria-current="page" data-close', menu)
+        home = 'href="https://portal.example.test/" referrerpolicy="no-referrer"'
+        self.assertIn(home, menu)
+        self.assertIn('class="sites-home" ' + home, page)
+        self.assertEqual(menu.count('data-portal-return'), 3)
+        for service in ('amax', 'media', 'network'):
+            self.assertIn(f'href="https://portal.example.test/account?from=mission#{service}"', menu)
+        account = page.split('class="me-menu"', 1)[1].split('</details>', 1)[0]
+        self.assertIn('href="/honors"', account)
+        self.assertEqual(account.count('data-portal-return'), 2)
+        self.assertIn('href="https://portal.example.test/account?from=mission"', account)
+        self.assertIn('href="https://portal.example.test/account?from=mission#network"', account)
+        self.assertNotIn('/manage', account)
+        for text in ('Alice', 'Mission', '账号与安全', '我的设备', '标签管理', '命令行与 AI',
+                     'data-sound-toggle', 'data-motion-toggle', '只退出 Mission，其他网站已有的登录不受影响。'):
+            self.assertIn(text, account)
+        self.assertEqual(account.count('action="/logout"'), 1)
+
+    def test_menu_uses_the_signed_in_login_name_only_if_the_display_name_is_missing(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE accounts SET name=''")
+        self.login()
+        self.assertIn('aria-label="账号菜单，alice，', self.client.get('/mine').text)
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE accounts SET username=''")
+        self.assertIn('aria-label="账号菜单，已登录成员，', self.client.get('/mine').text)
+
+    def test_configured_compute_link_and_public_header(self):
+        self.site(stargateOrigin='https://compute.example.test/')
+        for path in ('/cli', '/auth/return', '/mine'):
+            with self.subTest(path=path):
+                page = self.client.get(path).text
+                self.assertIn('回主站', page)
+                self.assertIn('class="top-login"', page)
+                for private in ('Alice', 'site-menu', 'me-menu', 'compute.example.test', '我的设备'):
+                    self.assertNotIn(private, page)
+        self.login()
+        page = self.client.get('/mine').text
+        self.assertIn('href="https://compute.example.test/"', page)
+        self.assertNotIn('#amax', page)
+        self.assertEqual(page.count('data-portal-return'), 4)
+        self.assertNotIn('compute.example.test/?', page)
+
+    def test_portal_resume_is_public_but_only_the_destination_grants_access(self):
+        for logged_in in (False, True):
+            if logged_in:
+                self.login()
+            with self.subTest(logged_in=logged_in):
+                response = self.client.get('/resume?next=https://other.example.test&task=42')
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.cache_control.no_store)
+                self.assertIn('data-return="resume"', response.text)
+                self.assertIn('id="home" href="/"', response.text)
+                for text in ('other.example.test', 'task=42', 'Alice', 'me-menu', '/auth/login'):
+                    self.assertNotIn(text, response.text)
+        self.assertEqual(self.client.get('/tasks/42').status_code, 404)
+        with self.client.session_transaction() as state:
+            csrf = state['csrf']
+        self.assertEqual(self.client.post('/resume', data={'csrf': csrf}).status_code, 405)
+
+    def test_portal_resume_after_revocation_does_not_skip_login(self):
+        self.login()
+        with sqlite3.connect(self.path) as db:
+            db.execute('UPDATE identity_access SET allowed=0')
+        self.assertIn('data-return="resume"', self.client.get('/resume').text)
+        self.assertIn('data-return="login"', self.client.get('/mine').text)
+        self.assertEqual(self.login().status_code, 403)
+        self.assertEqual(self.client.get('/auth/return').status_code, 401)
+
+    def logout(self):
+        with self.client.session_transaction() as state:
+            csrf = state['csrf']
+        return self.client.post('/logout', data={'csrf': csrf})
+
+    def test_logout_goes_directly_to_signed_out_without_restarting_login(self):
+        self.login()
+        accounts = self.app.extensions['team_accounts']
+        browser = self.client.get_cookie('mission_session').value
+        _, cli = accounts.cli_login('member')
+        _, other = accounts.oidc_login({'team_id': 'member', 'portal_pk': 10})
+        response = self.logout()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.location, '/signed-out')
+        self.assertIsNone(self.client.get_cookie('mission_session'))
+        self.assertIsNone(accounts.principal(browser))
+        self.assertTrue(accounts.principal(cli))
+        self.assertTrue(accounts.principal(other))
+        for _ in range(2):
+            page = self.client.get(response.location)
+            self.assertEqual(page.status_code, 200)
+            self.assertTrue(page.cache_control.no_store)
+            for label in ('已退出 Mission', '其他网站已有的登录不受影响。', '重新登录', '回主站',
+                          'href="/auth/login"', 'href="https://portal.example.test/"'):
+                self.assertIn(label, page.text)
+            for private in ('login-return.js', 'Alice', 'site-menu', 'alerts.js'):
+                self.assertNotIn(private, page.text)
+        self.assertEqual(self.client.get('/api/v1/me').status_code, 401)
+        self.assertIn('login-return.js', self.client.get('/?cal=week').text)
+        self.assertIn('login-return.js', self.client.get('/').text)
+        self.login()
+        self.assertEqual(self.client.get('/signed-out').location, '/')
+        self.assertIn('class="me-menu"', self.client.get('/').text)
+
+    def test_failed_logout_cannot_report_success(self):
+        self.login()
+        self.assertEqual(self.client.post('/logout', data={'csrf': 'wrong'}).status_code, 400)
+        with patch.object(self.app.extensions['team_accounts'], 'logout', side_effect=sqlite3.OperationalError):
+            failure = self.logout()
+        self.assertEqual(failure.status_code, 503)
+        self.assertIn('暂时无法确认退出结果', failure.text)
+        self.assertNotIn('已退出 Mission', failure.text)
+        self.assertNotIn('data-retry-read', failure.text)
+        self.assertIn('class="me-menu"', self.client.get('/').text)
+        self.assertEqual(self.client.get('/signed-out').location, '/')
+        self.assertEqual(self.client.get('/logout').status_code, 405)
+        self.assertIn('login-return.js', self.app.test_client().get('/').text)
 
     def test_more_web_views_resume_but_files_and_machine_endpoints_do_not(self):
         for path in ('/tasks/archive?q=word', '/tasks/trash', '/tasks/7/edit', '/talk/4', '/talk/new?task=7',
@@ -241,6 +375,7 @@ class LoginReturnTest(unittest.TestCase):
         self.assertEqual(failure.status_code, 503)
         self.assertNotIn('internal-marker', failure.text)
         self.assertNotIn('old-code', failure.text)
+        self.assertNotIn('data-retry-read', failure.text)
         self.assertIn('href="/auth/login"', failure.text)
         self.login()
         with sqlite3.connect(self.path) as db:
@@ -249,6 +384,7 @@ class LoginReturnTest(unittest.TestCase):
         self.assertEqual(error.status_code, 503)
         self.assertIn('暂时无法确认账号状态', error.text)
         self.assertIn('重试', error.text)
+        self.assertIn('data-retry-read', error.text)
         self.assertNotIn('login-return.js', error.text)
         api = self.client.get('/api/v1/me')
         self.assertEqual(api.status_code, 503)
@@ -259,6 +395,7 @@ class LoginReturnTest(unittest.TestCase):
         failed = self.client.post('/cli', data={'csrf': csrf})
         self.assertEqual(failed.status_code, 503)
         self.assertIn('href="/cli#login"', failed.text)
+        self.assertNotIn('data-retry-read', failed.text)
         self.assertNotIn('textarea readonly', failed.text)
 
 
