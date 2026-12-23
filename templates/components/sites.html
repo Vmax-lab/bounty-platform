@@ -3,14 +3,14 @@
 href="{{ portal_home }}account?from=mission{{ fragment }}" data-portal-return referrerpolicy="no-referrer"
 {%- endmacro %}
 
-{# 头像里的三扇窗：同一个清晨，每扇是远、中、近三层剪纸，打开时一层层立起来 #}
-{% macro scene(view) %}<span class="scene">{% for layer in (1, 2, 3) %}<img src="{{ url_for('static', filename='places.svg') }}#{{ view }}-{{ layer }}" alt="" draggable="false" decoding="async" fetchpriority="low">{% endfor %}</span>{% endmacro %}
+{# 头像里的三扇窗：和主站同一片清晨，天地、升空的尾迹、亮灯的木屋 #}
+{% macro scene(view) %}<span class="scene"><img src="{{ url_for('static', filename='place-' ~ view ~ '.webp') }}" alt="" draggable="false" decoding="async" fetchpriority="low"></span>{% endmacro %}
 
 {% macro site_windows() %}
 <nav class="places" aria-label="站点">
   <a class="place" data-view="home" href="{{ portal_home }}?from=mission" referrerpolicy="no-referrer">{{ scene('home') }}<span class="place-words"><b>J4RV1S 主站</b><small>账号和其他服务</small></span></a>
   <a class="place" data-view="orbit" {% if stargate_home %}href="{{ stargate_home }}" referrerpolicy="no-referrer"{% else %}{{ account_target('#amax') }}{% endif %}>{{ scene('orbit') }}<span class="place-words"><b>STARGATE</b><small>算力与任务{% if not stargate_home %} · 经主站{% endif %}</small></span></a>
-  <button type="button" class="place" data-view="trail" aria-current="page" data-close>{{ scene('trail') }}<em>当前</em><span class="place-words"><b>Mission</b><small>团队协作</small></span></button>
+  <button type="button" class="place" data-view="house" aria-current="page" data-close>{{ scene('house') }}<em>当前</em><span class="place-words"><b>Mission</b><small>团队协作</small></span></button>
 </nav>
 {% endmacro %}
 

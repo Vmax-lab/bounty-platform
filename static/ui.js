@@ -130,7 +130,7 @@
     view.animate(inside, time);
     walk.animate({ opacity: [0, 1] }, { duration: 70 });
     [...view.children].forEach((sheet, depth) => sheet.animate(
-      [{ transform: getComputedStyle(scene.children[depth]).transform }, { transform: `translateY(${depth * 4}%) scale(${1.03 + depth * .1})` }],
+      [{ transform: getComputedStyle(scene.children[depth]).transform }, { transform: 'none' }],
       { duration: 1400, easing: 'cubic-bezier(.2,.6,.2,1)', fill: 'forwards' }));
     const go = setTimeout(() => { location.href = link.href; }, 380);
     function stay(press) {
