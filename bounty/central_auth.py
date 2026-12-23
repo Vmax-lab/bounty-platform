@@ -292,7 +292,8 @@ def install(app, accounts_path, config_path):
             g.user = profile(g.identity) if g.identity else None
             g.logout_together = bool(g.user and one_sign_out and is_linked)
             # Keep the original GET in the address bar until its fragment can be saved.
-            if not g.user and request.method == 'GET' and request.accept_mimetypes.best != 'application/json' and not request.is_json:
+            # Only a browser has one to save. Anything else gets the plain redirect to sign-in.
+            if not g.user and request.method == 'GET' and 'text/html' in request.accept_mimetypes and request.accept_mimetypes.best != 'application/json' and not request.is_json:
                 cli = request.endpoint == 'mission_cli.access' and request.args.get('login') == '1'
                 if cli or request.endpoint in _READ_PAGES:
                     return render_template('login_return.html', action='login')

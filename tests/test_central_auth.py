@@ -98,6 +98,7 @@ class LoginReturnTest(unittest.TestCase):
         self.app = create_app(dict(TESTING=True, DATA_DIR=str(root / 'business'), SECRET_KEY='fixture',
                                    TEAM_ACCOUNTS_DATABASE=str(self.path), TEAM_IDENTITY_CONFIG=str(config)))
         self.client = self.app.test_client()
+        self.client.environ_base['HTTP_ACCEPT'] = 'text/html,application/xhtml+xml,*/*;q=0.8'  # As a browser sends it.
         self.provider = self.app.extensions['authlib.integrations.flask_client'].central
 
     def login(self, sid='fixture-sid'):
@@ -107,6 +108,14 @@ class LoginReturnTest(unittest.TestCase):
         with patch.object(self.provider, 'authorize_access_token',
                           return_value={'id_token': 'synthetic', 'userinfo': {'team_id': 'member', 'portal_pk': 10, 'sid': sid, 'auth_time': int(time.time())}}):
             return self.client.get('/auth/callback')
+
+    def test_visitors_that_are_not_browsers_are_redirected_to_sign_in(self):
+        # deploy/release.py asks for these pages the same way before it opens a new version.
+        client = self.app.test_client()
+        for path in ('/', '/tasks/1', '/honors'):
+            with self.subTest(path=path):
+                response = client.get(path)
+                self.assertEqual((response.status_code, response.location), (302, '/auth/login'))
 
     def test_protected_pages_keep_the_browser_at_the_original_url_until_login(self):
         for path in ('/tasks/42?view=talk', '/?status=open&cal=month&who=7', '/mine?view=wrap'):
@@ -305,7 +314,7 @@ class LoginReturnTest(unittest.TestCase):
         self.assertIn('class="me-menu"', self.client.get('/').text)
         self.assertEqual(self.client.get('/signed-out').location, '/')
         self.assertEqual(self.client.get('/logout').status_code, 405)
-        self.assertIn('login-return.js', self.app.test_client().get('/').text)
+        self.assertIn('login-return.js', self.app.test_client().get('/', headers={'Accept': 'text/html'}).text)
 
     def test_more_web_views_resume_but_files_and_machine_endpoints_do_not(self):
         for path in ('/tasks/archive?q=word', '/tasks/trash', '/tasks/7/edit', '/talk/4', '/talk/new?task=7',
