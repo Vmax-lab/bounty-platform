@@ -94,18 +94,13 @@ img,svg{max-width:100%}
 .me-menu>:nth-child(3){--n:1}.me-menu>:nth-child(4){--n:2}.me-menu>:nth-child(5){--n:3}.me-menu>:nth-child(6){--n:4}.me-menu>:nth-child(7){--n:5}.me-menu>:nth-child(n+8){--n:6}
 .me-box:not([open]) .me-menu>:not(.places){translate:0 24px;opacity:0;transition:translate 200ms ease-in,opacity 60ms linear}
 .me-box .scene img{transition:transform 900ms cubic-bezier(.16,.8,.2,1)}
-.me-box .scene img:nth-child(2){transition-duration:760ms}.me-box .scene img:nth-child(3){transition-duration:640ms}
 .me-box:not([open]) .scene img{transition-duration:220ms}
-.me-box:not([open]) .scene img:nth-child(1){transform:translateY(5%) scale(1.06)}
-.me-box:not([open]) .scene img:nth-child(2){transform:translateY(26%)}
-.me-box:not([open]) .scene img:nth-child(3){transform:translateY(52%)}
+.me-box:not([open]) .scene img{transform:translateY(5%) scale(1.09)}
 .place :is(.place-words,em){transition:transform 420ms var(--arrive),opacity 220ms ease-out 140ms}
 .me-box:not([open]) .place :is(.place-words,em){opacity:0;transition:opacity 60ms linear}
-.place::after{content:"";position:absolute;inset:0;background:#141A36;opacity:0;pointer-events:none;transition:opacity 260ms ease-out}
+.place::after{content:"";position:absolute;inset:0;z-index:1;background:#05070D;opacity:0;pointer-events:none;transition:opacity 260ms ease-out}
 @media(hover:hover){
-  .me-box .place:hover .scene img:nth-child(1){transform:scale(1.03)}
-  .me-box .place:hover .scene img:nth-child(2){transform:translateY(-2%) scale(1.04)}
-  .me-box .place:hover .scene img:nth-child(3){transform:translateY(-4%) scale(1.06)}
+  .me-box .place:hover .scene img{transform:scale(1.06)}
   .place:hover .place-words{transform:translateY(-3px)}
   .places:has(.place:hover) .place:not(:hover)::after{opacity:.28}
 }
@@ -126,20 +121,22 @@ img,svg{max-width:100%}
 .me-menu form{display:block;margin-top:6px;padding-top:6px;border-top:1px solid var(--line)}
 .me-out{color:var(--sub)}
 
-/* 头像里的站点：三扇剪纸窗，主站宽一扇在上，STARGATE 和 Mission 并排在下 */
+/* 头像里的站点：三扇窗，主站宽一扇在上，STARGATE 和 Mission 并排在下 */
 .places{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:4px}
-.place{position:relative;display:flex;align-items:flex-end;height:112px;padding:0 14px 11px;border:0;border-radius:12px;overflow:hidden;background:#1F2A55;color:#fff;text-align:left;cursor:pointer;-webkit-user-select:none;user-select:none}
+.place{position:relative;display:flex;align-items:flex-end;height:112px;padding:0 14px 11px;border:0;border-radius:12px;overflow:hidden;background:#0D111D;color:#fff;text-align:left;cursor:pointer;-webkit-user-select:none;user-select:none}
 .place:first-child{grid-column:1/-1;height:150px;padding:0 16px 13px}
 .scene{position:absolute;inset:-7% -4%}
-.scene img{position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:cover;object-position:50% 100%}
-.place-words{position:relative;min-width:0;line-height:1.4}
+.scene img{position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:cover;object-position:50% 60%}
+.place[data-view=orbit] img{object-position:30% 30%}.place[data-view=house] img{object-position:50% 74%}
+.place::before{content:"";position:absolute;inset:0;z-index:1;background:linear-gradient(#05070d00 40%,#05070db8);pointer-events:none}
+.place-words{position:relative;z-index:1;min-width:0;line-height:1.4}
 .place-words b{display:block;font-size:15px;font-weight:800}
 .place:first-child b{font-size:18px}
 .place-words small{display:block;font-size:12.5px;color:#E6E8F2}
-.place em{position:absolute;top:10px;left:10px;padding:0 9px;border-radius:999px;background:var(--paper);color:var(--ink);font:700 12px/22px var(--sans)}
+.place em{position:absolute;z-index:1;top:10px;left:10px;padding:0 9px;border-radius:999px;background:var(--paper);color:var(--ink);font:700 12px/22px var(--sans)}
 .place:focus-visible{outline:3px solid #fff;outline-offset:-5px}
 /* 走进那幅画：它长到铺满，下一页接上 */
-.walk{position:fixed;inset:0;z-index:120;overflow:hidden;background:#1F2A55;transform-origin:0 0;cursor:pointer}
+.walk{position:fixed;inset:0;z-index:120;overflow:hidden;background:#0D111D;transform-origin:0 0;cursor:pointer}
 .walk .scene{inset:auto;transform-origin:50% 100%}
 .walk p{position:absolute;left:var(--gutter);bottom:40px;font-size:20px;font-weight:800;color:#fff;animation:walk-slow 400ms 1.6s var(--arrive) backwards}
 .walk small{display:block;margin-top:4px;font-size:13.5px;font-weight:400;color:#E6E8F2}
