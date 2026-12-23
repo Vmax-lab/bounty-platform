@@ -1,6 +1,9 @@
 {% from 'components/icon.html' import icon %}
 {% from 'components/sites.html' import site_windows, account_target, site_logo, top_out, state with context %}
 {% from 'components/ui.html' import ava %}
+{% from 'components/doors.html' import doors %}
+{# 从主站走进来：先画主站最后那一帧（纸门），样式表排在它后面，慢网下也不会先白一下。 #}
+{% set arriving = request.endpoint == 'index' and request.args.get('from') == 'home' %}
 <!doctype html>
 <html lang="zh-CN" data-motion="on" data-tz="{{ g.get('tz_name', '') }}">
 <head>
@@ -26,6 +29,7 @@
       }
     } catch (e) {}
   </script>
+  {% set sheets %}
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='board.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='talk.css') }}">
@@ -34,9 +38,11 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='work.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='pages.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='art.css') }}">
-  <script type="application/json" id="block-data">{{ block_data|tojson }}</script>
   {% if request.blueprint == 'library' or request.endpoint == 'detail' %}<link rel="stylesheet" href="{{ url_for('static', filename='library.css') }}">{% endif %}
   {% if request.endpoint in ('index', 'project', 'mine', 'detail', 'archive.board', 'big_list') %}<link rel="stylesheet" href="{{ url_for('static', filename='projects.css') }}">{% endif %}
+  {% endset %}
+  {% if not arriving %}{{ sheets }}{% endif %}
+  <script type="application/json" id="block-data">{{ block_data|tojson }}</script>
   <script src="{{ url_for('static', filename='ui.js') }}" defer></script>
   {% if g.user and portal_home %}<script src="{{ url_for('static', filename='login-return.js') }}" data-return="remember" defer></script>{% endif %}
   <script src="{{ url_for('static', filename='iso.js') }}" defer></script>
@@ -46,6 +52,7 @@
   {% block scripts %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
+  {% if arriving %}{{ doors() }}{{ sheets }}{% endif %}
   <a class="skip" href="#main">跳到正文</a>
   {% if g.user %}
   {% set here = request.endpoint or '' %}

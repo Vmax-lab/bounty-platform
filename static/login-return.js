@@ -4,7 +4,7 @@
   // A login can happen during a portal visit. Each trip consumes only its own target.
   const key = action === 'remember' || action === 'resume' ? 'mission.portal.return' : 'mission.login.return';
   const pages = [
-    [/^\/$/, 'q tag category project status effort place medal unlock scope cal need mine page date who'],
+    [/^\/$/, 'from q tag category project status effort place medal unlock scope cal need mine page date who'],
     [/^\/tasks\/\d+$/, 'view all split'],
     [/^\/mine$/, 'view'],
     [/^\/project$/, 'name view who'],

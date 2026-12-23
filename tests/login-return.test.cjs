@@ -68,7 +68,7 @@ test('only known reading views and anchors are restored', () => {
 test('resume a document, filters, notes, posts and the CLI approval step only', () => {
   const t = tab();
   for (const [requested, expected = requested] of [
-    ['/library/2?rev=3#who'], ['/library/asks/4#q5'],
+    ['/?from=home'], ['/library/2?rev=3#who'], ['/library/asks/4#q5'],
     ['/library?where=author:one&where=tag:two&view=table#lib-asked'],
     ['/tasks/archive?kind=team&scope=mine'], ['/tasks/42/edit'], ['/notes/u/3?before=5#n2'],
     ['/team/work/4?period=week#w-tasks'], ['/talk/9#p54'], ['/project?name=book#who'],
