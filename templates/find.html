@@ -10,11 +10,8 @@
   <script src="{{ url_for('static', filename='calendar.js') }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 {% set names = {'all': '全部', 'open': '缺人的' if cal else '能接的', 'active': '在做的', 'review': '等验收', 'done': '做完的'} %}
-<div class="wrap m">
-  <a class="back" href="{{ url_for('index') }}">{{ icon('back') }}发现</a>
-  <header class="find-head"><h1>找任务</h1>
-    <nav class="timeseg layout-switch" aria-label="怎么排"><a href="{{ page_url(cal='', date='', mine='', who='', page='') if status != 'open' else page_url(cal='', date='', mine='', who='', page='', status='open') }}"{% if not cal %} aria-current="true"{% endif %}>{{ icon('list') }}列表</a><a href="{{ page_url(cal=cal or 'month', page='') }}"{% if cal %} aria-current="true"{% endif %}>{{ icon('calendar') }}日历</a></nav>
-    <nav class="timeseg" aria-label="看哪些">{% for key in names if key != 'all' or cal or status == 'all' %}<a href="{{ page_url(status=key, page='') }}"{% if status == key %} aria-current="true"{% endif %}>{{ names[key] }}{% if not cal and key != 'all' %} <span class="num">{{ counts.get(key, 0) }}</span>{% endif %}</a>{% endfor %}</nav></header>
+{% macro which() %}<nav class="timeseg" aria-label="看哪些">{% for key in names if key != 'all' or cal or status == 'all' %}<a href="{{ page_url(status=key, page='') }}"{% if status == key %} aria-current="true"{% endif %}>{{ names[key] }}{% if not cal and key != 'all' %} <span class="num">{{ counts.get(key, 0) }}</span>{% endif %}</a>{% endfor %}</nav>{% endmacro %}
+{% macro narrow_down() %}
   <form class="frow" method="get" action="{{ url_for('index') }}" role="search">
     {% for name in ('tag', 'medal', 'unlock', 'scope') + (('cal', 'date', 'mine', 'who') if cal else ()) %}{% if request.args.get(name) %}<input type="hidden" name="{{ name }}" value="{{ request.args.get(name) }}">{% endif %}{% endfor %}<input type="hidden" name="status" value="{{ status }}">
     <label class="search">{{ icon('search') }}<input type="search" name="q" value="{{ query }}" placeholder="搜标题或说明" aria-label="搜索任务"></label>
@@ -26,11 +23,21 @@
   <div class="chips find-tags">
     {% for name in top_tags %}<a class="chip" href="{{ page_url(tag='' if tag == name else name, page='') }}"{% if tag == name %} aria-current="true"{% endif %}>#{{ name }}</a>{% endfor %}
     {% if tag and tag not in top_tags %}<a class="chip" aria-current="true" href="{{ page_url(tag='', page='') }}">#{{ tag }}</a>{% endif %}
-    {% if cal %}<a class="chip" href="{{ page_url(mine='' if mine else '1') }}"{% if mine %} aria-current="true"{% endif %}>和我有关</a>
-    {% if unlock or medal_filter %}<span class="find-note">按勋章筛只在列表里有用</span>{% endif %}
-    {% else %}<a class="chip" href="{{ page_url(unlock='' if unlock else '1', page='') }}"{% if unlock %} aria-current="true"{% endif %}>能拿新勋章</a>{% endif %}
+    {% if cal and (unlock or medal_filter) %}<span class="find-note">按勋章筛只在列表里有用</span>{% endif %}
+    {% if not cal %}<a class="chip" href="{{ page_url(unlock='' if unlock else '1', page='') }}"{% if unlock %} aria-current="true"{% endif %}>能拿新勋章</a>{% endif %}
     {% if medal_filter and not cal %}<a class="chip" aria-current="true" href="{{ page_url(medal='', page='') }}">{{ medal(medal_filter) }}能拿「{{ medals[medal_filter].name }}」</a>{% endif %}
   </div>
+{% endmacro %}
+<div class="wrap m">
+  <a class="back" href="{{ url_for('index') }}">{{ icon('back') }}发现</a>
+  <header class="find-head"><h1>找任务</h1>
+    <nav class="timeseg layout-switch" aria-label="怎么排"><a href="{{ page_url(cal='', date='', mine='', who='', page='', status=status) }}"{% if not cal %} aria-current="true"{% endif %}>{{ icon('list') }}列表</a><a href="{{ page_url(cal=cal or 'month', page='') }}"{% if cal %} aria-current="true"{% endif %}>{{ icon('calendar') }}日历</a></nav>
+    {% if cal %}{% set picked = [names[status] if status != 'all', project, places.get(place), effort_labels.get(effort), '#' ~ tag if tag, '「' ~ query ~ '」' if query]|select|list %}
+    <a class="chip find-mine" href="{{ page_url(mine='' if mine else '1') }}"{% if mine %} aria-current="true"{% endif %}>和我有关</a>
+    <details class="find-more"><summary><span>筛选</span>{% if picked %}<b>{{ picked|join('、') }}</b>{% endif %}{{ icon('down') }}</summary>
+      <div class="find-box">{{ which() }}{{ narrow_down() }}{% if picked %}<a class="find-clear" href="{{ page_url(status='', project='', place='', effort='', tag='', q='', page='') }}">清除筛选</a>{% endif %}</div></details></header>
+    {% else %}{{ which() }}</header>
+{{ narrow_down() }}{% endif %}
   {% if cal %}{{ calendar() }}
   {% elif results %}
   {% for p in results %}

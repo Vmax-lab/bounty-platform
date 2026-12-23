@@ -48,9 +48,11 @@ class CalendarPeople(Board):
             self.move(car, at, 2)
         self.move(arm, '2026-12-19T02:00:00+00:00', 2, 3)
         self.move(arm, '2026-07-01T02:00:00+00:00', 2)                                # 太早的不带
-        self.assertEqual(self.person(self.crew(), 2)['days'], [dict(date='2026-12-19', n=3, project='小车')])
+        two = self.person(self.crew(), 2)
+        colors = {task['project']: task['hue'] for task in two['tasks']}               # 进展的点和任务同色
+        self.assertEqual(two['days'], [dict(date='2026-12-19', n=3, project='小车', hue=colors['小车'])])
         only = self.crew('project=机械臂')
-        self.assertEqual((self.ids(self.person(only, 2)['tasks']), self.person(only, 2)['days']), ([arm], [dict(date='2026-12-19', n=1, project='机械臂')]))
+        self.assertEqual((self.ids(self.person(only, 2)['tasks']), self.person(only, 2)['days']), ([arm], [dict(date='2026-12-19', n=1, project='机械臂', hue=colors['机械臂'])]))
         self.assertEqual(sorted(self.ids(self.crew('place=onsite')['people'])), [2, 3])
         self.assertEqual(self.crew('status=done')['people'], [])
 

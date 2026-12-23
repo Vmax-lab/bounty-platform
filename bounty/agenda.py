@@ -7,6 +7,7 @@ from .db import roster
 from .service import InvalidAction, STATUSES, TEAM_TZ, now, zone
 
 TRAIL = 120   # 每个人的进展往回看这么多天
+HUES = ('#F39800', '#2866B1', '#00A27A', '#00AEE0', '#7A5FB5', '#1B1D2A', '#9C6B3F', '#A9AEBD')   # 红色只留给过期，黄色只留给今天
 PILE = 60   # 过期的和做完的，各列最近这么多件，其余只给件数
 # 随大任务归组；大任务结项时没人接的分工不再需要做
 NEEDED = "r.deleted_at IS NULL AND NOT (t.parent_id IS NOT NULL AND r.status='done' AND t.status='open')"
@@ -53,7 +54,7 @@ def only_mine(args, viewer, clauses, values):
         raise InvalidAction('mine 请填写 1 或 0。')
 
 
-def calendar(db, viewer, args, filters, *, default_tz, at):
+def calendar(db, viewer, args, filters, *, default_tz, at, hue=None):
     clauses, values, limit, offset = filters
     tz, today = where(args, default_tz, at)
     view, day = args.get('view', 'week'), args.get('date', today)
@@ -88,6 +89,7 @@ def calendar(db, viewer, args, filters, *, default_tz, at):
     if page:
         people = teams.members_by_task(db, list(page))
         tags = discover.tags_by_task(db, list(page))
+        colors = paints(db, viewer, hue) if hue else None
         for row in db.execute(f"""SELECT t.id,t.title,t.brief,t.kind,t.parent_id,t.status,t.deadline,t.place,
                 t.importance,t.urgency,t.owner_id,u.name owner_name,r.project,r.private,
                 CASE WHEN t.parent_id IS NOT NULL THEN r.title END big_title
@@ -95,9 +97,25 @@ def calendar(db, viewer, args, filters, *, default_tz, at):
             WHERE t.id IN ({','.join('?' * len(page))})""", list(page)):
             tid = row['id']
             page[tid].update(row, members=people[tid], tags=tags[tid], private=bool(row['private']))
+            if colors:   # 颜色只给网页，命令行的结果不变
+                page[tid]['hue'] = colors.get(row['project'], HUES[-1])
     return dict(view=view, date=day, today=today, tz=str(tz), start=start.isoformat(), end=end.isoformat(),
                 days=list(days.values()), items=list(page.values()), total=total, limit=limit, offset=offset,
                 next_offset=offset + len(page) if offset + len(page) < total else None)
+
+
+def paints(db, viewer, hue):
+    """这个人看得到的项目各用什么颜色：日历的每一页都一样，换筛选、翻月也不变。
+
+    先用项目自己的颜色，撞了就换一种没用过的；事多的项目先挑。
+    """
+    found = {}
+    for row in db.execute(f"""SELECT r.project FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
+            WHERE t.deleted_at IS NULL AND r.deleted_at IS NULL AND {private.see(db, viewer)} GROUP BY r.project ORDER BY COUNT(*) DESC,MIN(r.id)"""):
+        name = row['project']
+        own, free = hue(name), [color for color in HUES if color not in found.values()]
+        found[name] = own if own in free else free[0] if free else HUES[len(found) % len(HUES)]
+    return found
 
 
 def flow(db, viewer, args, filters, *, default_tz, at, hue):
@@ -124,7 +142,7 @@ def flow(db, viewer, args, filters, *, default_tz, at, hue):
     if who and not db.execute('SELECT 1 FROM users WHERE id=?', (who,)).fetchone():
         raise InvalidAction('没有这位成员。')
     own = {row[0] for row in db.execute('SELECT task_id FROM task_members WHERE user_id=?', (who,))} if who else ()
-    roots, shares = [], {}
+    colors, roots, shares = paints(db, viewer, hue), [], {}
     for row in db.execute(f"""SELECT t.id,t.parent_id,t.title,t.brief,t.kind,t.status,t.importance,t.urgency,t.deadline,
                 t.created_at,r.project,r.private,({' AND '.join(clauses)}) hit,
                 CASE WHEN t.status='done' THEN
@@ -146,24 +164,24 @@ def flow(db, viewer, args, filters, *, default_tz, at, hue):
         start, end = local(row['created_at']).date().isoformat(), local(row['deadline']).date().isoformat()
         expired = archive.is_expired(row, at)
         brief = dict(id=row['id'], title=row['title'], brief=row['brief'], kind=row['kind'], status=row['status'], project=row['project'],
-                     private=bool(row['private']), hue=hue(row['project']))
+                     private=bool(row['private']), hue=colors[row['project']])
         if end >= day and (start <= month_end if day < today else row['status'] != 'done' and not expired):
             tasks.append(dict(brief, importance=row['importance'], urgency=row['urgency'], start=start, end=end,
                               local_deadline=local(row['deadline']).isoformat(), overdue=expired, shares=mine))
         if expired and day == today:
-            late.append(dict(brief, end=end))
+            late.append(dict(brief, end=end, overdue=True))
         if row['finished']:
             finished = local(row['finished']).date().isoformat()
             if first.isoformat() <= finished <= month_end:
                 done.append((row['finished'], dict(brief, done=finished)))
     late.reverse()
     done = [item for _, item in sorted(done, key=lambda pair: pair[0], reverse=True)]
-    page = tasks[:limit]
-    people = teams.members_by_task(db, [task['id'] for task in page])
-    for task in page:
-        task['members'] = [dict(id=person['id'], name=person['name']) for person in people[task['id']]]
-    return dict(today=today, date=day, tz=str(tz), tasks=page, tasks_total=len(tasks), late=late[:PILE], late_total=len(late),
-                done=done[:PILE], done_total=len(done))
+    page = dict(tasks=tasks[:limit], late=late[:PILE], done=done[:PILE])
+    people = teams.members_by_task(db, list({task['id'] for listed in page.values() for task in listed}))
+    for listed in page.values():
+        for task in listed:
+            task['members'] = [dict(id=person['id'], name=person['name']) for person in people[task['id']]]
+    return dict(page, today=today, date=day, tz=str(tz), tasks_total=len(tasks), late_total=len(late), done_total=len(done))
 
 
 def crew(db, viewer, args, filters, *, default_tz, at, hue):
@@ -179,7 +197,7 @@ def crew(db, viewer, args, filters, *, default_tz, at, hue):
         return datetime.fromisoformat(text).astimezone(tz).date().isoformat()
 
     db.execute('BEGIN')
-    seen, tasks, done = private.see(db, viewer), {}, []
+    seen, colors, tasks, done = private.see(db, viewer), paints(db, viewer, hue), {}, []
     for row in db.execute(f"""SELECT t.id,t.title,t.brief,t.kind,t.status,t.deadline,r.project,r.private,
                 CASE WHEN t.status='done' THEN (SELECT MAX(e.created_at) FROM events e WHERE e.task_id=t.id AND e.kind='accept') END finished,
                 (SELECT COUNT(*) FROM tasks c WHERE c.parent_id=t.id AND c.deleted_at IS NULL) shares
@@ -187,7 +205,7 @@ def crew(db, viewer, args, filters, *, default_tz, at, hue):
             WHERE {' AND '.join([*clauses, NEEDED, seen])} ORDER BY t.deadline,t.id""", values):
         if row['status'] != 'done':
             tasks[row['id']] = dict(id=row['id'], title=row['title'], brief=row['brief'], kind=row['kind'], status=row['status'], project=row['project'],
-                                    private=bool(row['private']), hue=hue(row['project']), end=local(row['deadline']),
+                                    private=bool(row['private']), hue=colors[row['project']], end=local(row['deadline']),
                                     overdue=archive.is_expired(row, at), shares=row['shares'])
         elif row['finished'] and local(row['finished'])[:7] == today[:7]:
             done.append(row['id'])
@@ -214,8 +232,9 @@ def crew(db, viewer, args, filters, *, default_tz, at, hue):
             count = moves.setdefault(row['user_id'], {}).setdefault(day, {})
             count[row['project']] = count.get(row['project'], 0) + 1
     for uid, days in moves.items():
-        everyone[uid]['days'] = [dict(date=day, n=sum(count.values()), project=max(count, key=lambda name: (count[name], name or '')))
-                                 for day, count in sorted(days.items())]
+        for day, count in sorted(days.items()):
+            most = max(count, key=lambda name: (count[name], name or ''))
+            everyone[uid]['days'].append(dict(date=day, n=sum(count.values()), project=most, hue=colors.get(most, HUES[-1])))
     for person in everyone.values():
         person['tasks'].sort(key=lambda task: (task['end'], task['id']))
     order = sorted(everyone.values(), key=lambda person: (person['id'] != viewer, -len(person['tasks']), person['name'], person['id']))
