@@ -75,9 +75,9 @@
     location.reload();
   });
 
-  /* ---------- 顶栏菜单、表格的筛选、回收站的更多 ---------- */
+  /* ---------- 顶栏菜单、表格和日历的筛选、回收站的更多 ---------- */
   const headerMenus = [...document.querySelectorAll('.me-box')];
-  const menus = [...headerMenus, ...document.querySelectorAll('.facet,.row-more')];
+  const menus = [...headerMenus, ...document.querySelectorAll('.facet,.row-more,.find-more')];
   if (menus.length) {
     function dismiss(menu) {
       menu.open = false;

@@ -328,7 +328,9 @@ def task_filters(at, *, calendar=False, default_limit='50'):
 
 @api.get('/tasks/calendar')
 def task_calendar():
-    return dated(agenda.calendar, TEAM_TZ if request.blueprint == api.name else g.tz)
+    if request.blueprint == api.name:
+        return dated(agenda.calendar, TEAM_TZ)
+    return dated(agenda.calendar, g.tz, hue=project_hue)
 
 
 def project_hue(project):
@@ -337,7 +339,7 @@ def project_hue(project):
 
 def task_flow():
     """网页日历的月视图，只给浏览器会话。"""
-    return dated(agenda.flow, g.tz, default_limit='24', hue=project_hue)
+    return dated(agenda.flow, g.tz, default_limit='100', hue=project_hue)
 
 
 def task_crew():

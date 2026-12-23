@@ -14,6 +14,6 @@
   </div>
   <div class="cal-body" data-body aria-busy="true"></div>
   <noscript><p class="empty panel"><b>日历要打开脚本才能看</b><a class="btn btn-line btn-sm" href="{{ page_url(cal='', date='', mine='', status=status) }}">换成列表</a></p></noscript>
-  <template data-parts>{% for key in medals %}<i data-part="{{ key }}">{{ medal(key) }}</i>{% endfor %}{% for key in statuses %}<i data-part="{{ key }}">{{ wave(key) }}</i>{% endfor %}{% for key in ('lock', 'arrow', 'back', 'close') %}<i data-part="{{ key }}">{{ icon(key) }}</i>{% endfor %}</template>
+  <template data-parts>{% for key in medals %}<i data-part="{{ key }}">{{ medal(key) }}</i>{% endfor %}{% for key in statuses %}<i data-part="{{ key }}">{{ wave(key) }}</i>{% endfor %}{% for key in ('lock', 'arrow', 'back', 'down', 'close') %}<i data-part="{{ key }}">{{ icon(key) }}</i>{% endfor %}</template>
 </section>
 {%- endmacro %}
