@@ -1,6 +1,6 @@
 {% from 'components/icon.html' import icon %}
-{% from 'components/sites.html' import sites, account_target, top_out, state with context %}
-{% from 'components/ui.html' import logo, wordmark, ava %}
+{% from 'components/sites.html' import site_windows, account_target, site_logo, top_out, state with context %}
+{% from 'components/ui.html' import ava %}
 <!doctype html>
 <html lang="zh-CN" data-motion="on" data-tz="{{ g.get('tz_name', '') }}">
 <head>
@@ -57,8 +57,7 @@
   {% else %}{% set section = '' %}{% endif %}
   <header class="top">
     <div class="top-in">
-      {% if portal_home %}{{ sites() }}{% endif %}
-      <a class="logo" href="{{ url_for('index') }}" aria-label="{{ 'Mission' if config.CENTRAL_LOGIN else '結 YUI' }} · 发现">{{ logo() }}{{ wordmark() }}</a>
+      {{ site_logo() }}
       <nav class="nav" aria-label="主导航">
         <a href="{{ url_for('index') }}" {% if section == 'discover' %}aria-current="page"{% endif %}>发现</a>
         <a href="{{ url_for('mine') }}" data-alerts {% if section == 'mine' %}aria-current="page"{% endif %}>我的{% if alerts.total %}<b aria-label="{{ alerts.total }} 件事等你">{{ alerts.total }}</b>{% endif %}</a>
@@ -69,8 +68,9 @@
         <a class="btn btn-new" href="{{ url_for('new_task') }}">{{ icon('plus') }}发布任务</a>
         {% set account_name = g.user.name|trim or (g.identity and g.identity.username) or '已登录成员' %}
         <details class="me-box" name="top-menu">
-          <summary class="me-btn" aria-label="账号菜单，{{ account_name }}，Lv.{{ me.level }}" title="{{ account_name }} · Lv.{{ me.level }}"><span class="lv">Lv.{{ me.level }}</span><span class="name">{{ account_name }}</span>{{ icon('down') }}</summary>
+          <summary class="me-btn" aria-label="{{ '站点与账号' if portal_home else '账号菜单' }}，{{ account_name }}，Lv.{{ me.level }}" title="{{ account_name }} · Lv.{{ me.level }}"><span class="me-ava"><i class="halo"></i>{{ ava(account_name, g.user.id) }}</span><span class="me-who"><b class="name">{{ account_name }}</b><small>Lv.{{ me.level }}</small></span></summary>
           <div class="me-menu">
+            {% if portal_home %}{{ site_windows() }}{% endif %}
             <a class="me-head" href="{{ url_for('honors') }}">{{ ava(account_name, g.user.id) }}<span><b>{{ account_name }}{% if config.CENTRAL_LOGIN %}<i>Mission</i>{% endif %}</b><small>Lv.{{ me.level }} {{ me.name }} · 再 {{ me.to_next }} 经验升级</small></span></a>
             {% if portal_home %}
             <a class="me-two" {{ account_target() }}>{{ icon('person') }}<span>账号与安全<small>资料、密码和我的服务</small></span></a>

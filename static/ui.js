@@ -60,7 +60,7 @@
   });
 
   /* ---------- 顶栏菜单、表格的筛选、回收站的更多 ---------- */
-  const headerMenus = [...document.querySelectorAll('.site-box,.me-box')];
+  const headerMenus = [...document.querySelectorAll('.me-box')];
   const menus = [...headerMenus, ...document.querySelectorAll('.facet,.row-more')];
   if (menus.length) {
     function dismiss(menu) {
@@ -75,14 +75,62 @@
     }
     document.addEventListener('click', event => closeOutside(menus, event.target));
     document.addEventListener('focusin', event => closeOutside(headerMenus, event.target));
-    document.querySelector('.site-box [data-close]')?.addEventListener('click', event => {
+    document.querySelector('.me-box [data-close]')?.addEventListener('click', event => {
       dismiss(event.currentTarget.closest('details'));
     });
+    for (const place of document.querySelectorAll('.places a')) place.addEventListener('click', walkInto);
     document.addEventListener('keydown', event => {
       const menu = event.key === 'Escape' && menus.find(one => one.open);
       if (menu) dismiss(menu);
     });
   }
+
+  /* ---------- 去别的站：走进那幅画 ---------- */
+  // 画长到铺满屏幕，近的纸长得更快、先从身边过去，下一页接上。对方太慢时说明一句，点一下或按 Esc 就留在这里。
+  function walkInto(event) {
+    const link = event.currentTarget, scene = link.querySelector('.scene');
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (document.documentElement.dataset.motion === 'off' || !scene.firstElementChild.naturalWidth) return;
+    event.preventDefault();
+    const from = link.getBoundingClientRect(), walk = document.createElement('div'), words = document.createElement('p'), hint = document.createElement('small');
+    walk.className = 'walk';
+    words.setAttribute('role', 'status');
+    words.append(`正在打开 ${link.querySelector('b').textContent}…`, hint);
+    hint.textContent = '点一下就留在这里';
+    // 框和画各长各的，谁也不变形：起步就是刚才按下的那扇窗
+    const wide = innerWidth, high = innerHeight, ratio = 1.6, view = scene.cloneNode(true), box = scene.getBoundingClientRect();
+    const width = Math.max(wide, high * ratio), first = Math.max(box.width, box.height * ratio) / width, below = box.bottom - from.bottom;
+    Object.assign(view.style, { width: width + 'px', height: width / ratio + 'px', left: (wide - width) / 2 + 'px', top: high - width / ratio + 'px' });
+    walk.append(view, words);
+    document.body.append(walk);
+    const frames = [], inside = [], time = { duration: 560, fill: 'forwards' };
+    for (let step = 0; step <= 24; step++) {
+      const early = (step / 24) ** .7, done = early * early * (3 - 2 * early);
+      const w = from.width + (wide - from.width) * done, h = from.height + (high - from.height) * done, size = first + (1 - first) * done;
+      frames.push({ transform: `translate(${from.left * (1 - done)}px,${from.top * (1 - done)}px) scale(${w / wide},${h / high})` });
+      inside.push({ transform: `translateY(${below * (1 - done) * high / h}px) scale(${size * wide / w},${size * high / h})` });
+    }
+    walk.animate(frames, time);
+    view.animate(inside, time);
+    walk.animate({ opacity: [0, 1] }, { duration: 70 });
+    [...view.children].forEach((sheet, depth) => sheet.animate(
+      [{ transform: getComputedStyle(scene.children[depth]).transform }, { transform: `translateY(${depth * 4}%) scale(${1.03 + depth * .1})` }],
+      { duration: 1400, easing: 'cubic-bezier(.2,.6,.2,1)', fill: 'forwards' }));
+    const go = setTimeout(() => { location.href = link.href; }, 380);
+    function stay(press) {
+      if (press.type === 'keydown' && press.key !== 'Escape') return;
+      press.stopPropagation();   // 只撤掉那幅画，面板还开着
+      clearTimeout(go);
+      window.stop();
+      walk.remove();
+      removeEventListener('keydown', stay, true);
+      link.focus();
+    }
+    walk.addEventListener('click', stay);
+    addEventListener('keydown', stay, true);
+  }
+  // 从别的站按「返回」回来时，不留下那幅画
+  addEventListener('pageshow', () => document.querySelectorAll('.walk').forEach(walk => walk.remove()));
 
   /* ---------- 声音：Web Audio 现场合成，默认关闭 ---------- */
   let soundOn = store.get('bounty-sound') === 'on';
