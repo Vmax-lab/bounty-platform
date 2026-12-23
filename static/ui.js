@@ -52,6 +52,22 @@
     return element.animate(frames, {duration: 300, easing: A, fill: 'none', ...options});
   }
 
+  /* ---------- 从主站走进来 ---------- */
+  // 页面在纸门后面画好了，绳结松开，门拉开；门一动，页面就能点。按 Esc 直接进来。
+  const doors = document.querySelector('.doors:not([hidden])');
+  if (doors) {
+    const here = new URL(location.href);
+    here.searchParams.delete('from');
+    history.replaceState(history.state, '', here);
+    const away = () => { doors.remove(); removeEventListener('keydown', escape); };
+    const escape = event => { if (event.key === 'Escape') away(); };
+    if (motionOn()) {
+      addEventListener('keydown', escape);
+      doors.addEventListener('animationend', event => { if (event.target === doors || event.target.matches('.leaf-r')) away(); });
+      requestAnimationFrame(() => requestAnimationFrame(() => doors.classList.add('open')));
+    } else away();
+  }
+
   // 空链接会丢掉锚点。仅在原阅读页的 GET 重试时重新加载，保留从主站带回的阅读位置。
   document.querySelector('.state-act a[data-retry-read]')?.addEventListener('click', event => {
     if (!location.hash || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;

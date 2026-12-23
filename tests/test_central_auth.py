@@ -144,6 +144,19 @@ class LoginReturnTest(unittest.TestCase):
         # The transition page carries no read permission for the original task.
         self.assertEqual(self.client.get('/tasks/42').status_code, 404)
 
+    def test_doors_only_for_someone_from_the_portal_home(self):
+        # They stay shut over the sign-in pages in between; only the browser knows after the callback.
+        page = self.client.get('/?from=home')
+        self.assertIn('<div class="doors" aria-hidden="true">', page.text)
+        self.assertNotIn('class="doors"', self.client.get('/').text)
+        response = self.login()
+        self.assertIn('<div class="doors" aria-hidden="true" hidden>', self.client.get(response.location).text)
+        page = self.client.get('/?from=home').text
+        self.assertLess(page.index('class="doors"'), page.index('style.css'), 'the doors show before any stylesheet has arrived')
+        self.assertEqual(page.count('style.css'), 1)
+        for path in ('/', '/mine?from=home', '/?from=elsewhere'):
+            self.assertNotIn('class="doors"', self.client.get(path).text, path)
+
     def test_no_return_for_direct_login_post_api_or_demo(self):
         with patch.object(self.provider, 'authorize_redirect', return_value='provider'):
             self.client.get('/auth/login?next=https://other.example.test')

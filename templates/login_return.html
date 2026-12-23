@@ -1,4 +1,5 @@
 {% from 'components/sites.html' import top_out with context %}
+{% from 'components/doors.html' import doors %}
 {% set start = action == 'login' %}
 <!doctype html>
 <html lang="zh-CN">
@@ -12,6 +13,9 @@
   <script src="{{ url_for('static', filename='login-return.js') }}" data-return="{{ action }}" defer></script>
 </head>
 <body>
+  {# 从主站走进来、途中要登录：纸门一直关着，不露出中间这几页。登录后那一页只有浏览器记得是从哪来的。 #}
+  {% if start and request.args.get('from') == 'home' %}{{ doors() }}{% elif action == 'finish' %}{{ doors(waiting=true) }}
+  <script>try { if (/[?&]from=home/.test(sessionStorage.getItem('mission.login.return') || '')) document.querySelector('.doors').hidden = false; } catch (e) {}</script>{% endif %}
   {% if start %}{{ top_out() }}{% endif %}
   <main class="empty login-return">
     <h1>Mission</h1>
