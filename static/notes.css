@@ -231,6 +231,9 @@ button.tick:active{transform:scale(.85)}
 
 /* ---------- 有人 @ 你：右上角弹一张卡，菜单上的「手帳」挂红点 ---------- */
 .pings{position:fixed;bottom:24px;right:max(20px,calc((100vw - var(--wrap)) / 2 + var(--gutter)));z-index:60;display:grid;gap:10px;width:360px;pointer-events:none}
+/* 站点与账号打开时，提醒先退到一边，别盖住退出；合上就回来 */
+.pings{transition:transform 320ms var(--arrive) 200ms,opacity 200ms ease-out 200ms,visibility 0s 200ms}
+html:has(.me-box[open]) .pings{opacity:0;visibility:hidden;transform:translateY(24px);transition:transform 220ms ease-in,opacity 140ms linear,visibility 0s 220ms}
 .ping{position:relative;display:grid;grid-template-columns:44px minmax(0,1fr);gap:14px;padding:16px 18px 16px 16px;border-radius:20px;background:var(--paper);box-shadow:0 0 0 1px rgba(27,29,42,.06),0 24px 48px -16px rgba(27,29,42,.4);overflow:hidden;pointer-events:auto}
 .ping-ava{position:relative;width:44px;height:44px}
 .ping-ava .ava{width:44px;height:44px;font-size:17px}

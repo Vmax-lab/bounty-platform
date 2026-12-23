@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% block title %}已退出 Mission{% endblock %}
-{% block public_nav %}{{ top_out('重新登录') }}{% endblock %}
+{% block public_nav %}{{ top_out('重新登录', home=false) }}{% endblock %}
 {% block content %}
 {{ state('已退出 Mission', '其他网站已有的登录不受影响。', '重新登录', url_for('auth', mode='login')) }}
 {% endblock %}

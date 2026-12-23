@@ -138,8 +138,8 @@ class LoginReturnTest(unittest.TestCase):
         self.assertIn('data-return="remember"', page.text)
         self.assertNotIn('class="empty login-return"', page.text)
         self.assertNotIn('data-return="login"', page.text)
-        self.assertIn('href="https://portal.example.test/"', page.text)
-        self.assertIn('回主站', page.text)
+        self.assertIn('href="https://portal.example.test/?from=mission"', page.text)
+        self.assertIn('J4RV1S 主站', page.text)
         self.assertIn('href="/"', page.text)
         # The transition page carries no read permission for the original task.
         self.assertEqual(self.client.get('/tasks/42').status_code, 404)
@@ -194,21 +194,22 @@ class LoginReturnTest(unittest.TestCase):
         self.login()
         page = self.client.get('/mine').text
         self.assertIn('我的任务 · Mission</title>', page)
-        self.assertIn('aria-label="站点切换，当前为 Mission"', page)
-        menu = page.split('class="site-menu"', 1)[1].split('</details>', 1)[0]
-        names = ['J4RV1S 主站', 'STARGATE', 'Mission', 'Emby', 'Tail']
+        # 左上角只有标志；三个站都在右上角头像里。
+        left = page.split('class="top-in"', 1)[1].split('<nav class="nav"', 1)[0]
+        self.assertIn('class="logo" href="/"', left)
+        self.assertNotIn('portal.example.test', left)
+        self.assertIn('aria-label="站点与账号，Alice，', page)
+        menu = page.split('class="places"', 1)[1].split('</nav>', 1)[0]
+        names = ['J4RV1S 主站', 'STARGATE', 'Mission']
         positions = [menu.index(name) for name in names]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('aria-current="page" data-close', menu)
-        home = 'href="https://portal.example.test/" referrerpolicy="no-referrer"'
-        self.assertIn(home, menu)
-        self.assertIn('class="sites-home" ' + home, page)
-        self.assertEqual(menu.count('data-portal-return'), 3)
-        for service in ('amax', 'media', 'network'):
-            self.assertIn(f'href="https://portal.example.test/account?from=mission#{service}"', menu)
+        self.assertIn('href="https://portal.example.test/?from=mission" referrerpolicy="no-referrer"', menu)
+        self.assertEqual(menu.count('data-portal-return'), 1)
+        self.assertIn('href="https://portal.example.test/account?from=mission#amax"', menu)
         account = page.split('class="me-menu"', 1)[1].split('</details>', 1)[0]
         self.assertIn('href="/honors"', account)
-        self.assertEqual(account.count('data-portal-return'), 2)
+        self.assertEqual(account.count('data-portal-return'), 3)
         self.assertIn('href="https://portal.example.test/account?from=mission"', account)
         self.assertIn('href="https://portal.example.test/account?from=mission#network"', account)
         self.assertNotIn('/manage', account)
@@ -221,10 +222,10 @@ class LoginReturnTest(unittest.TestCase):
         with sqlite3.connect(self.path) as db:
             db.execute("UPDATE accounts SET name=''")
         self.login()
-        self.assertIn('aria-label="账号菜单，alice，', self.client.get('/mine').text)
+        self.assertIn('aria-label="站点与账号，alice，', self.client.get('/mine').text)
         with sqlite3.connect(self.path) as db:
             db.execute("UPDATE accounts SET username=''")
-        self.assertIn('aria-label="账号菜单，已登录成员，', self.client.get('/mine').text)
+        self.assertIn('aria-label="站点与账号，已登录成员，', self.client.get('/mine').text)
 
     def test_configured_compute_link_and_public_header(self):
         self.site(stargateOrigin='https://compute.example.test/')
@@ -233,13 +234,13 @@ class LoginReturnTest(unittest.TestCase):
                 page = self.client.get(path).text
                 self.assertIn('回主站', page)
                 self.assertIn('class="top-login"', page)
-                for private in ('Alice', 'site-menu', 'me-menu', 'compute.example.test', '我的设备'):
+                for private in ('Alice', 'class="places"', 'me-menu', 'compute.example.test', '我的设备'):
                     self.assertNotIn(private, page)
         self.login()
         page = self.client.get('/mine').text
         self.assertIn('href="https://compute.example.test/"', page)
         self.assertNotIn('#amax', page)
-        self.assertEqual(page.count('data-portal-return'), 4)
+        self.assertEqual(page.count('data-portal-return'), 2)
         self.assertNotIn('compute.example.test/?', page)
 
     def test_portal_resume_is_public_but_only_the_destination_grants_access(self):
@@ -293,7 +294,7 @@ class LoginReturnTest(unittest.TestCase):
             for label in ('已退出 Mission', '其他网站已有的登录不受影响。', '重新登录', '回主站',
                           'href="/auth/login"', 'href="https://portal.example.test/"'):
                 self.assertIn(label, page.text)
-            for private in ('login-return.js', 'Alice', 'site-menu', 'alerts.js'):
+            for private in ('login-return.js', 'Alice', 'class="places"', 'alerts.js'):
                 self.assertNotIn(private, page.text)
         self.assertEqual(self.client.get('/api/v1/me').status_code, 401)
         self.assertIn('login-return.js', self.client.get('/?cal=week').text)

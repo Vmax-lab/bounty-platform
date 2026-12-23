@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
 {% block title %}{{ error.code }} · 結 YUI{% endblock %}
-{% block public_nav %}{{ top_out('重新登录', retry_url) if error.code == 401 else super() }}{% endblock %}
+{% block public_nav %}{{ top_out('重新登录', retry_url, home=false) if error.code == 401 else top_out(home=false) }}{% endblock %}
 {% block content %}
 {% if error.code == 401 %}
   {{ state('需要重新登录', '当前登录没有完成，请重新登录后继续。', '重新登录', retry_url) }}

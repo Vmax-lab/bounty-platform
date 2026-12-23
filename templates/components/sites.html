@@ -1,32 +1,30 @@
+{% from 'components/ui.html' import logo, wordmark %}
 {% macro account_target(fragment='') -%}
 href="{{ portal_home }}account?from=mission{{ fragment }}" data-portal-return referrerpolicy="no-referrer"
 {%- endmacro %}
 
-{% macro sites() %}{% set www = portal_home %}
-<nav class="sites" aria-label="站点">
-  <a class="sites-home" href="{{ www }}" referrerpolicy="no-referrer">回主站</a>
-  <span class="ap ap-mission" aria-hidden="true"></span>
-  <details class="site-box" name="top-menu">
-    <summary aria-label="站点切换，当前为 Mission"><b>Mission</b>{{ icon('down') }}</summary>
-    <div class="site-menu">
-      <a href="{{ www }}" referrerpolicy="no-referrer"><span class="ap ap-portal" aria-hidden="true"></span><span>J4RV1S 主站<small>账号与入口</small></span></a>
-      <a {% if stargate_home %}href="{{ stargate_home }}" referrerpolicy="no-referrer"{% else %}{{ account_target('#amax') }}{% endif %}><span class="ap ap-amax" aria-hidden="true"></span><span>STARGATE<small>算力与任务</small></span>{% if not stargate_home %}<em>在主站查看</em>{% endif %}</a>
-      <button type="button" aria-current="page" data-close><span class="ap ap-mission" aria-hidden="true"></span><span>Mission<small>团队协作</small></span><em>当前</em></button>
-      <a {{ account_target('#media') }}><span class="ap ap-media" aria-hidden="true"></span><span>Emby<small>影音</small></span><em>在主站查看</em></a>
-      <a {{ account_target('#network') }}><span class="ap ap-network" aria-hidden="true"></span><span>Tail<small>设备接入</small></span><em>在主站查看</em></a>
-    </div>
-  </details>
+{# 头像里的三扇窗：同一个清晨，每扇是远、中、近三层剪纸，打开时一层层立起来 #}
+{% macro scene(view) %}<span class="scene">{% for layer in (1, 2, 3) %}<img src="{{ url_for('static', filename='places.svg') }}#{{ view }}-{{ layer }}" alt="" draggable="false" decoding="async" fetchpriority="low">{% endfor %}</span>{% endmacro %}
+
+{% macro site_windows() %}
+<nav class="places" aria-label="站点">
+  <a class="place" data-view="home" href="{{ portal_home }}?from=mission" referrerpolicy="no-referrer">{{ scene('home') }}<span class="place-words"><b>J4RV1S 主站</b><small>账号和其他服务</small></span></a>
+  <a class="place" data-view="orbit" {% if stargate_home %}href="{{ stargate_home }}" referrerpolicy="no-referrer"{% else %}{{ account_target('#amax') }}{% endif %}>{{ scene('orbit') }}<span class="place-words"><b>STARGATE</b><small>算力与任务{% if not stargate_home %} · 经主站{% endif %}</small></span></a>
+  <button type="button" class="place" data-view="trail" aria-current="page" data-close>{{ scene('trail') }}<em>当前</em><span class="place-words"><b>Mission</b><small>团队协作</small></span></button>
 </nav>
 {% endmacro %}
 
-{% macro top_out(label='登录', href=none) %}
+{% macro site_logo() %}<a class="logo" href="{{ url_for('index') }}" aria-label="{{ 'Mission' if config.CENTRAL_LOGIN else '結 YUI' }} · 发现">{{ logo() }}{{ wordmark() }}</a>{% endmacro %}
+
+{# 没登录的页面：左边只有标志，右边是回主站和登录；正文里已经有「回主站」按钮的页面不重复 #}
+{% macro top_out(label='登录', href=none, home=true) %}
 <header class="top">
   <div class="top-in">
-    <nav class="sites" aria-label="站点">
-      {% if portal_home %}<a class="sites-home" href="{{ portal_home }}" referrerpolicy="no-referrer">回主站</a>{% endif %}
-      <span class="ap ap-mission" aria-hidden="true"></span><b class="site-name">Mission</b>
-    </nav>
-    <div class="top-right"><a class="top-login" href="{{ href or url_for('auth', mode='login') }}">{{ label }}</a></div>
+    {{ site_logo() }}
+    <div class="top-right">
+      {% if portal_home and home %}<a class="top-home" href="{{ portal_home }}" referrerpolicy="no-referrer">回主站</a>{% endif %}
+      <a class="top-login" href="{{ href or url_for('auth', mode='login') }}">{{ label }}</a>
+    </div>
   </div>
 </header>
 {% endmacro %}
