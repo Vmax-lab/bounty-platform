@@ -357,6 +357,8 @@ class Site:
             return dict(next=self.asks.pop(0) if self.asks else None)
         if path == '/filing/next':
             return dict(next=None)
+        if path == '/recap/next':
+            return dict(next=None)
         if path == '/vault/read':
             return dict(items=[dict(kind='doc', id=number, ver=f"{self.docs[number]['rev']}-ab", text=self.docs[number]['text']) for _, number in data['want'] if number in self.docs], more=[])
         if path == '/tidy/next':

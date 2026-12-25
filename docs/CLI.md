@@ -447,9 +447,9 @@ mission --server https://mission.example.test keeper --key-file librarian.key --
 - 一个文件夹只给一个网站用，同时只能跑一个保管员，靠里面的 `.网站` 认。换了网站或数据库就换个空文件夹。附件早就取来过、文件夹却是空的，多半是硬盘没挂上，会停下来不动；确定要从头来，就照提示自己建 `.网站`。
 - 从 0.6.0 升级：`--dir` 还写原来那个文件夹，`归档/` 和 `暂存/` 里的原件会自己挪到位，不用搬。
 - `--interval` 是多久看一次附件，默认 10 秒；`--once` 只看一次就退出。
-- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_vault.py`、`mission_find.py`、`mission_tidy.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
+- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_recap.py`、`mission_vault.py`、`mission_find.py`、`mission_tidy.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
 
-图书管理员也会整理附件和长的资料：先答问题，再整理附件，再算编码，都没有了才走一步长文的整理，走完一步马上回头看有没有人提问。不想让它理长文就加 `--no-tidy`。
+图书管理员也会整理附件、编纂学期绘卷和整理长的资料：先答问题，再整理附件，再算编码，再走一步学期绘卷编纂（不想编绘卷加 `--no-recap`），都没有了才走一步长文的整理（不想理长文加 `--no-tidy`），走完一步马上回头看有没有人提问。
 
 - 附件只存放和抽文字，不执行。抽文字时限制解压大小，读不了的当没有文字。`pdftotext` 没装，PDF 就只存原件。
 - 模型只写标题、文件夹、摘要和要点；写错了让它重来一次，还不行就放回去，最多试三次。模型没开或正在加载时先不取，不算次数。

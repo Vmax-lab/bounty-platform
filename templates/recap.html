@@ -1,15 +1,34 @@
 {% extends 'base.html' %}
 {% from 'components/icon.html' import icon %}
 {% from 'components/medal.html' import medal %}
-{% from 'components/ui.html' import ava, hanko %}
+{% from 'components/ui.html' import ava, hanko, csrf %}
 {% block title %}{{ recap.label }}绘卷 · 結 YUI{% endblock %}
 {% block body_class %}page-recap{% endblock %}
 {% block scripts %}<script src="{{ url_for('static', filename='share.js') }}" defer></script>{% endblock %}
 {% block content %}
 {% set r = recap %}
-<div class="wrap recap">
-  {# 一页一页往下翻的学期故事：每一屏只说一件事，数字进屏时数上去 #}
-  <section class="slide slide-cover">
+{% set ov = story.overview %}
+{% set has_work = r.done or r.steps or r.projects %}
+{% set style_labels = story.styles %}
+<div class="wrap recap"
+     data-recap-term="{{ r.term }}"
+     data-recap-style="{{ story.style }}"
+     {% if story.state == 'generating' %}data-recap-poll="{{ url_for('recap_status', term=r.term, style=story.style) }}"{% endif %}>
+
+  {# 宽屏右侧章节书签轨 #}
+  <nav class="recap-rail" aria-label="绘卷章节">
+    <a href="#sec-cover" class="active">启卷</a>
+    {% if has_work %}
+    <a href="#sec-map">版图</a>
+    {% if r.projects %}<a href="#sec-frontlines">全览</a>{% endif %}
+    {% if r.partners or r.helped or r.praises or r.published or r.bigs %}<a href="#sec-collab">同行</a>{% endif %}
+    <a href="#sec-letter">来信</a>
+    {% endif %}
+    <a href="#sec-share">留影</a>
+  </nav>
+
+  {# 1. 启卷封面 #}
+  <section class="slide slide-cover" id="sec-cover">
     <svg class="slide-art" viewBox="0 0 600 400" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
       <circle cx="520" cy="80" r="120" fill="#E54465"/><rect x="380" y="230" width="150" height="150" fill="#2866B1"/>
       <path d="M600 400H460A140 140 0 0 1 600 260Z" fill="#F2B700"/>{% for i in range(5) %}<circle cx="{{ 300 + i * 22 }}" cy="70" r="5" fill="#fff"/>{% endfor %}
@@ -17,107 +36,348 @@
     <div class="slide-in">
       <span class="case-label">学期绘卷</span>
       <h1><span>{{ r.label }}</span>{{ g.user.name }} 的这一学期</h1>
-      {% if days_left is not none %}<p>这学期还剩 {{ days_left }} 天，下面是到今天为止的你。期末再来看，会更完整。</p>{% endif %}
-      {% if terms|length > 1 %}<nav class="term-pick" aria-label="其他学期">{% for t in terms %}<a class="chip" href="{{ url_for('recap_page', term=t) }}" {% if t == r.term %}aria-current="true"{% endif %}>{{ label(t) }}</a>{% endfor %}</nav>{% endif %}
+
+      {% if ov %}
+      <p class="cover-tagline">
+        <span>{{ ov.tagline }}</span>
+        {% if ov.seal %}<span class="cover-seal" title="图书管理员定制印章">{{ ov.seal }}</span>{% endif %}
+      </p>
+      {% elif has_work %}
+      <p class="cover-tagline"><span>横跨 {{ r.projects|length }} 条战线，留下了 {{ r.steps or r.done }} 份真实足迹。</span></p>
+      {% endif %}
+
+      {% if r.projects %}
+      <div class="cover-projects" aria-label="本学期参与的项目">
+        {% for p in r.projects %}
+        <a class="cover-proj" href="#proj-{{ loop.index }}" style="--pc:{{ p.color }}">
+          <i aria-hidden="true"></i>{{ p.name }}<small>{{ p.share_pct }}%</small>
+        </a>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if days_left is not none %}
+      <p class="small">这学期还剩 {{ days_left }} 天，下面是到今天为止的全部实绩。</p>
+      {% endif %}
+
+      {% if has_work %}
+      <div class="librarian-bar {{ 'is-ready' if story.state == 'ready' else ('is-offline' if not story.online and story.state != 'ready' else '') }}">
+        <i class="dot" aria-hidden="true"></i>
+        {% if story.state == 'generating' %}
+        <span data-recap-progress>图书管理员正在编纂绘卷（已完成 {{ story.ready_projects }}/{{ story.total_projects }} 条战线）…</span>
+        {% elif story.state == 'ready' %}
+        <span>图书管理员已按「{{ style_labels.get(story.style, story.style) }}」编纂完成。</span>
+        {% elif story.state == 'failed' %}
+        <span>上次编纂没成功，下方已完整展示本学期实绩。</span>
+        <form method="post" action="{{ url_for('recap_refresh') }}">{{ csrf() }}<input type="hidden" name="term" value="{{ r.term }}"><input type="hidden" name="style" value="{{ story.style }}"><button class="btn-ghost-light" type="submit">重试编纂</button></form>
+        {% elif story.online %}
+        <span>图书管理员在线，可为你把全部项目写成有温度的学期综述。</span>
+        <form method="post" action="{{ url_for('recap_refresh') }}">{{ csrf() }}<input type="hidden" name="term" value="{{ r.term }}"><input type="hidden" name="style" value="{{ story.style }}"><button class="btn-ghost-light" type="submit">请图书管理员编纂</button></form>
+        {% else %}
+        <span>图书管理员当前离线，以下为基于贡献账生成的全项目实绩。</span>
+        <form method="post" action="{{ url_for('recap_refresh') }}">{{ csrf() }}<input type="hidden" name="term" value="{{ r.term }}"><input type="hidden" name="style" value="{{ story.style }}"><button class="btn-ghost-light" type="submit">先排上队</button></form>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      {% if terms|length > 1 %}
+      <nav class="term-pick" aria-label="其他学期">
+        {% for t in terms %}<a class="chip" href="{{ url_for('recap_page', term=t) }}" {% if t == r.term %}aria-current="true"{% endif %}>{{ label(t) }}</a>{% endfor %}
+      </nav>
+      {% endif %}
       <span class="scroll-hint">{{ icon('down') }}往下翻</span>
     </div>
   </section>
 
-  {% if not r.done and not r.steps %}
-  <section class="slide slide-yellow">
+  {% if not has_work %}
+  <section class="slide slide-yellow" id="sec-map">
     <div class="slide-in">
-      <p class="lead">这学期还没有完成的任务。</p>
-      <p>没关系，团队这学期一共完成了 <b class="num">{{ r.team.done }}</b> 个任务。去「发现」挑一个合适的，下次来这里就有你的故事了。</p>
+      <p class="lead">这学期还没有记下的推进。</p>
+      <p>团队这学期一共完成了 <b class="num">{{ r.team.done }}</b> 个任务。去「发现」挑一件顺手的，下次来这里就有你的故事了。</p>
       <a class="btn btn-big" href="{{ url_for('index') }}">去发现页</a>
     </div>
   </section>
   {% else %}
-  <section class="slide slide-yellow">
+
+  {# 2. 这一学期的版图与节奏 #}
+  <section class="slide slide-yellow" id="sec-map">
     <div class="slide-in">
-      {% if r.done %}<p class="lead">这学期你完成了</p>
-      <p class="huge"><b class="num" data-count="{{ r.done }}">{{ r.done }}</b><span>个任务</span></p>{% if r.steps %}<p>一路推进了 <b class="num">{{ r.steps }}</b> 次。</p>{% endif %}
-      {% else %}<p class="lead">这学期你交了</p>
-      <p class="huge"><b class="num" data-count="{{ r.steps }}">{{ r.steps }}</b><span>份贡献</span></p>{% endif %}
-      <p>攒下 <b class="num">+{{ r.gained }}</b> 经验{% if r.level_to.level > r.level_from.level %}，从 Lv.{{ r.level_from.level }}「{{ r.level_from.name }}」升到了 <b>Lv.{{ r.level_to.level }}「{{ r.level_to.name }}」</b>{% else %}，现在是 Lv.{{ r.level_to.level }}「{{ r.level_to.name }}」{% endif %}。</p>
-      {% if r.first %}<p class="small">第一个是「{{ r.first.title }}」，{{ r.first.on|md }} 验收通过。</p>{% endif %}
+      {% if r.done %}
+      <p class="lead">这一学期的版图</p>
+      <p class="huge"><b class="num" data-count="{{ r.done }}">{{ r.done }}</b><span>个任务完成</span></p>
+      {% if r.steps %}<p>横跨 <b class="num">{{ r.projects|length }}</b> 条战线，累计留下 <b class="num">{{ r.steps }}</b> 次推进，攒下 <b class="num">+{{ r.gained }}</b> 经验{% if r.level_to.level > r.level_from.level %}，从 Lv.{{ r.level_from.level }} 升到 <b>Lv.{{ r.level_to.level }}「{{ r.level_to.name }}」</b>{% else %}（Lv.{{ r.level_to.level }}「{{ r.level_to.name }}」）{% endif %}。</p>{% endif %}
+      {% else %}
+      <p class="lead">这学期你交了</p>
+      <p class="huge"><b class="num" data-count="{{ r.steps }}">{{ r.steps }}</b><span>份贡献</span></p>
+      <p>横跨 <b class="num">{{ r.projects|length }}</b> 条战线，攒下 <b class="num">+{{ r.gained }}</b> 经验，现在是 Lv.{{ r.level_to.level }}「{{ r.level_to.name }}」。</p>
+      {% endif %}
+
+      <div class="tally-strip" aria-label="四种贡献构成">
+        <div class="tally-box"><b class="num">{{ r.tally.log }}</b><span>写进展</span></div>
+        <div class="tally-box"><b class="num">{{ r.tally.result }}</b><span>交成果</span></div>
+        <div class="tally-box"><b class="num">{{ r.tally.split }}</b><span>拆分工</span></div>
+        <div class="tally-box"><b class="num">{{ r.tally.check }}</b><span>验收</span></div>
+      </div>
+
+      {% if r.projects %}
+      <div class="ribbon-wrap">
+        <div class="proj-ribbon" aria-hidden="true">
+          {% for p in r.projects %}<span style="flex:{{ p.share_pct }} 0 8px;--pc:{{ p.color }}" title="{{ p.name }} {{ p.share_pct }}%"></span>{% endfor %}
+        </div>
+        <div class="proj-legend">
+          {% for p in r.projects %}<a href="#proj-{{ loop.index }}" style="--pc:{{ p.color }}"><i aria-hidden="true"></i>{{ p.name }}<small>{{ p.share_pct }}% · {{ p.count }}次</small></a>{% endfor %}
+        </div>
+      </div>
+      {% endif %}
+
+      <div class="rhythm-row">
+        <div class="month-bars" aria-label="本学期各月推进节奏">
+          {% for m in r.months %}
+          <div class="month-col{{ ' peak' if r.peak_month and m.ym == r.peak_month.ym }}">
+            {% if m.count %}<em>{{ m.count }}</em>{% endif %}
+            <i class="bar" style="--p:{{ m.pct }}"></i>
+            <span>{{ m.label }}</span>
+          </div>
+          {% endfor %}
+        </div>
+        <aside class="sticky-note">
+          <small>{{ '图书管理员批注' if ov and ov.rhythm_note else '学期节奏便签' }}</small>
+          {% if ov and ov.rhythm_note %}
+          <p>{{ ov.rhythm_note }}</p>
+          {% elif r.best_week %}
+          <p>活跃了 {{ r.active_days }} 天 / {{ r.active_weeks }} 周；最拼的是 {{ r.best_week.monday.month }}/{{ r.best_week.monday.day }} 那一周，单周记下 {{ r.best_week.count }} 次推进。</p>
+          {% else %}
+          <p>这学期一共活跃了 {{ r.active_days }} 天，脚踏实地往前推着走。</p>
+          {% endif %}
+        </aside>
+      </div>
     </div>
   </section>
 
-  {% if r.got %}
-  <section class="slide slide-blue">
+  {# 3. 全部战线全览：每一个参与过的项目都有一张卡，不遗漏 #}
+  {% if r.projects %}
+  <section class="slide slide-frontlines" id="sec-frontlines">
     <div class="slide-in">
-      <p class="lead">勋章柜里多了</p>
-      <p class="huge"><b class="num" data-count="{{ r.got }}">{{ r.got }}</b><span>枚勋章 · {{ r.kinds }} 种</span></p>
-      <div class="slide-medals">{% for key, n in r.medals %}<span style="--i:{{ loop.index0 }}">{{ medal(key, label=medals[key].name) }}<b class="num">×{{ n }}</b></span>{% endfor %}</div>
+      <div class="frontline-head">
+        <p class="lead">全部战线全览</p>
+        <small>共 {{ r.projects|length }} 个项目 · 按投入比重排列，已收尾与推进中全部记入</small>
+      </div>
+      <div class="proj-grid">
+        {% for p in r.projects %}
+        {% set ps = story.projects.get(p.name) %}
+        {% set is_major = (p.count >= 8) or (ps and ps.threads) or (p.tasks|length >= 3) %}
+        <article class="proj-card{{ ' major' if is_major else ' compact' }}" id="proj-{{ loop.index }}" style="--pc:{{ p.color }}">
+          <div class="proj-head">
+            <div class="proj-title">
+              <h3>{{ p.name }}</h3>
+              {% if p.is_private %}<span class="proj-priv" title="私密项目，公开版长图将自动匿名">{{ icon('lock') }}私密</span>{% endif %}
+            </div>
+            <div class="proj-meta">
+              <span class="proj-share">{{ p.share_pct }}%</span>
+              <span>{{ p.count }} 次推进</span>
+              {% if p.done_count %}<span>{{ p.done_count }} 项收尾</span>{% endif %}
+              {% if p.active_count %}<span>{{ p.active_count }} 项推进中</span>{% endif %}
+            </div>
+          </div>
+
+          {% if ps %}
+          <p class="proj-headline">{{ ps.headline }}</p>
+          <p class="proj-summary">{{ ps.summary }}</p>
+          {% if ps.threads %}
+          <div class="thread-list">
+            {% for th in ps.threads %}
+            <div class="thread-item">
+              <div class="thread-top">
+                <b>{{ th.title }}</b>
+                <span class="thread-status is-{{ th.status }}">{{ '已收尾' if th.status == 'done' else ('部分收尾' if th.status == 'mixed' else '推进中') }}</span>
+              </div>
+              <p>{{ th.summary }}</p>
+              {% if th.refs %}
+              <div class="thread-refs">
+                {% for tid in th.refs %}<a class="ref-chip" href="{{ url_for('detail', task_id=tid) }}">#{{ tid }}</a>{% endfor %}
+              </div>
+              {% endif %}
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% else %}
+          {# 降级展示：未编纂时直接展示该项目下的真实任务明细 #}
+          <ul class="task-fallback">
+            {% for t in p.tasks[:6] %}
+            <li>
+              {% if t.id %}<a href="{{ url_for('detail', task_id=t.id) }}">#{{ t.id }} {{ t.title }}</a>{% else %}<span>{{ t.title }}</span>{% endif %}
+              <span class="tf-cnt">{{ '已收尾 · ' if t.done }}{{ t.count }} 次</span>
+            </li>
+            {% endfor %}
+            {% if p.tasks|length > 6 %}<li><span>其余 {{ p.tasks|length - 6 }} 个任务也在本学期推进过</span><span class="tf-cnt">…</span></li>{% endif %}
+          </ul>
+          {% endif %}
+
+          {% if p.partners or p.xp %}
+          <div class="proj-foot">
+            <span>{% if p.partners %}同行：{{ p.partners[:5]|join('、') }}{% else %}独立推进{% endif %}</span>
+            <span class="num">+{{ p.xp }} 经验</span>
+          </div>
+          {% endif %}
+        </article>
+        {% endfor %}
+      </div>
     </div>
   </section>
   {% endif %}
 
-  {% if r.helped or r.published or r.bigs %}
-  <section class="slide slide-green">
+  {# 4. 同行者与回响 #}
+  {% if r.partners or r.helped or r.praises or r.published or r.bigs %}
+  <section class="slide slide-collab" id="sec-collab">
     <div class="slide-in">
-      <p class="lead">你搭了把手的人</p>
+      <p class="lead">同行者与回响</p>
+      {% if r.partners %}
+      <p class="huge"><b class="num" data-count="{{ r.partners|length }}">{{ r.partners|length }}</b><span>位并肩队友</span></p>
+      <div class="partner-chips">
+        {% for pt in r.partners %}
+        <span class="partner-chip">{{ ava(pt.name, pt.id) }}{{ pt.name }}{% if pt.projects %}<small>{{ pt.projects[:2]|join(' · ') }}</small>{% endif %}</span>
+        {% endfor %}
+      </div>
+      {% elif r.helped %}
       <p class="huge"><b class="num" data-count="{{ r.helped|length }}">{{ r.helped|length }}</b><span>位队友</span></p>
       <div class="slide-people">{% for name in r.helped %}<span style="--i:{{ loop.index0 }}">{{ ava(name) }}{{ name }}</span>{% endfor %}</div>
-      {% if r.published %}<p>另外，你发布的任务这学期有 <b class="num">{{ r.published }}</b> 个被队友完成了。</p>{% endif %}
-      {% if r.bigs %}<p>还和大家一起完成了 <b class="num">{{ r.bigs|length }}</b> 个大任务：{% for item in r.bigs %}「{{ item.title }}」{% if item.lead %}（你发布的）{% endif %}{{ '、' if not loop.last }}{% endfor %}。</p>{% endif %}
-    </div>
-  </section>
-  {% endif %}
-
-  {% if r.tags or r.biggest %}
-  <section class="slide slide-red">
-    <div class="slide-in">
-      {% if r.tags %}
-      <p class="lead">你最常做的方向</p>
-      <p class="huge tagline"><span>#{{ r.tags[0][0] }}</span></p>
-      <div class="slide-tags">{% for tag, n in r.tags %}<span class="tag">{{ tag }}<i class="num">×{{ n }}</i></span>{% endfor %}</div>
       {% endif %}
-      {% if r.best_week %}<p>最拼的是 {{ r.best_week.monday.month }}/{{ r.best_week.monday.day }} 那一周，一周完成了 <b class="num">{{ r.best_week.count }}</b> 个。</p>{% endif %}
-      {% if r.biggest %}<div class="slide-big">{{ medal(r.biggest.key) }}<div><small>这学期最重的一个</small><b>「{{ r.biggest.title }}」</b><small>{{ r.biggest.owner }} 发布 · +{{ r.biggest.xp }} 经验</small></div></div>{% endif %}
-    </div>
-  </section>
-  {% endif %}
 
-  {% if r.praises %}
-  <section class="slide slide-paper">
-    <div class="slide-in">
-      <p class="lead">队友对你说过</p>
-      <div class="slide-quotes">{% for p in r.praises %}<blockquote style="--i:{{ loop.index0 }};--r:{{ [-1.5, 1, -0.5][loop.index0] }}deg"><p>{{ p.text }}</p><cite>{{ p.by }} · 「{{ p.title }}」</cite></blockquote>{% endfor %}</div>
-      {% if r.claps %}<p>还有 <b class="num">{{ r.claps }}</b> 次鼓掌。</p>{% endif %}
-    </div>
-  </section>
-  {% endif %}
+      {% if r.published %}<p>你发布的任务里，这学期有 <b class="num">{{ r.published }}</b> 个和队友一起收了尾。</p>{% endif %}
+      {% if r.bigs %}<p>一起收官的大任务：{% for item in r.bigs %}「{{ item.title }}」{% if item.lead %}（你主导）{% endif %}{{ '、' if not loop.last }}{% endfor %}。</p>{% endif %}
 
-  {% if r.titles or r.lines or r.stamp %}
-  <section class="slide slide-ink">
-    <div class="slide-in">
-      {% if r.titles %}<p class="lead">这学期解锁的称号</p>
-      <div class="slide-hanko">{% for t in r.titles %}<span style="--i:{{ loop.index0 }}">{{ hanko(t) }}<small>{{ t.how }}</small></span>{% endfor %}</div>{% endif %}
-      {% if r.lines or r.stamp %}<p class="small">縁側：一笔画通关 {{ r.lines }} 关{% if r.stamp %}，盖章挑战最好 {{ r.stamp }} 分{% endif %}。</p>{% endif %}
-    </div>
-  </section>
-  {% endif %}
-  {% endif %}
-
-  <section class="slide slide-team">
-    <div class="slide-in">
-      <p class="lead">整个团队这学期</p>
-      <p class="huge"><b class="num" data-count="{{ r.team.done }}">{{ r.team.done }}</b><span>个任务完成</span></p>
-      <p>{{ r.team.people }} 个人出过力。{% if r.done %}其中 {{ r.done }} 个是你做的。{% endif %}</p>
-    </div>
-  </section>
-
-  <section class="slide slide-end">
-    <div class="slide-in">
-      <div class="recap-card" aria-label="学期绘卷卡片">
-        <span class="rc-term">{{ r.label }}</span>
-        <b class="rc-name">{{ g.user.name }}</b>
-        <div class="rc-nums"><span><b class="num">{{ r.done }}</b>个任务</span><span><b class="num">+{{ r.gained }}</b>经验</span><span><b class="num">{{ r.helped|length }}</b>位队友</span></div>
-        <div class="rc-medals">{% for key, n in r.medals %}{{ medal(key) }}{% endfor %}</div>
-        {% if r.praises %}<p class="rc-quote">「{{ r.praises[0].text }}」<cite>— {{ r.praises[0].by }}</cite></p>{% endif %}
-        <span class="rc-foot">結 YUI · Lv.{{ r.level_to.level }} {{ r.level_to.name }}</span>
+      {% if r.praises %}
+      <div class="collab-quotes">
+        {% for p in r.praises %}
+        <blockquote style="--r:{{ [-1.2, 0.9, -0.6][loop.index0] }}deg">
+          <p>「{{ p.text }}」</p>
+          <cite>— {{ p.by }} · 「{{ p.title }}」</cite>
+        </blockquote>
+        {% endfor %}
       </div>
+      {% endif %}
+      {% if r.claps %}<p class="small">这学期还收获了 <b class="num">{{ r.claps }}</b> 次队友鼓掌。</p>{% endif %}
+    </div>
+  </section>
+  {% endif %}
+
+  {# 5. 勋章、称号与图书管理员来信 #}
+  <section class="slide slide-ink" id="sec-letter">
+    <div class="slide-in">
+      {% if r.got %}
+      <p class="lead">勋章、称号与馆长来信</p>
+      <div class="slide-medals">
+        {% for key, n in r.medals %}<span style="--i:{{ loop.index0 }}">{{ medal(key, label=medals[key].name) }}<b class="num">×{{ n }}</b></span>{% endfor %}
+      </div>
+      {% else %}
+      <p class="lead">馆长来信</p>
+      {% endif %}
+
+      {% if r.titles %}
+      <div class="slide-hanko">{% for t in r.titles %}<span style="--i:{{ loop.index0 }}">{{ hanko(t) }}<small>{{ t.how }}</small></span>{% endfor %}</div>
+      {% endif %}
+
+      <article class="letter-sheet">
+        <div class="letter-head">
+          <span class="letter-label">{{ icon('book') }}图书管理员来信</span>
+          <div class="style-tabs" role="group" aria-label="切换绘卷文风">
+            {% for skey, slabel in style_labels.items() %}
+            <form method="post" action="{{ url_for('recap_refresh') }}" style="margin:0">
+              {{ csrf() }}
+              <input type="hidden" name="term" value="{{ r.term }}">
+              <input type="hidden" name="style" value="{{ skey }}">
+              {% if skey in story.available_styles and skey != story.style %}
+              <a class="style-tab" href="{{ url_for('recap_page', term=r.term, style=skey) }}">{{ slabel }}</a>
+              {% else %}
+              <button type="submit" class="style-tab{{ ' is-active' if skey == story.style }}">{{ slabel }}</button>
+              {% endif %}
+            </form>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="letter-body">
+          {% if ov and ov.letter %}
+          <p class="letter-text">{{ ov.letter }}</p>
+          {% elif story.state == 'generating' %}
+          <p class="letter-text">正在翻看你这学期在 {{ r.projects|length }} 条战线上的记录（已理好 {{ story.ready_projects }}/{{ story.total_projects }} 条），写完就会盖上专属印章寄过来，稍等片刻即可自动刷新。</p>
+          {% else %}
+          <p class="letter-text">这学期你在 {{ r.projects|length }} 条战线上留下 {{ r.steps or r.done }} 份足迹，共攒下 +{{ r.gained }} 经验。点上面任意一种文风，图书管理员就会把这些全部工作串成一封只写给你的学期来信。</p>
+          {% endif %}
+
+          {% if ov and ov.seal %}
+          <div class="letter-seal n{{ ov.seal|length }}" data-recap-seal aria-label="本学期定制印章：{{ ov.seal }}">
+            <span class="letter-seal-grid">{{ ov.seal }}</span>
+          </div>
+          {% endif %}
+        </div>
+
+        <div class="letter-foot">
+          <span>{% if ov %}文风：{{ style_labels.get(story.style, story.style) }}{% if story.updated_at %} · {{ story.updated_at[:10] }} 编纂{% endif %}{% else %}基于真实贡献账编纂，仅本人可见{% endif %}</span>
+          <form method="post" action="{{ url_for('recap_refresh') }}">
+            {{ csrf() }}
+            <input type="hidden" name="term" value="{{ r.term }}">
+            <input type="hidden" name="style" value="{{ story.style }}">
+            <button type="submit" class="btn-mini">{{ '重新编纂' if ov else '立即编纂' }}</button>
+          </form>
+        </div>
+      </article>
+
+      <div class="team-strip">
+        <span>整个团队这学期共完成 <b class="num">{{ r.team.done }}</b> 个任务，<b class="num">{{ r.team.people }}</b> 人出过力{% if r.done %}，其中 <b class="num">{{ r.done }}</b> 个是你收的尾{% endif %}。</span>
+        {% if r.lines or r.stamp %}<span>縁側：一笔画 {{ r.lines }} 关{% if r.stamp %} · 盖章 {{ r.stamp }} 分{% endif %}</span>{% endif %}
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
+  {# 6. 留影长图（默认公开版自动匿名私密项目，可一键切完整版） #}
+  {% set pub = share.public %}
+  <section class="slide slide-end" id="sec-share">
+    <div class="slide-in">
+      {% if pub.has_private %}
+      <div class="share-mode">
+        <div class="mode-switch" role="group" aria-label="切换分享长图版本">
+          <button type="button" data-share-mode="public" aria-pressed="true">公开分享版</button>
+          <button type="button" data-share-mode="full" aria-pressed="false">个人完整版</button>
+        </div>
+        <span class="share-hint" data-share-hint>私密项目已自动折叠为「内部专项」，可直接发群或朋友圈。</span>
+      </div>
+      {% endif %}
+
+      <div class="recap-card" data-recap-preview aria-label="学期绘卷卡片">
+        <div class="rc-top">
+          <div>
+            <span class="rc-term">{{ pub.term }}</span>
+            <b class="rc-name" style="display:block;margin-top:8px">{{ pub.name }}</b>
+          </div>
+          {% if pub.seal %}<span class="rc-seal n{{ pub.seal|length }}" data-rc-seal><i>{{ pub.seal }}</i></span>{% endif %}
+        </div>
+        {% if pub.tagline %}<p class="rc-tagline" data-rc-tagline>{{ pub.tagline }}</p>{% endif %}
+        <div class="rc-nums">
+          {% if pub.done %}<span><b class="num">{{ pub.done }}</b>个任务</span>{% else %}<span><b class="num">{{ pub.steps }}</b>份贡献</span>{% endif %}
+          <span><b class="num">+{{ pub.gained }}</b>经验</span>
+          <span><b class="num">{{ pub.helped }}</b>位队友</span>
+        </div>
+        {% if pub.projects %}
+        <div class="rc-ribbon" data-rc-ribbon aria-hidden="true">
+          {% for p in pub.projects %}<span style="flex:{{ p.share_pct }} 0 6px;--pc:{{ p.color }}"></span>{% endfor %}
+        </div>
+        <ul class="rc-projs" data-rc-projs>
+          {% for p in pub.projects[:5] %}
+          <li>
+            <span class="rp-name" style="--pc:{{ p.color }}"><i aria-hidden="true"></i>{{ p.name }}</span>
+            <span class="rp-pct">{{ p.share_pct }}%</span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        {% if pub.medals %}<div class="rc-medals">{% for key, n in pub.medals[:6] %}{{ medal(key) }}{% endfor %}</div>{% endif %}
+        <p class="rc-quote" data-rc-quote {% if not pub.quote %}hidden{% endif %}>{% if pub.quote %}「{{ pub.quote.text }}」<cite>— {{ pub.quote.by }}</cite>{% endif %}</p>
+        <span class="rc-foot" data-rc-foot>結 YUI · Lv.{{ pub.level }} {{ pub.level_name }}{% if pub.has_private %} · 公开版{% endif %}</span>
+      </div>
+
       <div class="recap-actions">
         <button type="button" class="btn btn-big" data-save-recap>{{ icon('download') }}存成图片</button>
         <a class="btn btn-line btn-big" href="{{ url_for('honors') }}">回成就页</a>
@@ -125,8 +385,6 @@
     </div>
   </section>
 </div>
-<script type="application/json" id="recap-data">{{ dict(term=r.label, name=g.user.name, done=r.done, gained=r.gained, helped=r.helped|length,
-  medals=r.medals, level=r.level_to.level, level_name=r.level_to.name,
-  quote=dict(text=r.praises[0].text, by=r.praises[0].by) if r.praises else none, tag=r.tags[0][0] if r.tags else none)|tojson }}</script>
+<script type="application/json" id="recap-data">{{ share|tojson }}</script>
 <template data-medal-template>{% for key in medals %}<span data-key="{{ key }}">{{ medal(key) }}</span>{% endfor %}</template>
 {% endblock %}

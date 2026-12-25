@@ -8,7 +8,7 @@ import zlib
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import agenda, archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, projects, stages, tags, talk, teams, tidy, vault, work, wrapup
+from . import agenda, archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, projects, recap_story, stages, tags, talk, teams, tidy, vault, work, wrapup
 from .db import connect, roster
 from .honors import IMPORTANCE
 from .service import InvalidAction, PLACES, TEAM_TZ, act, clap, create_task, edit_task, now, STATUSES
@@ -17,7 +17,8 @@ api = Blueprint('mission_api', __name__, url_prefix='/api/v1')
 SHORT_TITLE = 30   # 标题不超过这么多字，就当它本身是一句人话
 MACHINE = {f'mission_api.{name}' for name in ('vault_list', 'vault_read', 'vault_alike', 'ask_next', 'ask_step', 'ask_release', 'ask_answer',
            'keeper_next', 'keeper_read', 'keeper_write', 'keeper_stored', 'keeper_gone', 'filing_next', 'filing_text', 'filing_done', 'filing_release',
-           'tidy_next', 'tidy_page', 'tidy_done', 'tidy_release')}   # 只给图书管理员用，成员的凭据不行
+           'tidy_next', 'tidy_page', 'tidy_done', 'tidy_release',
+           'recap_next', 'recap_project', 'recap_done', 'recap_release')}   # 只给图书管理员用，成员的凭据不行
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
 
 
@@ -1023,6 +1024,35 @@ def tidy_done(doc_id):
 def tidy_release(doc_id):
     data = payload()
     return ok(tidy.release(database(), doc_id, integer(data.get('rev'), 'rev'), text(data, 'why')))
+
+
+# 学期绘卷编纂，也凭图书管理员的钥匙
+@api.post('/recap/next')
+def recap_next():
+    return ok(dict(next=recap_story.next_one(database())))
+
+
+@api.post('/recap/project')
+def recap_project():
+    data = payload()
+    return ok(recap_story.save_project(database(), integer(data.get('user_id'), 'user_id'), text(data, 'term'),
+                                       text(data, 'project'), text(data, 'source_hash'), data.get('story'),
+                                       text(data, 'style') or recap_story.DEFAULT_STYLE))
+
+
+@api.post('/recap/done')
+def recap_done():
+    data = payload()
+    return ok(recap_story.finish(database(), integer(data.get('user_id'), 'user_id'), text(data, 'term'),
+                                 text(data, 'style'), text(data, 'projects_hash'), data.get('story')))
+
+
+@api.post('/recap/release')
+def recap_release():
+    data = payload()
+    return ok(recap_story.release(database(), integer(data.get('user_id'), 'user_id'), text(data, 'term'),
+                                  text(data, 'style') or recap_story.DEFAULT_STYLE, text(data, 'projects_hash'),
+                                  text(data, 'why'), bool(data.get('transient'))))
 
 
 # ---------------- 手帳 ----------------

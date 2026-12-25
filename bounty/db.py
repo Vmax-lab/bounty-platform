@@ -110,6 +110,31 @@ CREATE TABLE IF NOT EXISTS doc_guides (   -- 原文的导读
  tried INTEGER NOT NULL DEFAULT 0,         -- tries 数的是第几版
  updated_at TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS recap_project_stories (   -- 学期绘卷：按项目增量缓存的图书管理员总结
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ term TEXT NOT NULL,
+ project TEXT NOT NULL,
+ source_hash TEXT NOT NULL,
+ is_private INTEGER NOT NULL DEFAULT 0,
+ story_json TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ PRIMARY KEY(user_id,term,project)
+);
+CREATE TABLE IF NOT EXISTS recap_stories (   -- 学期绘卷：整学期总览、节奏批注、定制印章与馆长来信
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ term TEXT NOT NULL,
+ style TEXT NOT NULL DEFAULT 'factual' CHECK(style IN ('factual','playful','briefing')),
+ projects_hash TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL DEFAULT 'idle' CHECK(status IN ('idle','queued','running','ready','failed')),
+ requested INTEGER NOT NULL DEFAULT 0,
+ tries INTEGER NOT NULL DEFAULT 0,
+ tried_hash TEXT NOT NULL DEFAULT '',
+ leased_at TEXT,
+ note TEXT NOT NULL DEFAULT '',
+ story_json TEXT NOT NULL DEFAULT '',
+ updated_at TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(user_id,term,style)
+);
 CREATE TABLE IF NOT EXISTS leads (
  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
 );

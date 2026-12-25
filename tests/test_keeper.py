@@ -582,7 +582,7 @@ class MemberTest(Fixture):
     def test_copied_files_run_without_installing(self):
         copy = self.temp / 'copied'
         copy.mkdir()
-        for name in ('mission_cli.py', 'mission_find.py', 'mission_keeper.py', 'mission_librarian.py', 'mission_tidy.py', 'mission_vault.py'):
+        for name in ('mission_cli.py', 'mission_find.py', 'mission_keeper.py', 'mission_librarian.py', 'mission_recap.py', 'mission_tidy.py', 'mission_vault.py'):
             shutil.copy(ROOT / name, copy)
         self.offer(3, '托盘'.encode())
         self.site.filing = [dict(id=3, name='笔记.txt', project='仓库')]

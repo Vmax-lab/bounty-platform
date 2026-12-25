@@ -517,6 +517,7 @@ def build_parser():
     librarian.add_argument('--interval', type=float, default=10, help='没有问题时每隔多少秒去看一次（默认 10，最少 5）')
     librarian.add_argument('--vault', '--files', required=True, metavar='库', help='这台机器上的库，和 mission keeper 的 --dir 写同一个；答题前会先和网站对一遍')
     librarian.add_argument('--no-tidy', dest='tidy', action='store_false', help='闲着时不整理长的和「待整理」里的')
+    librarian.add_argument('--no-recap', dest='recap', action='store_false', help='闲着时不编纂学期绘卷')
     librarian.add_argument('--once', action='store_true', help='只处理一个就退出')
     keeper = root.add_parser('keeper', help='保管员：在存文件的机器上一直跑，把整个库和网站对上，附件取来存好、有人要时送回；不用显卡')
     keeper.add_argument('--dir', required=True, metavar='库', help='库放在哪个文件夹')
@@ -754,7 +755,7 @@ def perform(args, global_args, parser):
         import mission_keeper
         store = mission_keeper.Store(args.vault).open()
         machine = Client(server, read_file(args.key_file).strip(), global_args.timeout)
-        return plainly(lambda: mission_librarian.serve(machine.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning, store, args.tidy))
+        return plainly(lambda: mission_librarian.serve(machine.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning, store, args.tidy, args.recap))
     if args.command == 'keeper':
         import mission_keeper
         if args.interval < 5:

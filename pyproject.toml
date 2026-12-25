@@ -12,4 +12,4 @@ requires-python = ">=3.10"
 mission = "mission_cli:main"
 
 [tool.setuptools]
-py-modules = ["mission_cli", "mission_find", "mission_keeper", "mission_librarian", "mission_tidy", "mission_update", "mission_vault"]
+py-modules = ["mission_cli", "mission_find", "mission_keeper", "mission_librarian", "mission_recap", "mission_tidy", "mission_update", "mission_vault"]
