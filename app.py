@@ -11,7 +11,7 @@ from urllib.parse import unquote
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for, jsonify
 from werkzeug.exceptions import NotFound
 from werkzeug.security import check_password_hash, generate_password_hash
-from bounty import alerts, archive, art, attach, blocks, cleanup, discover, extend, games, home, library, library_pages, notes, private, progress, projects, recap, richtext, shame, stages, tags, talk, teams, titles, unlocks, work, wrapup
+from bounty import alerts, archive, art, attach, blocks, cleanup, discover, extend, games, home, library, library_pages, notes, private, progress, projects, recap, recap_story, richtext, shame, stages, tags, talk, teams, titles, unlocks, work, wrapup
 from bounty.db import connect, initialize, roster
 from bounty.honors import COLD_DAYS, EFFORT, IMPORTANCE, URGENCY, MEDALS, award_xp, cold_bonus, medal_key, piece_xp, task_xp
 from bounty.service import (CATEGORIES, STATUSES, KINDS, MAX_INTERESTS, MAX_TEAM, PLACES, TEAM_TZ, InvalidAction, act, can_step_in, clap,
@@ -977,11 +977,47 @@ def create_app(config=None):
         term = request.args.get('term') or current
         if not recap.bounds(term):
             abort(404)
+        requested_style = request.args.get('style')
         with database() as db:
             data = recap.build(db, g.user['id'], term)
             terms = recap.terms(db, g.user['id'])
-        return render_template('recap.html', recap=data, terms=terms, current=current, label=recap.label,
-                               days_left=recap.days_left(term) if term == current else None)
+            story = recap_story.load(db, g.user['id'], term, requested_style, data)
+        share = recap_story.share_payloads(data, g.user['name'], story)
+        return render_template('recap.html', recap=data, story=story, share=share, terms=terms, current=current,
+                               label=recap.label, days_left=recap.days_left(term) if term == current else None)
+
+    @app.post('/recap/refresh')
+    @login_required
+    def recap_refresh():
+        current = recap.term_of(datetime.now(timezone.utc))
+        term = request.form.get('term') or (request.get_json(silent=True) or {}).get('term') or current
+        style = request.form.get('style') or (request.get_json(silent=True) or {}).get('style') or recap_story.DEFAULT_STYLE
+        wants_json = request.is_json or 'application/json' in request.headers.get('Accept', '')
+        try:
+            res = recap_story.request_refresh(app.config['DATABASE'], g.user['id'], term, style)
+        except InvalidAction as error:
+            if wants_json:
+                return json_error(error)
+            flash(str(error), 'error')
+            return redirect(url_for('recap_page', term=current))
+        if wants_json:
+            return jsonify(ok=True, **res)
+        flash(f'已请图书管理员按「{recap_story.STYLES[style]}」重新编纂绘卷，稍后刷新即可看到。', 'success')
+        return redirect(url_for('recap_page', term=term, style=style))
+
+    @app.get('/recap/status')
+    @login_required
+    def recap_status():
+        current = recap.term_of(datetime.now(timezone.utc))
+        term = request.args.get('term') or current
+        if not recap.bounds(term):
+            abort(404)
+        style = request.args.get('style')
+        with database() as db:
+            data = recap.build(db, g.user['id'], term)
+            story = recap_story.load(db, g.user['id'], term, style, data)
+        return jsonify(state=story['state'], style=story['style'], ready_projects=story['ready_projects'],
+                       total_projects=story['total_projects'], updated_at=story['updated_at'], online=story['online'])
 
     @app.get('/tasks/<int:task_id>')
     @login_required

@@ -33,6 +33,7 @@ from collections import Counter
 from xml.parsers import expat
 
 import mission_find
+import mission_recap
 import mission_tidy
 import mission_vault
 
@@ -784,9 +785,9 @@ def aside(folder):
     return folder.split('/')[0].strip() in ('待整理', '原文')
 
 
-def serve(call, url, model, interval=10, budget=90000, think=False, once=False, meaning=None, store=None, tidy=True):
+def serve(call, url, model, interval=10, budget=90000, think=False, once=False, meaning=None, store=None, tidy=True, recap=True):
     """call(method, path, data) 是已登录的 Mission 连接。模型出错就把问题放回去重排，网站最多让试三次。
-    store 是库所在的文件夹（mission_keeper.Store）。先答问题，再整理附件，再算编码，最后走一步整理（tidy 关掉就不做）；走完一步马上回头看问题。"""
+    store 是库所在的文件夹（mission_keeper.Store）。先答问题，再整理附件，再算编码，再编纂绘卷（recap 关掉就不做），最后走一步整理（tidy 关掉就不做）；走完一步马上回头看问题。"""
     last = []
 
     def say(text):
@@ -796,9 +797,10 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
 
     say(f'图书管理员上岗：{model}，每 {interval:g} 秒看一次有没有新问题。')
     index, left, checked = mission_find.Index(store.root, meaning) if meaning else None, False, None
+    chronicler = mission_recap.Recapping(call, url, model, say, complete, awake, hide) if recap else None
     desk = Tidying(call, url, model, store, say) if tidy else None
     while True:
-        item, filed, failed, answered, coded, tidied = None, None, False, False, False, None
+        item, filed, failed, answered, coded, recapped, tidied = None, None, False, False, False, None, None
         try:
             item = call('POST', '/asks/next', dict(vault=1))['data']['next']
             if item:
@@ -827,7 +829,13 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
                 except (ModelError, OSError, sqlite3.Error) as error:
                     failed = True
                     say(str(error) if isinstance(error, ModelError) else f'意思编码没存上（{type(error).__name__}），下次再算。')
-            if desk and not (item or filed or failed or left) and (once or not coded):   # 刚算过编码的，先回头看一眼问题
+            if chronicler and not (item or filed or failed or left) and (once or not coded):
+                try:
+                    recapped = chronicler.turn()
+                except (ModelError, OSError, mission_vault.Trouble) as error:
+                    failed = True
+                    say(f'绘卷编纂停了一下，等会儿接着来：{error}')
+            if desk and not (item or filed or failed or left or recapped) and (once or not coded):   # 刚算过编码的，先回头看一眼问题
                 try:
                     tidied = desk.turn()
                 except (ModelError, OSError, mission_vault.Trouble) as error:
@@ -838,10 +846,12 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
                 raise
             failed = True
             say(str(error))
-        if (left or coded and desk and not once) and not item and not filed and not failed:
+        if (left or coded and (desk or chronicler) and not once) and not item and not filed and not failed:
             continue
         if once:
             return dict(ok=True, data=dict(handled=item['id'] if item else None, answered=answered,
-                                           filed=filed[0] if filed and filed[1] else None, **({'tidied' if tidied[1] else 'tidying': tidied[0]} if tidied else {})))
-        if failed or not (item or filed or tidied):
+                                           filed=filed[0] if filed and filed[1] else None,
+                                           **({'recapped' if recapped[1] else 'recapping': recapped[0]} if recapped else {}),
+                                           **({'tidied' if tidied[1] else 'tidying': tidied[0]} if tidied else {})))
+        if failed or not (item or filed or recapped or tidied):
             time.sleep(interval)

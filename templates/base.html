@@ -42,6 +42,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='art.css') }}">
   {% if request.blueprint == 'library' or request.endpoint == 'detail' %}<link rel="stylesheet" href="{{ url_for('static', filename='library.css') }}">{% endif %}
   {% if request.endpoint in ('index', 'project', 'mine', 'detail', 'archive.board', 'big_list') %}<link rel="stylesheet" href="{{ url_for('static', filename='projects.css') }}">{% endif %}
+  {% if request.endpoint == 'recap_page' %}<link rel="stylesheet" href="{{ url_for('static', filename='recap.css') }}">{% endif %}
   {% endset %}
   {% if not arriving %}{{ sheets }}{% endif %}
   <script type="application/json" id="block-data">{{ block_data|tojson }}</script>
