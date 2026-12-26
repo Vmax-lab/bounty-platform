@@ -12,7 +12,8 @@ from .private import can_see, people, see
 from .service import InvalidAction, STATUSES, now
 
 TRASH_DAYS = 7
-ARCHIVED_STATUSES = ('open', 'active', 'review')
+ARCHIVED_STATUSES = ('open', 'active', 'review', 'done')
+ARCHIVED = "(t.shelved_by IS NOT NULL OR (t.status<>'done' AND t.deadline<=?))"
 
 
 def _parse(value):
@@ -33,6 +34,24 @@ def days_left_in_trash(deleted_at, at=None):
     if seconds <= 0:
         return 0
     return max(1, int((seconds + 86399) // 86400))
+
+
+def shelve(path, task_id, user_id, away):
+    """只改根任务的展示。重复请求不覆盖操作人，也不再写动态。"""
+    with connect(path, write=True) as db:
+        task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()
+        if not task or not can_see(db, user_id, task_id):
+            raise InvalidAction('任务不存在。')
+        if task['parent_id'] is not None:
+            raise InvalidAction('分工不能单独收起或放回，请打开所属大任务。')
+        if task['owner_id'] != user_id:
+            raise InvalidAction('只有任务发布人才能收起或放回这个任务。')
+        if (task['shelved_by'] is not None) == away:
+            return
+        db.execute('UPDATE tasks SET shelved_by=? WHERE id=?', (user_id if away else None, task_id))
+        kind, body = ('shelve', '收起了任务。') if away else ('unshelve', '放回了任务。')
+        db.execute('INSERT INTO events(task_id,user_id,kind,body,created_at) VALUES(?,?,?,?,?)',
+                   (task_id, user_id, kind, body, now()))
 
 
 def soft_delete(path, task_id, user_id):
@@ -180,7 +199,7 @@ def purge_expired(db, moment):
 
 # ---------------- 读 ----------------
 def archived_count(db, viewer, mine=False, kind=None):
-    clauses = ["t.deleted_at IS NULL", "t.parent_id IS NULL", "t.status<>'done'", "t.deadline<=?", see(db, viewer)]
+    clauses = ["t.deleted_at IS NULL", "t.parent_id IS NULL", ARCHIVED, see(db, viewer)]
     params = [now()]
     if mine:
         clauses.append('(t.owner_id=? OR EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=?))')
@@ -192,7 +211,7 @@ def archived_count(db, viewer, mine=False, kind=None):
 
 
 def archived_listing(db, user_id, scope='all', status='', kind='', query=''):
-    clauses = ["t.deleted_at IS NULL", "t.parent_id IS NULL", "t.status<>'done'", "t.deadline<=?", see(db, user_id)]
+    clauses = ["t.deleted_at IS NULL", "t.parent_id IS NULL", ARCHIVED, see(db, user_id)]
     params = [now()]
     if scope == 'published':
         clauses.append('t.owner_id=?')
@@ -213,9 +232,9 @@ def archived_listing(db, user_id, scope='all', status='', kind='', query=''):
         clauses.append('(t.title LIKE ? OR t.description LIKE ?)')
         params.extend([f'%{query}%', f'%{query}%'])
     return db.execute(
-        '''SELECT t.*,u.name owner_name,
+        '''SELECT t.*,u.name owner_name,s.name shelved_name,
                   (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people
-           FROM tasks t JOIN users u ON u.id=t.owner_id
+           FROM tasks t JOIN users u ON u.id=t.owner_id LEFT JOIN users s ON s.id=t.shelved_by
            WHERE ''' + ' AND '.join(clauses) + ' ORDER BY t.deadline DESC,t.id DESC',
         params,
     ).fetchall()
@@ -279,6 +298,16 @@ def install(app):
             items = trash_listing(db, g.user['id'])
             archived_total = archived_count(db, g.user['id'], mine=True)
         return render_template('trash.html', items=items, archived_total=archived_total)
+
+    @page.post('/tasks/<int:task_id>/shelve', defaults={'away': True})
+    @page.post('/tasks/<int:task_id>/unshelve', defaults={'away': False})
+    def shelf_task(task_id, away):
+        try:
+            shelve(path, task_id, g.user['id'], away)
+            flash('任务已收起，可在归档任务里放回。' if away else '任务已放回。', 'success')
+        except InvalidAction as error:
+            flash(str(error), 'error')
+        return redirect(url_for('detail', task_id=task_id))
 
     @page.post('/tasks/<int:task_id>/delete')
     def delete_task(task_id):

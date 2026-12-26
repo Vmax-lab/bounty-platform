@@ -150,7 +150,7 @@ def listing(db, viewer_id, statuses=('open', 'active', 'review')):
             EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=?) joined,
             (SELECT MAX(e.created_at) FROM events e WHERE e.task_id=t.id AND e.kind='accept') done_at
         FROM tasks t JOIN users u ON u.id=t.owner_id
-        WHERE t.deleted_at IS NULL AND t.kind='team' AND t.status IN ({marks}) AND {see(db, viewer_id)}{extra}''',
+        WHERE t.deleted_at IS NULL AND t.shelved_by IS NULL AND t.kind='team' AND t.status IN ({marks}) AND {see(db, viewer_id)}{extra}''',
                       params).fetchall()
     ids = [row['id'] for row in rows]
     members, counts, split_off = members_by_task(db, ids), share_counts(db, ids, viewer_id), shares(db, ids, viewer_id)

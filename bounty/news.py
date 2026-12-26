@@ -36,6 +36,8 @@ KINDS = {
     'accept': ('check doer crew', '验收通过，做完了', False),
     'phase': ('doer', '收了一期，没做完的转到下一期', False),
     'delete': ('check doer', '把任务移进了回收站', False),
+    'shelve': ('check doer', '收起了任务', False),
+    'unshelve': ('check doer', '放回了任务', False),
     'restore': ('check doer', '从回收站恢复了任务', False),
 }
 EXCERPT = ('comment', 'return', 'deliver', 'split', 'extend_ask', 'extend_no', 'edit', 'phase')   # 附上原话的几种
