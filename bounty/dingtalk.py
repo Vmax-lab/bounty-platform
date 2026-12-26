@@ -14,7 +14,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 ROBOT = 'oapi.dingtalk.com'
-KINDS = ('published', 'assigned', 'review', 'returned')
+KINDS = ('published', 'assigned', 'review', 'returned', 'daily')
 MOBILE = re.compile(r'\+?[0-9]{6,15}')
 
 

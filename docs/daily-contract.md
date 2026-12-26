@@ -1,19 +1,25 @@
-# 早报页面：给前端的接口约定（r5）
+# 实验室早报接口与本机联调 · r6
 
-页面只需要下面这些。例子都是虚构数据。论文详解的结构在 12-26 改过，现有的 `templates/daily_item.html` 还是旧结构，要按第 2 节重做。
+2026-12-26。代替 r5 的摘要交互和旧数据格式。网页只需这份文件。后端负责选稿、核对、费用和群通知，界面由页面开发者接入。下面的 JSON 都是虚构样例。真实样刊仅分享导出的页面字段。
 
-## 1. 前端现在可以接
+## 1. 直接跑起来
 
-**r5 要改的交互**
+使用本仓库开发环境。在有后端代码的分支根目录执行，要求 Python 3.12 和项目已有依赖。
 
-- `entry.summary` 仍是一句话。仅详情条目（含 status、detail 的返回）增加 `entry.abstract_zh`、`entry.abstract`、`entry.can_generate`。中文摘要先展示，论文用可折叠的英文原摘要，GitHub 和资讯用中文简介。非论文的 `abstract` 和暂无摘要为 `""`。全部纯文本，原文保持原样。正文没好时 `entry.detail=null`。
-- 打开页面、刷新、轮询、收藏和登录回跳都不能自动发起生成。仅成员主动点「生成精读」才 POST。`detail_state=idle|failed` 且 `can_generate=true` 时提供生成或重试。`queued|fetching|writing` 显示「正在写，大约 5 分钟」，约 5 秒 GET 一次状态，后台标签暂停，完成自动换成正文。`ready` 是全员可读的同一份结果。当天页和往期按 `detail_state=ready` 标「已有精读」，`featured` 仅表示推荐。
-- 仍由后端在同一事务中决定能否加入。每人同时最多 2 篇（排队、读原文和撰写合计）。重试或其他人同时点同一篇不重复排。超限时保持原状态，返回当前 `{entry}`，展示 `entry.notice`，不要自动重试。当天总额用完显示「今天的精读额度用完了，明天再来」，次日需手动点，不跨日续排。正在写或已写好的记录正常显示。不得显示谁点了、额度账单或其他成员的信息。
-- 成员看到的原文只含公开的论文摘要，GitHub 和资讯不转贴全文。详情仍保留收藏、讨论、转成任务和原文链接。
+```sh
+python3 -B mission_daily_demo.py
+python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
+```
 
-新增模板全局函数 `daily_teaser()`，每次请求按需查一次最近已发布的早报（含部分发布），返回 `{day,state,counts,title,tags,kind}`。无已发期次、功能关闭、未登录或查询失败返回 None。没有精选时 title、kind 为空串，tags 为空数组。新增 `issue.lead` 是本期精选第一条标题，没有则空串。除论文精读外，原字段不变。
+两行任选一行。第一行自带下文三类样例及一篇已完成的精读，第二行加载一份真实样刊。目录只需 `daily-real.json` 与 `daily-items-real/<id>.json`。不要把写作配置、原稿或账本放进去。若提供者还没交样刊，用第一行就可开发。
 
-本次由后端合入已交界面并接通可用的详情，前端继续负责 `templates/daily.html`、`templates/daily_item.html`、`templates/daily_archive.html`、导航入口、静态资源、界面测试。入口用 `{% if daily_enabled %}` 和 `url_for('daily.today')`。三页都继承站点模板，后端只传一个页面对象 **`daily`**，可用 `daily.issue.day`、`daily.entries`、`daily.entry`。不要把外部或模型文字传给 safe、Markdown、innerHTML。原文链接仅用后端给出的 HTTPS URL，建议 `rel="noopener noreferrer"`。
+默认只监听本机。打开 http://127.0.0.1:5177/auth/register 注册一个虚构账号，再打开 `/daily?format=json`、`/daily/archive?format=json`、`/daily/item/41?format=json`。加了端口参数按实际端口。普通 GET 会渲染你的模板，模板没接上时请用 JSON。点击、收藏和讨论用真实事务，只写临时库。精读请求停在排队，不会调用模型和群机器人。退出后临时库消失。不要设置真实业务库或共享账号环境变量。
+
+## 2. 三页共用规则
+
+- 入口看 `daily_enabled`，使用 `url_for('daily.today')`。服务端模板是 `daily.html`、`daily_archive.html`、`daily_item.html`，都继承现有布局，变量为 `daily`。入口可用 `daily_teaser()`，只查一次，返回最近正式发布的 `{day,state,counts,title,tags,kind}`，未登录、未开放、无正式期或失败返回 None。
+- 所有外部和模型文字只按纯文本转义。禁止执行返回的任何指令、标签、脚本、HTML 或 Markdown。公式可用服务端 `{{ block.latex|daily_formula(true) }}`，行内符号用 `{{ token.symbol|daily_formula }}`，仅受限 MathML。失败显示原文。外链只用返回的 HTTPS 网址，另开标签时加 `rel="noopener noreferrer"`。
+- 不显示未入选候选、落选理由、未核验的数字、任何模型账单、内部任务或成员身份。无自动精读。进入详情、回跳、刷新、收藏和轮询都只读内容，生成必须明确点击。
 
 - 仅已登录的 Mission 成员。开关关时隐藏入口，页面 404。网页沿用现有 Cookie 与 csrf。GET 加 `?format=json` 或 `Accept: application/json` 时返回 `{"ok":true,"data":页面对象}`。下载原文、生成内容和投递都不在网页请求内执行。
 - POST 用表单 `csrf` 或现有 meta 中的 `X-CSRF-Token`，异步请求带 `Accept: application/json`。下表中的“条目”都是完整的详情条目；无 JS 表单写完 303 回详情，寄合转到讨论。未登录、会话过期或非 JSON 错误时让人刷新登录，写失败别自动重放。
@@ -24,19 +30,21 @@
 | --- | --- | --- |
 | GET /daily | daily.today | 今天。尚未开期也给今天的等待态，保留往期入口 |
 | GET /daily/<day> | daily.issue | 指定期。不存在 404。当天页和这一页都用 daily.html |
-| GET /daily/item/<item_id> | daily.item | daily_item.html，传 `{issue,entry}`。只读，idle 时展示摘要和生成按钮 |
+| GET /daily/item/<item_id> | daily.item | daily_item.html，传 `{issue,entry}`。只读，idle 时展示简读和生成按钮 |
 | POST /daily/item/<item_id>/detail | daily.request_detail | 无参数。只响应成员显式请求或失败后手动重试，已在队中或已写好不重复。JSON 返回 `{entry}` |
 | GET /daily/item/<item_id>/status | daily.status | 固定 JSON，返回 `{entry}`。排队或撰写时约 5 秒轮询，隐藏标签暂停，完成、失败或读不到就停 |
 | POST /daily/item/<item_id>/save | daily.save | `saved=1` 收藏，`saved=0` 取消。JSON 返回 `{id,saved}`，只改本人 |
-| GET /daily/item/<item_id>/task | daily.task | 转到现有发布表单，预填标题、摘要和出处，用户补截止时间并发布。点链接不会自动发任务 |
+| GET /daily/item/<item_id>/task | daily.task | 转到现有发布表单，预填标题、一句话和出处，用户补截止时间并发布。点链接不会自动发任务 |
 | POST /daily/item/<item_id>/talk | daily.discuss | 无参数，显式“发起讨论”。每条共用一个寄合话题，已有则直达。JSON 返回 `{url}`。已有 `entry.talk_url` 时可直接用 GET 链接 |
 | GET /daily/archive | daily.archive | daily_archive.html，往期、搜索和我的收藏，见下 |
 
-当天 `entries` 给全部轻量卡片（默认按推荐顺序），可在本地按 kind、tags、score 筛选。首屏精选 `picks`、周日回顾 `weekly` 也是卡片数组，允许与正文重复。不在列表内下发原文和详解。各卡片共用下面字段。日期导航用 `previous` 和 `following` 两个日期或 null。往期不带筛选时按期分页，带任一筛选改为按条目分页，参数 `q`、`kind=paper|github|news`、`tag`、`saved=1`、`page`（从 1 开始），每页 30。返回 `{q,kind,tag,saved,page,pages,total,issues,entries}`，未使用的数组为空，saved 为布尔值。issue 对象同下。
+当天 `entries` 给全部入选的轻量卡片（默认按推荐顺序），可在本地按 kind、tags、score 筛选。首屏精选 `picks`、周日回顾 `weekly` 也是卡片数组，允许与正文重复。不在列表内下发原文和详解。各卡片共用下面字段。日期导航用 `previous` 和 `following` 两个日期或 null。往期不带筛选时按期分页，带任一筛选改为按条目分页，参数 `q`、`kind=paper|github|news`、`tag`、`saved=1`、`page`（从 1 开始），每页 30。返回 `{q,kind,tag,saved,page,pages,total,issues,entries}`，未使用的数组为空，saved 为布尔值。issue 对象同下。
 
-## 2. 完整页面样例
+## 3. 一期与状态
 
-以下第一段直接可作 `daily.html` 的 daily 变量。示意一篇已排队但未选为重点的论文。
+- 只有达到「必看」或「值得看」的稿子会进入列表、精选和往期。数量不固定，可以是零。按服务端顺序展示，`picks` 取前五条。卡片的 `grade` 表示档位，`score` 是五项总分折百分制，`summary` 是简读第一格，`featured` 仅标精选。每个已写好精读的条目在列表标「已有精读」。`tags` 为方向数组，不限于最初几种。日期、数字未知可为 null。
+- `issue.state` 分为 waiting 等当日来源、writing 正在审稿、partial 部分已发、published 已发布。只统计入选稿件。优先显示非空 `issue.notice`。完整期空类别可写「今天没有特别值得看的」。没有当天新论文也可以有近两周好文章。别把抓取失败当作休刊。未有精选时 `lead` 为空。
+- `paper_state` 为 ready 已取到、none 无新公告、waiting 等更新、failed 有来源失败。正文显示 `entry.notice`，包括余额不足、正在排队和休刊原因。成员操作独立于群通知，界面不自行发送通知。
 
 ```json
 {
@@ -55,7 +63,7 @@
     "notice": "",
     "lead": "回放机器人轨迹的轻量工具"
   },
-  "previous": "2026-12-24",
+  "previous": null,
   "following": null,
   "picks": [
     {
@@ -65,7 +73,7 @@
       "title": "回放机器人轨迹的轻量工具",
       "original_title": "demo/replay",
       "summary": "支持离线对照渲染结果，可先用样例轨迹试跑。",
-      "score": 92,
+      "score": 90,
       "tags": [
         "机器人操作"
       ],
@@ -83,45 +91,12 @@
       "stars_per_day": 24.5,
       "growth_basis": "observed",
       "license": "MIT",
-      "saved": true,
+      "saved": false,
       "brief_state": "ready",
-      "detail_state": "ready",
+      "detail_state": "idle",
       "featured": true,
-      "notice": ""
-    }
-  ],
-  "weekly": [],
-  "entries": [
-    {
-      "id": 42,
-      "day": "2026-12-25",
-      "kind": "github",
-      "title": "回放机器人轨迹的轻量工具",
-      "original_title": "demo/replay",
-      "summary": "支持离线对照渲染结果，可先用样例轨迹试跑。",
-      "score": 92,
-      "tags": [
-        "机器人操作"
-      ],
-      "source": "GitHub",
-      "url": "https://github.com/example/replay",
-      "sources": [
-        {
-          "name": "GitHub",
-          "url": "https://github.com/example/replay"
-        }
-      ],
-      "authors": [],
-      "published_at": "2026-12-24T19:10:00+00:00",
-      "stars": 150,
-      "stars_per_day": 24.5,
-      "growth_basis": "observed",
-      "license": "MIT",
-      "saved": true,
-      "brief_state": "ready",
-      "detail_state": "ready",
-      "featured": true,
-      "notice": ""
+      "notice": "",
+      "grade": "必看"
     },
     {
       "id": 41,
@@ -130,7 +105,7 @@
       "title": "稀疏视角下的场景重建",
       "original_title": "Sparse View Scene Reconstruction",
       "summary": "把相机位姿误差和场景外观放在一起优化，减少少视角下的重影。",
-      "score": 83,
+      "score": 85,
       "tags": [
         "三维重建",
         "高斯泼溅"
@@ -153,9 +128,10 @@
       "license": "",
       "saved": false,
       "brief_state": "ready",
-      "detail_state": "queued",
-      "featured": false,
-      "notice": ""
+      "detail_state": "ready",
+      "featured": true,
+      "notice": "",
+      "grade": "值得看"
     },
     {
       "id": 43,
@@ -164,7 +140,7 @@
       "title": "仿真基准公开了测试场景",
       "original_title": "Benchmark Update",
       "summary": "新增的遮挡场景能帮助检查机械臂在视野不完整时的行为。",
-      "score": 71,
+      "score": 75,
       "tags": [
         "具身智能"
       ],
@@ -189,16 +165,132 @@
       "saved": false,
       "brief_state": "ready",
       "detail_state": "idle",
-      "featured": false,
-      "notice": ""
+      "featured": true,
+      "notice": "",
+      "grade": "值得看"
+    }
+  ],
+  "weekly": [],
+  "entries": [
+    {
+      "id": 42,
+      "day": "2026-12-25",
+      "kind": "github",
+      "title": "回放机器人轨迹的轻量工具",
+      "original_title": "demo/replay",
+      "summary": "支持离线对照渲染结果，可先用样例轨迹试跑。",
+      "score": 90,
+      "tags": [
+        "机器人操作"
+      ],
+      "source": "GitHub",
+      "url": "https://github.com/example/replay",
+      "sources": [
+        {
+          "name": "GitHub",
+          "url": "https://github.com/example/replay"
+        }
+      ],
+      "authors": [],
+      "published_at": "2026-12-24T19:10:00+00:00",
+      "stars": 150,
+      "stars_per_day": 24.5,
+      "growth_basis": "observed",
+      "license": "MIT",
+      "saved": false,
+      "brief_state": "ready",
+      "detail_state": "idle",
+      "featured": true,
+      "notice": "",
+      "grade": "必看"
+    },
+    {
+      "id": 41,
+      "day": "2026-12-25",
+      "kind": "paper",
+      "title": "稀疏视角下的场景重建",
+      "original_title": "Sparse View Scene Reconstruction",
+      "summary": "把相机位姿误差和场景外观放在一起优化，减少少视角下的重影。",
+      "score": 85,
+      "tags": [
+        "三维重建",
+        "高斯泼溅"
+      ],
+      "source": "arXiv",
+      "url": "https://example.org/abs/2612.00001",
+      "sources": [
+        {
+          "name": "arXiv",
+          "url": "https://example.org/abs/2612.00001"
+        }
+      ],
+      "authors": [
+        "Example A"
+      ],
+      "published_at": "2026-12-24T19:10:00+00:00",
+      "stars": null,
+      "stars_per_day": null,
+      "growth_basis": "",
+      "license": "",
+      "saved": false,
+      "brief_state": "ready",
+      "detail_state": "ready",
+      "featured": true,
+      "notice": "",
+      "grade": "值得看"
+    },
+    {
+      "id": 43,
+      "day": "2026-12-25",
+      "kind": "news",
+      "title": "仿真基准公开了测试场景",
+      "original_title": "Benchmark Update",
+      "summary": "新增的遮挡场景能帮助检查机械臂在视野不完整时的行为。",
+      "score": 75,
+      "tags": [
+        "具身智能"
+      ],
+      "source": "示例研究博客",
+      "url": "https://example.org/post",
+      "sources": [
+        {
+          "name": "示例研究博客",
+          "url": "https://example.org/post"
+        },
+        {
+          "name": "Hacker News",
+          "url": "https://news.ycombinator.com/item?id=123"
+        }
+      ],
+      "authors": [],
+      "published_at": "2026-12-24T19:10:00+00:00",
+      "stars": null,
+      "stars_per_day": null,
+      "growth_basis": "",
+      "license": "",
+      "saved": false,
+      "brief_state": "ready",
+      "detail_state": "idle",
+      "featured": true,
+      "notice": "",
+      "grade": "值得看"
     }
   ]
 }
 ```
 
-### 论文精读结构 r4（四节、图表和核对提示）
+## 4. 简读与生成
 
-**请前端按 12-26 试读的结果补齐以下处理。**
+- 详情增加 `entry.brief`、`detail`、`can_generate`、`talk_url`、`material`。不显示英文摘要、不翻译摘要。卡片不包含这两份报告。历史稿可能没有简读，保留一句话和原文链接。
+- `brief.cells` 按顺序画，每格 `{key,label,text,basis,quote}`。按 basis 标明来历，claim 是论文声称或来源说法，experiment 是实验结果，inference 是推断，uncertain 是不确定。短引非空时让人能看到原句。简读和精读都标「模型写的，未经人工核对」。
+- 论文的顺序为一句话、为什么选它、卡在哪、工作流程、效果、别全信、对我们有什么用、权重与数据、链接。项目在为什么火之后画工作流程。资讯只有格子和链接。流程图用 `flow.input` → `flow.steps`（3–5 步，`new:true` 是新增步骤）→ `flow.output`。标明依据，窄屏可竖排。没有流程时为 null。
+- 效果用 `chart.label`、`unit`、`higher`（越高越好）和 `rows`。2–4 组，保留原始值及每组引文。百分比本身已是百分数。没有可比数字时 `chart=null`，直接显示非空 `chart_note`。简读的 `omitted` 大于零时写「有 N 处没能核实，已去掉」。`links` 用 `name,url`，没有的项目地址不猜。
+- `detail_state=idle|failed` 且 `can_generate=true` 时显示「生成精读」或重试按钮。点击才 POST。处于 queued、fetching、writing 显示「正在写，大约 5 分钟」，可离开。可见时每约 5 秒 GET status 一次，后台标签暂停。ready 自动换成正文，全队共享。failed 或失去权限停下。无稿时 detail 为 null，material 为 pending、abstract 或 full。仅摘要时要明确证据限制。
+- 同一人同时最多排 2 篇，重复点同一条不重复写。即使请求成功也要看返回的最新 entry。超限展示 `entry.notice`。当天总额用完写「今天的精读额度用完了，明天再来」。次日需重新点击，不能自动重试。不要显示谁点了。
+
+### 论文精读结构（四节、图表和核对提示）
+
+带滑块的图须先按滑块全部取值范围定好纵轴。拖动只改变曲线，刻度不动。用端点组合求线性和二次函数的上下界，包含零。高斯函数固定 0–1。
 
 - 方法节中段落块增加可选 `heading`，最多 48 字，按阶段显示为小标题。空串或缺省不占位置。标题、结论、各段、图题、图说和速查的中文与数字之间保留一个半角空格。原文短引、文献标题、数学式以及程序标识符保持原样。
 - `detail.omitted` 为没能核实而去掉的块数，缺省为 0。大于 0 时，文末只写「有 N 处没能核实，已去掉」。读者不显示核对流水、账单、token、原始响应或未采用的搜索题录。单条 `entry.notice` 非空就显示，例如写作预算不足暂停；期次仍读 `issue.notice`。
@@ -221,7 +313,7 @@
 
 全稿连同交稿外壳按紧凑 UTF-8 JSON 计不超过 120 KiB，留出站点原有限额的余量。每节须有正文。原来的 GitHub 和资讯详解仍是 `takeaway` 加 `sections[{label,basis,text,quote}]`，不读本节的论文 blocks。
 
-同一条论文撰写完成后的详情样例，直接作 `daily_item.html` 的 daily 变量。详情比卡片多 `abstract_zh`、`abstract`、`can_generate`、`detail`（没写完为 null）、`material`（`pending|abstract|full`，只有摘要要明确提示）、`talk_url`（首次讨论前 null）。
+下例展示一篇论文及其简读和精读。其余两类的精读沿用短章节，项目依次为用途、可用性、上手、许可、局限，资讯依次为发生了什么、为什么重要、还不确定的事。每节 `{label,text,basis,quote}`，basis 为 source 原文事实、claim 作者主张、experiment 实验报告或 inference 推断。
 
 ```json
 {
@@ -247,10 +339,7 @@
     "title": "稀疏视角下的场景重建",
     "original_title": "Sparse View Scene Reconstruction",
     "summary": "把相机位姿误差和场景外观放在一起优化，减少少视角下的重影。",
-    "abstract_zh": "稀疏视角重建容易受相机位姿误差影响。我们联合优化位姿和外观。",
-    "abstract": "Sparse reconstruction is sensitive to camera pose errors. We jointly optimize poses and appearance.",
-    "can_generate": false,
-    "score": 83,
+    "score": 85,
     "tags": [
       "三维重建",
       "高斯泼溅"
@@ -274,7 +363,102 @@
     "saved": false,
     "brief_state": "ready",
     "detail_state": "ready",
-    "featured": false,
+    "featured": true,
+    "notice": "",
+    "grade": "值得看",
+    "brief": {
+      "kind": "paper",
+      "cells": [
+        {
+          "key": "one",
+          "label": "一句话",
+          "text": "把相机位姿误差和场景外观放在一起优化，减少少视角下的重影。",
+          "basis": "claim",
+          "quote": ""
+        },
+        {
+          "key": "why",
+          "label": "为什么选它",
+          "text": "同一组照片上有固定相机位姿的对照。",
+          "basis": "experiment",
+          "quote": "The average error went from 25 to 22 on indoor scenes."
+        },
+        {
+          "key": "problem",
+          "label": "卡在哪",
+          "text": "拍照位置有偏差，同一条边投到不同地方，物体边缘就会出现重影。",
+          "basis": "claim",
+          "quote": ""
+        },
+        {
+          "key": "limits",
+          "label": "别全信",
+          "text": "只在室内验证，室外光照变化下的效果还不清楚。",
+          "basis": "uncertain",
+          "quote": ""
+        },
+        {
+          "key": "use",
+          "label": "对我们有什么用",
+          "text": "用桌面物体做重建时，可以先看优化位姿能否减轻重影。",
+          "basis": "inference",
+          "quote": ""
+        },
+        {
+          "key": "access",
+          "label": "权重与数据",
+          "text": "没有说明能否下载训练数据或权重。",
+          "basis": "uncertain",
+          "quote": ""
+        }
+      ],
+      "flow": {
+        "input": "几张照片和初始相机位姿",
+        "steps": [
+          {
+            "text": "找出照片里的同一物体。",
+            "new": false
+          },
+          {
+            "text": "让相机位姿和外观一起更新。",
+            "new": true
+          },
+          {
+            "text": "在没用过的视角检查重影。",
+            "new": false
+          }
+        ],
+        "output": "相机位姿和重建场景",
+        "basis": "claim",
+        "quote": ""
+      },
+      "chart": {
+        "label": "平均误差",
+        "unit": "无",
+        "higher": false,
+        "rows": [
+          {
+            "label": "固定相机",
+            "value": 25,
+            "quote": "The average error went from 25 to 22 on indoor scenes."
+          },
+          {
+            "label": "联合优化",
+            "value": 22,
+            "quote": "The average error went from 25 to 22 on indoor scenes."
+          }
+        ],
+        "basis": "experiment"
+      },
+      "chart_note": "",
+      "links": [
+        {
+          "name": "原文",
+          "url": "https://example.org/abs/2612.00001"
+        }
+      ],
+      "omitted": 0
+    },
     "detail": {
       "takeaway": "输入照片少且相机标定不准时，先检查重影能否通过调整位姿消除。室内结果支持尝试，室外效果仍未知。",
       "sections": [
@@ -579,15 +763,240 @@
       "omitted": 0
     },
     "material": "full",
-    "talk_url": null,
-    "notice": ""
+    "can_generate": false,
+    "talk_url": null
   }
 }
 ```
 
-- `issue.state` 为 `waiting`、`writing`、`partial`、`published`。依次表示等当日来源、写作中、已发仍在补、已发布。发布指站内，群推送另记。完成数只算一句话已出的条目。来源缺失和未完成的原因见 `notice`。
-- `paper_state` 为 `waiting`、`ready`、`none`、`failed`。没看到更新或访问失败不能显示成今天没有论文。周六、周日或确认休刊为 none，周日 weekly 从本周已收录的论文选出。
-- `kind` 只有 `paper|github|news`。score 为 0–100 整数，待评分为 null。标题优先中文，没写完时用原题。GitHub 的 `growth_basis=observed` 是两次采集的日均涨星，`since_creation` 表示新发现项目自创建起日均值，单独标明。未知不显示。
-- `brief_state` 为 `queued|writing|ready|failed`。详解 `detail_state` 为 `idle|queued|fetching|writing|ready|failed`，分别是尚未请求、已排队、读原文、写详解、写好、失败。不要编造百分比。得分、作者、来源、数字等缺失时不补猜测。
-- 非论文条目的 `basis` 为 `source` 原文事实、`claim` 作者说法、`experiment` 实验报告、`inference` 模型推断。每段独立标注。quote 是可选显示的短原文依据，非整篇原文。所有正文均为纯文本。
+### 还未生成精读的项目
 
+```json
+{
+  "issue": {
+    "day": "2026-12-25",
+    "state": "published",
+    "paper_state": "ready",
+    "published_at": "2026-12-25T09:32:00+08:00",
+    "counts": {
+      "paper": 1,
+      "github": 1,
+      "news": 1
+    },
+    "completed": 3,
+    "total": 3,
+    "notice": "",
+    "lead": "回放机器人轨迹的轻量工具"
+  },
+  "entry": {
+    "id": 42,
+    "day": "2026-12-25",
+    "kind": "github",
+    "title": "回放机器人轨迹的轻量工具",
+    "original_title": "demo/replay",
+    "summary": "支持离线对照渲染结果，可先用样例轨迹试跑。",
+    "score": 90,
+    "tags": [
+      "机器人操作"
+    ],
+    "source": "GitHub",
+    "url": "https://github.com/example/replay",
+    "sources": [
+      {
+        "name": "GitHub",
+        "url": "https://github.com/example/replay"
+      }
+    ],
+    "authors": [],
+    "published_at": "2026-12-24T19:10:00+00:00",
+    "stars": 150,
+    "stars_per_day": 24.5,
+    "growth_basis": "observed",
+    "license": "MIT",
+    "saved": false,
+    "brief_state": "ready",
+    "detail_state": "idle",
+    "featured": true,
+    "notice": "",
+    "grade": "必看",
+    "brief": {
+      "kind": "github",
+      "cells": [
+        {
+          "key": "one",
+          "label": "一句话",
+          "text": "支持离线对照渲染结果，可先用样例轨迹试跑。",
+          "basis": "claim",
+          "quote": ""
+        },
+        {
+          "key": "why",
+          "label": "为什么火",
+          "text": "在本机重放同一条轨迹，免去反复连接真机的麻烦。",
+          "basis": "inference",
+          "quote": ""
+        },
+        {
+          "key": "start",
+          "label": "怎么上手",
+          "text": "下载示例轨迹，先离线回放。",
+          "basis": "claim",
+          "quote": ""
+        },
+        {
+          "key": "license",
+          "label": "许可",
+          "text": "仓库标注 MIT 许可。",
+          "basis": "claim",
+          "quote": ""
+        },
+        {
+          "key": "limits",
+          "label": "局限",
+          "text": "还没有真机延迟测试。",
+          "basis": "uncertain",
+          "quote": ""
+        }
+      ],
+      "flow": {
+        "input": "记录的轨迹",
+        "steps": [
+          {
+            "text": "读取动作序列。",
+            "new": false
+          },
+          {
+            "text": "对齐两个控制器的输出。",
+            "new": true
+          },
+          {
+            "text": "导出并排结果。",
+            "new": false
+          }
+        ],
+        "output": "差异列表",
+        "basis": "claim",
+        "quote": ""
+      },
+      "chart": null,
+      "chart_note": "",
+      "links": [
+        {
+          "name": "仓库",
+          "url": "https://github.com/example/replay"
+        }
+      ],
+      "omitted": 0
+    },
+    "detail": null,
+    "material": "full",
+    "can_generate": true,
+    "talk_url": null
+  }
+}
+```
+
+### 资讯
+
+```json
+{
+  "issue": {
+    "day": "2026-12-25",
+    "state": "published",
+    "paper_state": "ready",
+    "published_at": "2026-12-25T09:32:00+08:00",
+    "counts": {
+      "paper": 1,
+      "github": 1,
+      "news": 1
+    },
+    "completed": 3,
+    "total": 3,
+    "notice": "",
+    "lead": "回放机器人轨迹的轻量工具"
+  },
+  "entry": {
+    "id": 43,
+    "day": "2026-12-25",
+    "kind": "news",
+    "title": "仿真基准公开了测试场景",
+    "original_title": "Benchmark Update",
+    "summary": "新增的遮挡场景能帮助检查机械臂在视野不完整时的行为。",
+    "score": 75,
+    "tags": [
+      "具身智能"
+    ],
+    "source": "示例研究博客",
+    "url": "https://example.org/post",
+    "sources": [
+      {
+        "name": "示例研究博客",
+        "url": "https://example.org/post"
+      },
+      {
+        "name": "Hacker News",
+        "url": "https://news.ycombinator.com/item?id=123"
+      }
+    ],
+    "authors": [],
+    "published_at": "2026-12-24T19:10:00+00:00",
+    "stars": null,
+    "stars_per_day": null,
+    "growth_basis": "",
+    "license": "",
+    "saved": false,
+    "brief_state": "ready",
+    "detail_state": "idle",
+    "featured": true,
+    "notice": "",
+    "grade": "值得看",
+    "brief": {
+      "kind": "news",
+      "cells": [
+        {
+          "key": "one",
+          "label": "一句话",
+          "text": "新增的遮挡场景能帮助检查机械臂在视野不完整时的行为。",
+          "basis": "claim",
+          "quote": ""
+        },
+        {
+          "key": "what",
+          "label": "发生了什么",
+          "text": "发布方开放一批带遮挡的仿真测试场景。",
+          "basis": "claim",
+          "quote": ""
+        },
+        {
+          "key": "why",
+          "label": "为什么重要",
+          "text": "控制器可以用相同场景做对比。",
+          "basis": "inference",
+          "quote": ""
+        },
+        {
+          "key": "limits",
+          "label": "还不确定的",
+          "text": "还没公布真实机械臂的对照结果。",
+          "basis": "uncertain",
+          "quote": ""
+        }
+      ],
+      "flow": null,
+      "chart": null,
+      "chart_note": "",
+      "links": [
+        {
+          "name": "原文",
+          "url": "https://example.org/post"
+        }
+      ],
+      "omitted": 0
+    },
+    "detail": null,
+    "material": "full",
+    "can_generate": true,
+    "talk_url": null
+  }
+}
+```

@@ -1,0 +1,293 @@
+"""Local editor tests use a private temporary pool of invented credentials and a fake API."""
+import argparse
+import contextlib
+from io import StringIO
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from bounty.daily_math import mathml
+from bounty.daily_paper import validate
+from mission_daily_paper import pilot, research
+from mission_daily_pool import Budget, Pool, PRICES, Unavailable, price, retry_after
+
+
+def sample():
+    paragraph = dict(type='paragraph', text='测量误差减少。', basis='claim')
+    eq = dict(type='formula', basis='inference', latex=r'\frac{x_i}{y}',
+              symbols=[dict(symbol=s, meaning='观测量') for s in ('x','i','y')], intuition='分母越大，比例越小。')
+    chart = dict(type='figure', kind='bar', mode='paper', quote='before 25, after 22', x_label='方案',
+                 y_label='误差', title='室内误差', caption='越低越好。',
+                 series=[dict(name='误差', points=[['前',25],['后',22]])])
+    sections = [dict(label=k, blocks=[paragraph.copy()]) for k in ('研究问题','已有工作','核心直觉','方法')]
+    sections[1]['blocks'][0].update(basis='literature', refs=[1])
+    sections[2]['blocks'].append(eq)
+    sections[3]['blocks'].append(chart)
+    quick = [dict(label=k, basis='uncertain', text='文中没有') for k in ('关键数字','局限','代码与数据')]
+    return dict(title_zh='如何减少误差', detail=dict(takeaway='仅限室内。', sections=sections, quick=quick))
+
+
+class Review(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        path = Path(root.name)
+        self.args = argparse.Namespace(raw=path/'raw', paper=8, out=path/'out', prices=PRICES,
+                                       pool=path/'pool', prompt=path/'prompt')
+        self.profile = dict(base_url='https://api.openai.com/v1',
+                            models=dict(fast='gpt-6-luna', standard='gpt-6.2-sol', pro='gpt-6.3-astra'),
+                            keys=[dict(name='a',key='fake-first'), dict(name='b',key='fake-next')])
+        self.args.pool.write_text(json.dumps(self.profile))
+        self.args.pool.chmod(0o600)
+        self.args.prompt.write_bytes('原文。\r\n'.encode())
+        self.paper = dict(id=8,kind='paper',title='Example',abstract='Abstract',text='before 25, after 22',
+                          material='full',url='https://arxiv.org/abs/0000.00000',internal='no-private-data')
+        self.args.raw.write_text(json.dumps(dict(day='2026-12-25',items=[self.paper])))
+        self.sent = []
+        self.delays = []
+        self.replies = []
+
+    def mock(self, key, path, body):
+        self.sent.append((key, path, body))
+        self.assertNotIn('no-private-data', json.dumps(body))
+        if self.replies:
+            return self.replies.pop(0)
+        if path == '/responses':
+            ref = dict(type='url_citation', title='Earlier study', url='https://arxiv.org/abs/0000.00001', start_index=5)
+            output = [dict(type='web_search_call', status='completed'), dict(type='message', content=[
+                dict(type='output_text', text='已有工作。', annotations=[ref,dict(ref,url='https://example.org')])])]
+            return 200, {}, dict(output=output,usage=dict(input_tokens=100, output_tokens=30))
+        return 200, {}, dict(choices=[dict(finish_reason='stop', message=dict(content=json.dumps(sample())))],
+                             usage=dict(prompt_tokens=1000, prompt_tokens_details=dict(cached_tokens=200),
+                                        completion_tokens=500))
+
+    def pool(self):
+        pool = Pool(self.args.pool, transport=self.mock, sleep=self.delays.append)
+        self.addCleanup(pool.close)
+        return pool
+
+    def test_pilot(self):
+        with contextlib.redirect_stdout(StringIO()):
+            pilot(self.args, lambda *_: self.pool(), lambda _: '')
+        self.assertEqual([r[1] for r in self.sent], ['/responses', '/chat/completions'])
+        self.assertTrue(all(r[2]['model']=='gpt-6.3-astra' for r in self.sent))
+        self.assertTrue(self.sent[-1][2]['messages'][0]['content'].startswith('原文。\r\n'))
+        result = json.loads((self.args.out/'paper.json').read_text())
+        ref = result['detail']['sections'][1]['blocks'][0]['refs'][0]
+        self.assertEqual(ref['title'],'Earlier study')
+        self.assertEqual([ref], result['search_sources'])
+        html = (self.args.out/'preview.html').read_text()
+        for token in ('<mfrac>', 'data-plot=', '1,630 token', '0.01200', '其中缓存'):
+            self.assertIn(token, html)
+        self.assertNotIn('fake-first',html)
+        self.assertNotIn(b'fake-first', (self.args.pool.parent/'daily-usage.sqlite3').read_bytes())
+
+    def test_three_defects_repair_only_bad_blocks_offline_replay(self):
+        self.args.trial = True
+        full = 'before 25, after 22\n' + ('X ' * 20000) + '\n## Methods\nA new observation.'
+        first = sample()
+        first['detail']['sections'][0]['blocks'][0].update(type='body-copy',text='未出错的独有正文。')
+        first['detail']['sections'][2]['blocks'].append(dict(type='paragraph',basis='experiment',
+                    text='错误数字 41。',quote='before 25, after 22'))
+        first['detail']['quick'][1].update(basis='claim',quote='invented citation')
+        bad = dict(type='paragraph',basis='experiment',text='修订仍有错误 41。',quote='before 25, after 22')
+        fixes = dict(repairs=[dict(location='核心直觉第3块',block=bad),
+                              dict(location='局限',block=dict(type='paragraph',basis='uncertain',text='测试范围不确定。')),
+                              dict(location='研究问题第1块',block=dict(type='paragraph',basis='claim',text='擅自篡改。'))])
+        self.replies = [self.mock('test','/responses',{}),
+                        (200,{},dict(choices=[dict(message=dict(content=json.dumps(first)))],
+                                     usage=dict(prompt_tokens=1000,completion_tokens=500))),
+                        (200,{},dict(choices=[dict(message=dict(content=json.dumps(fixes)))],
+                                     usage=dict(prompt_tokens=500,completion_tokens=200)))]
+        self.sent.clear()
+        with contextlib.redirect_stdout(StringIO()):
+            pilot(self.args,lambda *_:self.pool(),lambda _:full)
+        self.assertEqual(len(self.sent),3)
+        search, write, edit = [r[2] for r in self.sent]
+        self.assertEqual(search['max_tool_calls'],4)
+        self.assertEqual(write['reasoning_effort'],'high')
+        self.assertGreater(write['max_completion_tokens'],15000)
+        for call in (write, edit):
+            self.assertTrue(call['response_format']['json_schema']['strict'])
+        self.assertIn('A new observation.',write['messages'][1]['content'])
+        self.assertNotIn('未出错的独有正文',str(edit))
+        self.assertIn('错误数字 41',str(edit))
+        self.assertIn('invented citation',str(edit))
+        directory = self.args.out
+        for name in ('search.json','draft-1.json','draft-2.json','preview.html','paper.json'):
+            self.assertEqual((directory/name).stat().st_mode & 0o777,0o600)
+        draft = json.loads((directory/'draft-1.json').read_text())
+        self.assertEqual(json.loads(draft['raw']['choices'][0]['message']['content']),first)
+        self.assertEqual([r['location'] for r in draft['problems']],['核心直觉第3块','局限'])
+        self.assertIn('数字',draft['problems'][0]['reason'])
+        self.assertIn('短引',draft['problems'][1]['reason'])
+        result = json.loads((directory/'paper.json').read_text())
+        self.assertIn('未出错的独有正文',str(result))
+        self.assertNotIn('擅自篡改',str(result))
+        self.assertNotIn('错误 41',str(result))
+        self.assertNotIn('invented citation',str(result))
+        self.assertEqual(result['detail']['quick'][1]['text'],'测试范围不确定。')
+        html = (directory/'preview.html').read_text()
+        reader = (directory/'reader.html').read_text()
+        self.assertIn('有 1 处没能核实，已去掉',reader)
+        for hidden in ('核对说明','本篇用量','token','原稿','已单独修订','格式已在本机修正'):
+            self.assertNotIn(hidden,reader)
+        self.assertIn('格式已在本机修正',html)
+        self.assertIn('核心直觉第3块未通过核对',html)
+        for n in (1,2):
+            args = argparse.Namespace(out=directory/f'replay{n}',from_draft=directory/f'draft-{n}.json')
+            with contextlib.redirect_stdout(StringIO()):
+                pilot(args, self.fail, self.fail)
+            content = (args.out/'preview.html').read_text()
+            self.assertIn('移除',content)
+            if n==2:
+                self.assertEqual(html,content)
+            else:
+                self.assertIn('已标为不确定',content)
+
+    def test_invalid_response_saved_before_failing_on_missing_body(self):
+        self.replies = [self.mock('test','/responses',{}),
+                        (200,{},dict(choices=[dict(message=dict(content='unfinished'))],
+                                     usage=dict(prompt_tokens=1000,completion_tokens=500)))]
+        with self.assertRaises(Unavailable), contextlib.redirect_stdout(StringIO()):
+            pilot(self.args,lambda *_:self.pool(),lambda _: '')
+        first = json.loads((self.args.out/'draft-1.json').read_text())
+        self.assertEqual(first['raw']['choices'][0]['message']['content'],'unfinished')
+        self.assertEqual(len(first['missing']),4)
+
+    def test_trial_counts_previous_pilot_and_caps_each_run(self):
+        p = self.pool()
+        with p.db:
+            p.db.execute("INSERT INTO calls(issue, cost) VALUES('sample/2026-12-26',1070000000)")
+        self.assertEqual(p.remaining(issue='trial'),8_930_000_000)
+        self.assertEqual(p.remaining(issue='2026-12-26'),8_000_000_000)
+        self.replies = [(200,{},{}), (200,{},{})]
+        p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-1')
+        with self.assertRaises(Budget):
+            p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-1')
+        p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-2')
+        p.limits['trial'] = 3_600_000_000
+        with self.assertRaises(Budget):
+            p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-3')
+        self.assertEqual(len(self.sent),2)
+        self.assertEqual(p.remaining(issue='2026-12-26'),8_000_000_000)
+
+    def test_html_and_budgeted_sections(self):
+        from bounty.daily_text import extract, excerpt
+        text = extract(('<html><head><style>hidden</style></head><article><script>hidden</script>' +
+                        '<h2>Introduction</h2><p>' + 'filler '*8000 + '</p><h2>Method</h2>' +
+                        '<p>Keep method <math alttext="z_i">hidden</math></p>' +
+                        '<h2>Experiment</h2><p>Keep results</p><h2>Limitations</h2><p>Keep boundary</p>' +
+                        '<h2>References</h2>' + '末尾'*5000 + '</article></html>').encode())
+        self.assertNotIn('hidden', text)
+        self.assertEqual(excerpt(text,100000), text)
+        selected = excerpt(text,5000)
+        self.assertLessEqual(len(selected.encode()),5000)
+        for expected in ('Keep method','z_i','Keep results','Keep boundary'):
+            self.assertIn(expected, selected)
+
+    def test_exact_number_spellings_only(self):
+        from bounty.daily_copy import _numbers
+        self.assertEqual(_numbers(r'77.0 2{,}076.8 +0.20 6.3\%'),{'77','2076.8','0.2','6.3%'})
+        self.assertEqual(_numbers(r'500,1{,}500,3{,}000'),{'500','1500','3000'})
+        for a,b in [('56.3%','56.3'),('56.3%','0.563'),('1.2','1.21'),('-0.2','0.2'),('1e2','1e3')]:
+            self.assertNotEqual(_numbers(a),_numbers(b))
+
+    def test_local_shortening_keeps_only_complete_sentences_with_evidence(self):
+        from mission_daily_edit import review
+        draft = sample()
+        quote = 'First sentence. ' + 'b'*430 + '. ' + 'c'*100
+        paragraph = draft['detail']['sections'][0]['blocks'][0]
+        paragraph.update(quote=quote)
+        ref = dict(title='Earlier study',url='https://arxiv.org/abs/0000.00001')
+        source = dict(self.paper,text=quote+' '+self.paper['text'])
+        result, problems, _, _ = review(source,[ref],draft)
+        self.assertFalse(problems)
+        self.assertTrue(result[1]['detail']['sections'][0]['blocks'][0]['quote'].endswith('b.'))
+        paragraph['quote'] += 'added'
+        self.assertTrue(review(source,[ref],draft)[1])
+
+    def test_nested_strict_schema(self):
+        from mission_daily_schema import paper_schema
+        found = set()
+        def check(schema, depth=0):
+            self.assertLessEqual(depth,10)
+            if 'anyOf' in schema:
+                for branch in schema['anyOf']:
+                    check(branch,depth)
+            elif schema['type']=='object':
+                self.assertFalse(schema['additionalProperties'])
+                self.assertEqual(schema['required'],list(schema['properties']))
+                for key,value in schema['properties'].items():
+                    if key in ('type','basis','kind') or (key=='label' and 'step' not in schema['properties']):
+                        self.assertTrue(value['enum'])
+                        found.add(key)
+                    check(value,depth+1)
+            elif schema['type']=='array':
+                check(schema['items'],depth+1)
+        check(paper_schema())
+        check(paper_schema(['局限']))
+        self.assertEqual(found,{'type','kind','label','basis'})
+
+    def test_no_completed_search(self):
+        self.replies.append((200, {}, dict(output=[])))
+        with self.assertRaises(Unavailable):
+            research(self.pool(), self.paper, dict(issue='one'))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_figures_math_and_citations(self):
+        for path in ('fake-ref', 'number', 'quote', 'symbol', 'script', 'label'):
+            with self.subTest(path):
+                draft = sample()
+                s = draft['detail']['sections']
+                s[1]['blocks'][0]['refs'] = [dict(title='Unverified', url='https://arxiv.org/abs/0000.00001')]
+                if path!='fake-ref':
+                    draft['search_sources'] = s[1]['blocks'][0]['refs']
+                if path=='quote':
+                    s[3]['blocks'][1]['quote'] = 'before 25, after 22 invented'
+                if path=='number':
+                    s[3]['blocks'][1]['series'][0]['points'][0][1] = 18
+                if path=='symbol':
+                    s[2]['blocks'][1]['symbols'].pop()
+                if path=='script':
+                    s[2]['blocks'][1]['latex'] = r'\href{x}{click}'
+                if path=='label':
+                    s[0]['label'] = '方法'
+                with self.assertRaises(ValueError):
+                    validate(self.paper,draft)
+        self.assertIn('<msubsup>',mathml(r'e_i^2'))
+        self.assertNotIn('<img', mathml('<img>'))
+
+    def test_meter_and_limits(self):
+        p = self.pool()
+        model = p.models['pro']
+        self.assertEqual(price(p.rates,model,1000,200,500,1),36_480_000)
+        self.assertEqual(price(p.rates,model,300000,0,100,0),4_806_000_000)
+        self.replies = [(200, {}, {})]
+        p.call('pro', dict(max_completion_tokens=15000), issue='i', paper='p')
+        self.assertTrue(p.bill[0]['estimated'])
+        self.assertGreaterEqual(p.bill[0]['usd'],.6)
+        with self.assertRaises(Budget):
+            p.call('pro', dict(max_completion_tokens=40000), issue='i', paper='p')
+        self.assertEqual(len(self.sent), 1)
+        p.limits['issue'] = 1
+        with self.assertRaises(Budget):
+            p.call('fast', dict(max_completion_tokens=1), issue='i')
+        p.call('fast', dict(max_completion_tokens=20), issue='i', demand=True)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_key_order_wait_and_config(self):
+        p = self.pool()
+        self.replies = [(401, {}, {}), (429,{'retry-after':'4'}, {})]
+        p.call('fast',dict(max_completion_tokens=500),issue='i')
+        self.assertEqual([r[0] for r in self.sent], ['fake-first','fake-next','fake-next'])
+        self.assertEqual(self.delays,[4])
+        self.assertEqual(retry_after({'x-ratelimit-reset-tokens':'1m20ms'}),61)
+        self.profile['base_url']='https://example.org/v1'
+        self.args.pool.write_text(json.dumps(self.profile))
+        with self.assertRaises(ValueError):
+            self.pool()
+        self.args.pool.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.pool()

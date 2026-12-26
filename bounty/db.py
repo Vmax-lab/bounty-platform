@@ -38,6 +38,37 @@ CREATE TABLE IF NOT EXISTS dingtalk_events (
 );
 CREATE INDEX IF NOT EXISTS dingtalk_outbox ON dingtalk_events(due) WHERE state='queued';
 CREATE TABLE IF NOT EXISTS dingtalk_pause (id INTEGER PRIMARY KEY, until_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS daily_issues (
+ day TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'waiting', paper_state TEXT NOT NULL DEFAULT 'waiting',
+ notice TEXT NOT NULL DEFAULT '', published_at TEXT, selected INTEGER NOT NULL DEFAULT 0,
+ sources_ready INTEGER NOT NULL DEFAULT 0,
+ curated INTEGER NOT NULL DEFAULT 0, rehearsal INTEGER NOT NULL DEFAULT 0,
+ rank_state TEXT NOT NULL DEFAULT 'idle', rank_turn INTEGER NOT NULL DEFAULT 0,
+ rank_tries INTEGER NOT NULL DEFAULT 0, rank_due INTEGER NOT NULL DEFAULT 0,
+ push TEXT NOT NULL DEFAULT 'off', due INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS daily_items (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL REFERENCES daily_issues(day),
+ kind TEXT NOT NULL, source_key TEXT NOT NULL, original_title TEXT NOT NULL, meta TEXT NOT NULL,
+ abstract TEXT NOT NULL, abstract_zh TEXT NOT NULL DEFAULT '', material TEXT NOT NULL DEFAULT 'pending', body TEXT NOT NULL DEFAULT '',
+ title_zh TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL,
+ score INTEGER, featured INTEGER NOT NULL DEFAULT 0, detail TEXT,
+ stage TEXT NOT NULL DEFAULT 'legacy', grade TEXT NOT NULL DEFAULT '', review_order INTEGER NOT NULL DEFAULT 0,
+ assessment TEXT NOT NULL DEFAULT '{}', brief_json TEXT, library_state TEXT NOT NULL DEFAULT '',
+ brief_state TEXT NOT NULL DEFAULT 'queued', detail_state TEXT NOT NULL DEFAULT 'idle',
+ turn INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0,
+ on_demand INTEGER NOT NULL DEFAULT 0, budget TEXT NOT NULL DEFAULT '',
+ requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL, requested_day TEXT NOT NULL DEFAULT '',
+ topic_id INTEGER REFERENCES topics(id), UNIQUE(day,kind,source_key)
+);
+CREATE INDEX IF NOT EXISTS daily_history ON daily_items(kind,source_key,day);
+CREATE INDEX IF NOT EXISTS daily_pending ON daily_items(due,day)
+ WHERE brief_state IN ('queued','writing') OR detail_state IN ('queued','fetching','writing');
+CREATE TABLE IF NOT EXISTS daily_saves (
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES daily_items(id),
+ PRIMARY KEY(user_id,item_id)
+);
+CREATE TABLE IF NOT EXISTS daily_sources (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS honors (
  task_id INTEGER NOT NULL REFERENCES tasks(id),
  user_id INTEGER NOT NULL REFERENCES users(id),
@@ -476,6 +507,24 @@ def initialize(path):
         if 'game_runs' in tables and 'mode' not in {row['name'] for row in db.execute('PRAGMA table_info(game_runs)')}:
             db.execute("ALTER TABLE game_runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'normal'")
         db.executescript(SCHEMA)
+        # Early pilot databases already have the four daily tables.
+        for table, extra in (
+            ('daily_issues', {'curated': 'INTEGER NOT NULL DEFAULT 0', 'rehearsal': 'INTEGER NOT NULL DEFAULT 0',
+                              'rank_state': "TEXT NOT NULL DEFAULT 'idle'", 'rank_turn': 'INTEGER NOT NULL DEFAULT 0',
+                              'rank_tries': 'INTEGER NOT NULL DEFAULT 0', 'rank_due': 'INTEGER NOT NULL DEFAULT 0'}),
+            ('daily_items', {'stage': "TEXT NOT NULL DEFAULT 'legacy'", 'grade': "TEXT NOT NULL DEFAULT ''",
+                             'review_order': 'INTEGER NOT NULL DEFAULT 0', 'assessment': "TEXT NOT NULL DEFAULT '{}'",
+                             'brief_json': 'TEXT', 'library_state': "TEXT NOT NULL DEFAULT ''",
+                             'on_demand': 'INTEGER NOT NULL DEFAULT 0', 'budget': "TEXT NOT NULL DEFAULT ''",
+                             'abstract_zh': "TEXT NOT NULL DEFAULT ''", 'requested_day': "TEXT NOT NULL DEFAULT ''",
+                             'requested_by': 'INTEGER REFERENCES users(id) ON DELETE SET NULL'}),
+        ):
+            existing = {col['name'] for col in db.execute(f'PRAGMA table_info({table})')}
+            for column, kind in extra.items():
+                if column not in existing:
+                    db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
+        db.execute("""CREATE INDEX IF NOT EXISTS daily_active_requests ON daily_items(requested_by,requested_day)
+                      WHERE detail_state IN ('queued','fetching','writing')""")
         db.execute("INSERT OR IGNORE INTO meta (key,value) VALUES ('site_id',lower(hex(randomblob(8))))")   # 存附件的机器凭它认这个库
         if 'seen_at' not in {row['name'] for row in db.execute('PRAGMA table_info(honors)')}:
             db.execute('ALTER TABLE honors ADD COLUMN seen_at TEXT')

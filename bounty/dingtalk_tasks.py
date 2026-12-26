@@ -1,5 +1,6 @@
 """Public task transitions only. SQLite stores references, never rendered messages or phone numbers."""
 import json
+import logging
 from pathlib import Path
 import re
 import sqlite3
@@ -131,9 +132,10 @@ def _due(db, now):
 class Channel:
     def __init__(self, path, root, origin, members, enabled, send):
         self.path, self.root, self.origin = path, root, origin
-        self.members, self.enabled, self.send = members, enabled, send
+        self.members, self.enabled, self.send = members, frozenset(enabled), send
         self.clock = lambda: time.time_ns() // 1_000_000
         self.next_cleanup = 0
+        self.daily = None
         with connect(path, write=True) as db:
             db.executemany("UPDATE dingtalk_events SET state='cancelled' WHERE kind=? AND state='queued'",
                            [(kind,) for kind in dingtalk.KINDS if kind not in enabled])
@@ -170,12 +172,29 @@ class Channel:
                 return
             batch = batch[:len(batch)//2]
         # Commit uncertainty *before* sending. A process death or lost reply must never replay a POST.
+        if not self.reserve(db, self.clock()):
+            return
         db.executemany("UPDATE dingtalk_events SET state='unknown',attempts=attempts+1 WHERE rowid=?",
                        [(row['rowid'],) for row, _ in batch])
-        db.execute('INSERT OR REPLACE INTO dingtalk_pause VALUES(1,?)', (self.clock() + INTERVAL,))
         return batch, message
 
+    @staticmethod
+    def reserve(db, now):
+        return db.execute('''INSERT INTO dingtalk_pause VALUES(1,?) ON CONFLICT(id)
+            DO UPDATE SET until_ms=excluded.until_ms WHERE until_ms<=?''', (now + INTERVAL, now)).rowcount == 1
+
+    @staticmethod
+    def pause(db, now):
+        db.execute('INSERT OR REPLACE INTO dingtalk_pause VALUES(1,?)', (now + 600_000,))
+
     def tick(self):
+        if self.daily:
+            try:
+                if self.daily(self):
+                    return
+            except Exception:
+                # Daily publishing must not block unrelated task notifications.
+                logging.getLogger(__name__).warning('早报投递暂不可用，继续处理任务通知。')
         now = self.clock()
         with connect(self.path) as db:
             due = _due(db, now)
@@ -205,7 +224,7 @@ class Channel:
         now = self.clock()
         with connect(self.path, write=True) as db:
             if result == 'limited':
-                db.execute('INSERT OR REPLACE INTO dingtalk_pause VALUES(1,?)', (now + 600_000,))
+                self.pause(db, now)
             for row, _ in batch:
                 attempts = row['attempts']
                 state = 'sent' if result == 'sent' else 'failed' if attempts >= 2 else 'queued'

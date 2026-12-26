@@ -1,0 +1,100 @@
+"""Extract arXiv text without running scripts, retaining section boundaries for budgeted reading."""
+from html.parser import HTMLParser
+import re
+
+
+class PaperHTML(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.hidden = ''
+        self.fields = []
+        self.head = False
+        self.data = []
+
+    def flush(self):
+        text = ' '.join(''.join(self.data).replace('\0', '').split())
+        if text:
+            self.fields.append(('## ' if self.head else '') + text)
+        self.data.clear()
+
+    def handle_starttag(self, tag, attrs):
+        if self.hidden:
+            return
+        if tag in ('nav', 'style', 'script', 'svg', 'noscript', 'footer', 'template', 'head'):
+            self.hidden = tag
+        elif tag == 'math' and dict(attrs).get('alttext'):
+            self.data.append(' ' + dict(attrs)['alttext'] + ' ')
+            self.hidden = tag
+        elif tag in ('h1','h2','h3','h4','h5','h6'):
+            self.flush()
+            self.head = True
+        elif tag in ('p', 'tr','li','section','figcaption'):
+            self.flush()
+        elif tag in ('th','td','br'):
+            self.data.append(' ')
+
+    def handle_endtag(self, tag):
+        if self.hidden:
+            if self.hidden == tag:
+                self.hidden = ''
+        elif tag in ('h1','h2','h3','h4','h5','h6'):
+            self.flush()
+            self.head = False
+        elif tag in ('p','tr','li','section','figcaption'):
+            self.flush()
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.data.append(data)
+
+    def text(self):
+        self.close()
+        self.flush()
+        return '\n'.join(self.fields)
+
+
+def extract(raw):
+    doc = PaperHTML()
+    doc.feed(raw.decode('utf8', 'replace'))
+    return doc.text()
+
+
+def _clip(text, size):
+    data = text.encode()
+    if len(data) <= size:
+        return text
+    mark = '\n[…]\n'
+    n = size-len(mark.encode())
+    if n < 4:
+        return ''
+    head = n*2//3
+    return data[:head].decode('utf-8','ignore') + mark + data[-(n-head):].decode('utf-8','ignore')
+
+
+def excerpt(text, limit):
+    """One UTF-8 byte per possible input token. Preserve whole papers that fit."""
+    if len(text.encode()) <= limit:
+        return text
+    groups, which = [[],[],[],[],[]], 3
+    for part in re.split(r'(?m)(?=^## )', text):
+        heading = part.partition('\n')[0][:180].lower()
+        if re.search(r'limitation|discussion|conclusion|failure|broader impact', heading):
+            which = 2
+        elif re.search(r'experiment|ablation|result|evaluation|comparison|benchmark|metric', heading):
+            which = 1
+        elif re.search(r'method|approach|architecture|framework|algorithm|model|implementation|training', heading):
+            which = 0
+        elif re.search(r'references|acknowledg|bibliography', heading):
+            which = 4
+        elif re.search(r'introduction|related work|abstract|appendix|supplement', heading):
+            which = 3
+        groups[which].append(part)
+    rows = [''.join(group) for group in groups]
+    if not any(rows[:3]):
+        return _clip(text, limit)
+    available = max(0,limit-64)
+    sizes = [len(t.encode()) for t in rows]
+    amounts = [min(size, available*w//100) for w, size in zip((38,34,15,13,0), sizes)]
+    for i in range(len(rows)):
+        amounts[i] += min(sizes[i]-amounts[i], available-sum(amounts))
+    return '\n[…]\n'.join(_clip(row, n) for row,n in zip(rows,amounts) if n)
