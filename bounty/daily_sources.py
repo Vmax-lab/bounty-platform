@@ -395,6 +395,10 @@ class Backoff(OSError):
     """Don't hold up other sources while one origin is rate limited."""
 
 
+class LocalWait(Backoff):
+    """This call did not reach the origin. Wait for the shared slot."""
+
+
 class _SearchLimit(Backoff):
     """GitHub supplied neither an explicit pause nor an exhausted search quota reset."""
 
@@ -474,7 +478,7 @@ class Collector:
         self.path, self.get = path, get
         self._recent = {}
 
-    def _read(self, host, path, limit=2_000_000):
+    def _read(self, host, path, limit=2_000_000, *, with_root=False):
         # Both listings and articles use the same persistent clock, even after a worker restart.
         search = host == 'api.github.com' and path.startswith('/search/')
         github = host == 'api.github.com' and not search
@@ -484,9 +488,12 @@ class Collector:
                 now = time.time()
                 slot = previous(db, host)
                 wait = slot.get('after', 0) - now
-                history = [t for t in slot.get('reads', []) if t > now - 3600]
-                if github and len(history) >= 55:
-                    raise Backoff(history[0] + 3600 - now)
+                history = [t for t in slot.get('reads', []) if t + 3600 > now]
+                if github:
+                    # Check room for both files before starting a pair. Charge only actual reads.
+                    excess = len(history) + (2 if with_root else 1) - 55
+                    if excess > 0:
+                        wait = max(wait, history[excess - 1] + 3600 - now)
                 if wait <= 0:
                     if github:
                         history.append(now)
@@ -497,7 +504,7 @@ class Collector:
                     record(db, host, slot)
                     break
             if wait > 7:
-                raise Backoff(wait)
+                raise LocalWait(wait)
             time.sleep(wait)
         try:
             return self.get(host, path, limit)
@@ -527,7 +534,13 @@ class Collector:
     def evidence(self, item):
         from .daily_evidence import Evidence
         from .daily_digest import POLICY
-        reader = Evidence(POLICY, get=self._read)
+
+        def read(host, path, limit):
+            if host == 'api.github.com' and path.endswith('/readme'):
+                return self._read(host, path, limit, with_root=True)
+            return self._read(host, path, limit)
+
+        reader = Evidence(POLICY, get=read)
         if item['kind']=='paper':
             reader.fulltext(item)
         else:
