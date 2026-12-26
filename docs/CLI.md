@@ -289,6 +289,8 @@ mission todo doing 12 | done 12 | drop 12 | reopen 12
 
 ## 工作量
 
+团队列表只列在册成员。按编号查个人时，仍能看到离队成员留下的贡献和勋章。
+
 ```bash
 mission work                             # 这周每个人做了几份贡献、拿了哪些勋章、手上还有几件
 mission work --period month              # week（默认）、month、term、all

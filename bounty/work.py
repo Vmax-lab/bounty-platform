@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from flask import Blueprint, abort, g, redirect, render_template, request, url_for
 
 from . import private, recap, stages
-from .db import connect
+from .db import connect, roster
 from .honors import MEDALS, award_xp, medal_key
 from .progress import earned_xp
 from .service import InvalidAction, now
@@ -44,20 +44,24 @@ def settle_medals(path):
 def everyone(db, viewer, start):
     """每个人一行：贡献几份、各是什么、拿了哪些勋章、多少经验、手上还开着几件。做得多的在前；这段时间没有记录的单独放。"""
     people = {row['id']: dict(id=row['id'], name=row['name'], tally=dict.fromkeys(stages.CONTRIBUTIONS, 0), ribbons=[], medals={}, total=0,
-                              open=0, late=0) for row in db.execute('SELECT id,name FROM users ORDER BY name,id')}
+                              open=0, late=0) for row in roster(db)}
     for row in db.execute('''SELECT p.user_id,d.kind,t.importance||'-'||t.urgency key,COUNT(*) n FROM delivery_people p
             JOIN deliveries d ON d.id=p.delivery_id JOIN tasks t ON t.id=d.task_id WHERE d.created_at>=? GROUP BY 1,2,3''', (start,)):
-        person = people[row['user_id']]
+        person = people.get(row['user_id'])
+        if person is None:
+            continue
         person['tally'][row['kind']] += row['n']
         person['total'] += row['n']
         person['ribbons'].append((row['kind'], row['key'], row['n']))
     for row in db.execute('SELECT user_id,medal_key,COUNT(*) n FROM honors WHERE awarded_at>=? GROUP BY 1,2', (start,)):
-        people[row['user_id']]['medals'][row['medal_key']] = row['n']
+        if row['user_id'] in people:
+            people[row['user_id']]['medals'][row['medal_key']] = row['n']
     for row in db.execute('''SELECT m.user_id,COUNT(*) n,SUM(t.deadline<=:now) late FROM task_members m JOIN tasks t ON t.id=m.task_id
             LEFT JOIN tasks b ON b.id=t.parent_id WHERE t.status='active' AND t.deleted_at IS NULL AND b.deleted_at IS NULL
               AND COALESCE(b.status,'')<>'done' AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id AND c.deleted_at IS NULL)
             GROUP BY 1''', dict(now=now())):
-        people[row['user_id']].update(open=row['n'], late=row['late'])
+        if row['user_id'] in people:
+            people[row['user_id']].update(open=row['n'], late=row['late'])
     gained, kinds, keys = earned_xp(db, since=start), list(stages.CONTRIBUTIONS), list(MEDALS)
     for person in people.values():
         person['xp'] = gained.get(person['id'], 0)

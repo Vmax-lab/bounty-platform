@@ -157,6 +157,7 @@ def _who(db, docs):
         return {**_who(db, [doc for doc in docs if doc['id'] not in bases]), **{doc_id: told[base['id']] for doc_id, base in bases.items()}}
     shut = [doc['id'] for doc in docs if doc['closed']]
     named, heads, home = {}, {row['id'] for row in leads(db)} if shut else set(), {}
+    current = {person['id'] for person in roster(db)} if shut else set()
     for at in range(0, len(shut), 500):
         part = shut[at:at + 500]
         for row in db.execute(f"SELECT p.doc_id,u.id,u.name FROM doc_people p JOIN users u ON u.id=p.user_id WHERE p.doc_id IN ({','.join('?' * len(part))}) ORDER BY u.name,u.id", part):
@@ -169,7 +170,8 @@ def _who(db, docs):
     found = {}
     for doc in docs:
         people = named.get(doc['id'], [])
-        extra = '、'.join(person['name'] for person in people if person['id'] not in heads)
+        # 权限变更仍比对原始名单。只在显示名单时排除已离队的人。
+        extra = '、'.join(person['name'] for person in people if person['id'] in current and person['id'] not in heads)
         found[doc['id']] = dict(closed=bool(doc['closed']), people=people, follows=doc['id'] in home, text=f"「{home[doc['id']]}」里的人" if doc['id'] in home
                                 else '看得到这个任务的人' if doc['task_id'] in secret or doc['id'] in filed else '全员' if not doc['closed'] else '主负责人' + (f'和 {extra}' if extra else ''))
     return found
