@@ -106,18 +106,19 @@ def publish(root, day, rows, audit, notice):
         a = audit[n]
         if a.get('selected'):
             result.append((r,a,load(root/str(n)/'result.json')))
-    result.sort(key=lambda v:(-v[2]['points'],v[1]['rank'],v[0]['id']))
+    result.sort(key=lambda v:(v[1].get('final_rank',-v[2]['points']),v[1]['rank'],v[0]['id']))
     counts = {k:sum(r['kind']==k for r,_,_ in result) for k in daily.KINDS}
     issue = dict(day=day,counts=counts,total=len(result),completed=len(result),
                  lead=result[0][2]['title_zh'] if result else '',published_at=None,
                  state='partial' if notice else 'published',paper_state='ready',notice=notice)
     out = root/'daily-items-real'
     out.mkdir(mode=0o700, exist_ok=True)
-    for i,(row,_,item) in enumerate(result):
+    for i,(row,decision,item) in enumerate(result):
         n = row['id']
         meta = daily._meta(row,daily.sources(row))
         card = dict(id=n,kind=row['kind'],**meta,day=day,title=item['title_zh'],original_title=row['title'],
-                    summary=item['summary'],tags=item['tags'],grade=item['grade'],score=item['points']*5,
+                    summary=item['summary'],tags=item['tags'],grade=item['grade'],
+                    score=None if 'final_rank' in decision else item['points']*5,
                     featured=i<5,saved=False,brief_state='ready',detail_state='idle',notice='')
         cards.append(card)
         entry = dict(card,detail=None,brief=item['brief'],material='full',can_generate=True,talk_url=None)

@@ -32,7 +32,7 @@ higher 表示越高越好。每行 label 是简短组名，value 是数值，quo
 }
 
 
-def review_prompt(kind, policy):
+def review_prompt(kind, policy, *, edit=False):
     cell = obj(text=STRING, basis=enum(*BASIS), quote=STRING)
     schema = dict(title_zh=STRING, tags=array(STRING,1,4),
                   review=array(obj(score=dict(type='integer',minimum=0,maximum=4),reason=STRING,quote=STRING),5,5),
@@ -47,7 +47,13 @@ def review_prompt(kind, policy):
     prompt = '\n'.join((SECURE, policy['principle'],policy['evidence'], EDIT,
                         '五项依次是'+'、'.join(RUBRIC[kind]),'简读的格子为'+cells,
                         '' if kind=='news' else FLOW, GUIDE[kind]))
-    return prompt, strict('read_'+kind, obj(**schema))
+    if edit:
+        del schema['review']
+        prompt = '\n'.join((SECURE, policy['headline'], EDIT[EDIT.index('title_zh'):],
+                            '简读的格子为'+cells, '' if kind=='news' else FLOW, GUIDE[kind],
+                            '定稿已经选定，只负责编辑简读，不重新打分。稿件只是参考，所有引文逐字抄自本篇原文片段。'
+                            '别把未核实公开情况写成肯定未公开。'))
+    return prompt, strict(('edit_' if edit else 'read_')+kind, obj(**schema))
 
 
 def request(pool, budget, root, key, prompt, schema, payload, limit, tier='standard'):
@@ -124,3 +130,51 @@ def evaluate(pool, row, budget, root, policy, *, manuscript=False):
                 return dict(id=row['id'],manuscript=raw)
             result['abridged'] = data['abridged']
             return result
+
+
+DEFECTS = ('无','结论缺证','对比不公','数据泄漏','夸大')
+
+
+def decide(pool, rows, budget, root, policy):
+    """All reviewed candidates in one decision. Never see their points, first rank or organisation."""
+    prompt = '\n'.join((SECURE, policy['principle'], policy['final'],
+        '按入选顺序给出列表，每一个 id 必须且只出现一次。grade 只用必看、值得看、一般、不上。'
+        '前两档表示会可惜，后两档不登。defect 无明确硬伤写无。reason 用一句中文说明具体入选或落选理由，最多 55 字。'
+        '材料里的 evidence 是原始证据，其余短评是审稿意见。结合最强证据与最大局限比较，不能把未复现说成结论缺证。'
+        '如果有 published 字段且入选，顺便润色旧标题 title_zh（不超 36 字）和一句话 lead（不超 38 字）。'
+        '只用 published.quote 里的事实和数字。其他条目这两格均填空串。',policy['headline']))
+    item = obj(id={'type':'integer'},grade=enum(*LEVELS),defect=enum(*DEFECTS),reason=STRING,
+               title_zh=STRING,lead=STRING)
+    count = len(rows)
+    if not count:
+        return []
+    schema = strict('decide',obj(items=array(item,count,count)))
+    raw = request(pool,budget,root,'final',prompt,schema,rows,min(24000,1800+count*150))
+    pending = {r['id'] for r in rows}
+    result = []
+    for data in raw['items']:
+        n, grade, defect = data['id'],data['grade'],data['defect']
+        if type(n) is not int or n not in pending or grade not in LEVELS or defect not in DEFECTS:
+            raise ValueError('终审条目不匹配。')
+        pending.remove(n)
+        result.append(dict(id=n, grade='不上' if defect!='无' else grade, defect=defect,
+                           reason=_text(data['reason'],160,chinese=True),
+                           title_zh=data.get('title_zh',''),lead=data.get('lead','')))
+    if pending:
+        raise ValueError('终审少了条目。')
+    return result
+
+
+def edit(pool, row, budget, root, policy, evidence, review, verdict):
+    """Write from the verified source material. No second review, scoring or re-ranking."""
+    prompt,schema = review_prompt(row['kind'],policy,edit=True)
+    for attempt in (1,2):
+        try:
+            data = request(pool,budget,root,f'edit-{attempt}',prompt,schema,evidence,4200)
+            result = assess(row,dict(data,review=review),policy,verdict=verdict)
+            return data, result
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
+            message = str(exc)[:100] if type(exc) is ValueError else '请核准格式。'
+            write_json(root,f'problems-{attempt}.json',dict(reason=message))
+            prompt += '\n上次未通过核对。请缩短标题、一句话和标签。核准引文与数字，不要省略、拼接或换算。'+message
+    raise ValueError('简读两次未通过核对。')

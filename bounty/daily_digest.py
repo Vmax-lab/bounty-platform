@@ -43,20 +43,25 @@ def _basis(obj):
     return obj['basis']
 
 
-def _quote(value, source):
-    q = _text(value, 360, quote=True)
+def _quote(value, source, limit=360):
+    q = _text(value, limit, quote=True)
+    # Match exact original wording, including case in symbols and proper names.
+    if q and _normal(q) not in source and q.partition(' ')[0].lower() in ('it','the','we','a','an','this','our'):
+        adjusted = q[0].swapcase()+q[1:]
+        if _normal(adjusted) in source:
+            return adjusted
     if q and (len(q) < 4 or _normal(q) not in source):
         raise ValueError('短引不是这篇里的连续原文。')
     return q
 
 
-def _sentence(value, n, source, chinese=True):
+def _sentence(value, n, numbers, chinese=True):
     text = _text(value, n, chinese=chinese, display=True)
-    _grounded(text, _numbers(source))
+    _grounded(text, numbers)
     return text
 
 
-def _chart(raw, source):
+def _chart(raw, source, numbers):
     if not raw or not raw.get('rows'):
         return None
     if not 2 <= len(raw['rows']) <= 4 or type(raw.get('higher')) is not bool:
@@ -68,21 +73,22 @@ def _chart(raw, source):
         v = item['value']
         if type(v) not in (int, float) or not math.isfinite(v) or abs(v)>1e12:
             raise ValueError('图表数值不正确。')
-        label = _sentence(item['label'], 48, quote, False)
+        label = _sentence(item['label'], 48, _numbers(quote), False)
         _grounded(str(v) + ('%' if unit in ('%', '％') else ''), _numbers(quote))
         rows.append(dict(label=label, value=v, quote=quote))
     if len({r['label'] for r in rows}) != len(rows):
         raise ValueError('对比组重复。')
-    return dict(label=_sentence(raw['label'], 48, source, False), unit=unit, higher=raw['higher'],
+    return dict(label=_sentence(raw['label'], 48, numbers, False), unit=unit, higher=raw['higher'],
                 rows=rows, basis='experiment')
 
 
-def assess(row, raw, policy):
-    """Absolute grades follow the five written reasons. A high preliminary rank never grants admission."""
+def check_review(row, raw):
+    """A private reviewer can quote a longer exact passage than a one-minute reading cell."""
     kind = row['kind']
     material = '\n'.join(str(row.get(k) or '') for k in
                          ('title', 'abstract', 'text', 'comment', 'stars', 'stars_per_day', 'license'))
     source = _normal(material)
+    numbers = _numbers(source)
     if len(raw['review']) != 5:
         raise ValueError('审稿缺项。')
     reviews, omitted = [], 0
@@ -91,32 +97,45 @@ def assess(row, raw, policy):
         if type(score) is not int or not 0 <= score <= 4:
             raise ValueError('每项打分范围为 0 到 4。')
         try:
-            quote = _quote(criterion['quote'], source)
-            reason = _sentence(criterion['reason'], 140, source)
+            quote = _quote(criterion['quote'], source, 512)
+            reason = _sentence(criterion['reason'], 140, numbers)
         except ValueError:
             quote, reason = '', '原文依据未核实。'
             omitted += 1
         reviews.append(dict(label=label, score=score if quote else min(1, score), reason=reason, quote=quote))
+    return reviews, omitted, source, numbers
+
+
+def assess(row, raw, policy, *, verdict=None):
+    """The last comparison decides. Old sample replays without a verdict keep the original threshold."""
+    kind = row['kind']
+    reviews, omitted, source, numbers = check_review(row, raw)
     total = sum(x['score'] for x in reviews)
     level = 3 if total >= policy['important'] else 2 if total >= policy['worthwhile'] else int(total >= 9)
     if (min(x['score'] for x in reviews[2:4]) < policy['minimum_evidence']
             or sum(bool(x['quote']) for x in reviews) < policy['minimum_quotes']):
         level = min(level, 1)
+    if verdict is not None:
+        level = LEVELS.index(verdict)
     audit = dict(review=reviews, grade=LEVELS[level], points=total)
     if level < 2:
         return dict(audit, reason=min(reviews, key=lambda x:x['score'])['reason'])
-    title = _sentence(raw['title_zh'], 80, source)
-    tags = [_sentence(v, 20, source, False) for v in raw['tags']]
+    title = _sentence(raw['title_zh'], 80, numbers)
+    if verdict is not None:
+        _grounded(title, _numbers(raw['cells']['one']['quote']))
+    tags = [_sentence(v, 20, numbers, False) for v in raw['tags']]
     if not 1 <= len(tags) <= 4:
         raise ValueError('请给出方向。')
     cells = []
     for key, label, size in CELLS[kind]:
         item = raw['cells'][key]
         try:
-            text = _sentence(item['text'], size, source)
+            text = _sentence(item['text'], size, numbers)
             quote = _quote(item['quote'], source)
             basis = _basis(item)
             if basis in ('claim', 'experiment'):
+                if not quote:
+                    raise ValueError('原文声称或实验结果须有引文。')
                 _grounded(text, _numbers(quote))
         except ValueError:
             if key in ('one', 'why'):
@@ -129,19 +148,19 @@ def assess(row, raw, policy):
         f = raw['flow']
         if not 3 <= len(f['steps']) <= 5 or any(type(s['new']) is not bool for s in f['steps']):
             raise ValueError('流程需要三到五步。')
-        steps = [dict(text=_sentence(s['text'], 65, source), new=s['new']) for s in f['steps']]
+        steps = [dict(text=_sentence(s['text'], 65, numbers), new=s['new']) for s in f['steps']]
         if kind == 'paper' and not any(s['new'] for s in steps):
             raise ValueError('请标出新方法所在步骤。')
         try:
             quote = _quote(f.get('quote', ''), source)
         except ValueError:
             quote, omitted = '', omitted+1
-        flow = dict(input=_sentence(f['input'], 55, source), output=_sentence(f['output'], 55, source),
+        flow = dict(input=_sentence(f['input'], 55, numbers), output=_sentence(f['output'], 55, numbers),
                     steps=steps, basis=_basis(f), quote=quote)
     note = ''
     if kind == 'paper':
         try:
-            chart = _chart(raw['chart'], source)
+            chart = _chart(raw['chart'], source, numbers)
             if not chart:
                 note = '论文没有给出可直接比较的同口径数据。'
         except ValueError:
@@ -175,3 +194,14 @@ def prose(brief):
     if brief['omitted']:
         out.append(f"有 {brief['omitted']} 处没能核实，已去掉。")
     return '\n'.join(out)
+
+
+def packet(row, review, *, old=None):
+    """Short, source-local notes for comparison. Do not anchor the decision on preliminary scores."""
+    evidence, caveat = review[2],review[3]
+    out = dict(id=row['id'],kind=row['kind'],title=row['title'],problem=review[0]['reason'][:100],
+               method=review[1]['reason'][:100],test=evidence['reason'],concern=caveat['reason'],
+               access=review[4]['reason'][:100],evidence=(evidence['quote'] or caveat['quote'])[:320])
+    if old:
+        out['published'] = dict(title=old['title_zh'],**old['brief']['cells'][0])
+    return out
