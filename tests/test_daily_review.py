@@ -55,6 +55,36 @@ def article(path, n=1, day=DAY):
 
 
 class Publication(Fixture):
+    def test_late_repository_is_visible_to_next_intake_only_and_does_not_reopen_publication(self):
+        article(self.path)
+        n, = daily.ingest(self.path, DAY, [paper(2)])
+        url = 'https://github.com/example/late-demo'
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_items SET stage='edit',material='full',body=?,assessment=?,grade='必看'
+                          WHERE id=?""", (QUOTE, daily.encode(dict(examined(), official=[url], code_urls=[url])), n))
+        job = daily_work.next_one(self.path)
+        self.assertEqual(job['phase'], 'edit')
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_issues SET state='published',published_at='already',selected=1,push='sent'
+                          WHERE day=?""", (DAY,))
+        self.assertEqual(send(self.path, job, [dict(id=n, manuscript=review())]), [n])
+        self.assertEqual(daily.ingest(self.path, DAY, [paper(3)]), [])
+        daily_run.publish_reviewed(self.path, DAY, at(), at(), {'feed/news/x':dict(state='failed')}, True, False)
+        with connect(self.path) as db:
+            issue = db.execute('SELECT state,selected,published_at,push FROM daily_issues WHERE day=?', (DAY,)).fetchone()
+            self.assertEqual(tuple(issue), ('published', 1, 'already', 'sent'))
+            repo, = db.execute("SELECT day,stage,due FROM daily_items WHERE kind='github'")
+            midnight = at(0) + timedelta(days=1)
+            self.assertEqual(tuple(repo), (midnight.date().isoformat(), 'source', int(midnight.timestamp())))
+
+    def test_late_rehearsal_repository_never_creates_a_real_edition(self):
+        article(self.path)
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_issues SET rehearsal=1,state='published',published_at='already'")
+            daily_review._repositories(db, DAY, [dict(kind='github', title='demo', url='https://github.com/example/demo')])
+            self.assertEqual(db.execute('SELECT count(*) FROM daily_issues').fetchone()[0], 1)
+            self.assertIsNone(db.execute("SELECT day FROM daily_items WHERE kind='github'").fetchone())
+
     def test_grouping_rejections_expired_jobs_and_no_partial_reads(self):
         daily.ingest(self.path,DAY,[paper(n) for n in range(75)])
         batches = [daily_work.next_one(self.path) for _ in range(3)]

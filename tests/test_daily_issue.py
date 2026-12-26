@@ -31,7 +31,7 @@ class Sample(unittest.TestCase):
         self.inputs += [dict(id=43,kind='github',title='demo/project',abstract='Instruments',
                              url='https://github.com/demo/project',language='Python',stars_per_day=22),
                         dict(id=44,kind='news',title='Robot dataset',abstract='Research',
-                             url='https://example.org/news')]
+                             url='https://research.google/blog/news')]
         self.args.raw.write_text(json.dumps(dict(day='2026-12-25',items=self.inputs)))
         self.calls, self.stop, self.barrier = [], False, None
 

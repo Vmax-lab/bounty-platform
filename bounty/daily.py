@@ -4,14 +4,16 @@ from datetime import date, datetime, timedelta, timezone
 import json
 import math
 import re
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
+from . import daily_links
+from .daily_links import public_url
 from .db import connect
 
 BEIJING = timezone(timedelta(hours=8))
 KINDS = ('paper', 'github', 'news')
 PAGE = 30
-CARD = '''SELECT i.id,i.day,i.kind,i.original_title,i.title_zh,i.summary,i.tags,i.score,i.grade,i.meta,
+CARD = '''SELECT i.id,i.day,i.kind,i.source_key,i.original_title,i.title_zh,i.summary,i.tags,i.score,i.grade,i.meta,
     i.featured,i.brief_state,i.detail_state,i.budget,s.user_id IS NOT NULL saved'''
 SAVED = ' FROM daily_items i LEFT JOIN daily_saves s ON s.item_id=i.id AND s.user_id=:me '
 RANK = 'i.score IS NULL,i.score DESC,i.review_order,i.id'
@@ -37,24 +39,6 @@ def plain(value, limit):
     if not isinstance(value, str):
         return ''
     return ' '.join(value.encode('utf-8', 'ignore').decode().replace('\0', '').split())[:limit]
-
-
-def public_url(raw):
-    """Only for links shown to a reader. The collector never follows these."""
-    if not isinstance(raw, str) or len(raw) > 1000 or re.search(r'[\x00-\x20\\\x7f]', raw):
-        return ''
-    try:
-        u = urlsplit(raw)
-        host = u.hostname or ''
-        if (u.scheme != 'https' or u.username is not None or u.port not in (None, 443)
-                or not re.fullmatch(r'[a-z0-9.-]+\.[a-z]{2,}', host)
-                or host.endswith(('.local', '.internal', '.localhost'))):
-            return ''
-        args = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True, max_num_fields=50)
-                if not k.lower().startswith('utm_') and k.lower() not in ('fbclid', 'gclid')]
-        return urlunsplit(('https', host, u.path, urlencode(args), ''))
-    except ValueError:
-        return ''
 
 
 def sources(item):
@@ -120,6 +104,8 @@ def ingest(path, day, items, *, legacy=False, connection=None):
     # An elected paper can submit its own repository to the same queue in the same transaction.
     with (nullcontext(connection) if connection is not None else connect(path, write=True)) as db:
         db.execute('INSERT OR IGNORE INTO daily_issues(day) VALUES(?)', (day,))
+        if db.execute("SELECT 1 FROM daily_issues WHERE day=? AND state='published'", (day,)).fetchone():
+            return []
         if not legacy:
             db.execute("UPDATE daily_issues SET curated=1 WHERE day=? AND curated=0", (day,))
         by_title = {_story(row['original_title']): row['source_key'] for row in db.execute(
@@ -148,7 +134,7 @@ def ingest(path, day, items, *, legacy=False, connection=None):
                     if not legacy:
                         prior['official'] = list(dict.fromkeys(prior.get('official',[])+info['official']))[:4]
                         prior['hf_upvotes'] = max(prior.get('hf_upvotes',0),info['hf_upvotes'])
-                        prior['code_urls'] = list(dict.fromkeys(prior.get('code_urls',[])+info['code_urls']))[:4]
+                        prior['code_urls'] = daily_links.code_urls(prior.get('code_urls', []) + info['code_urls'])
                         if info['comment']:
                             prior['comment'] = info['comment']
                         if info['signals']:
@@ -208,7 +194,7 @@ def teaser(db):
     row = _summary(db)
     if row:
         return dict(day=row['day'], state=row['state'], counts={k: row[k] for k in KINDS},
-                    title=row['title'] or '', tags=json.loads(row['tags'] or '[]'), kind=row['kind'] or '')
+                    title=daily_links.clean_text(row['title'] or ''), tags=json.loads(row['tags'] or '[]'), kind=row['kind'] or '')
 
 
 def issue(db, day):
@@ -226,12 +212,12 @@ def issue(db, day):
     if row['paused'] or row['rank_state'] == 'budget':
         note += '写作预算不足，部分内容已暂停。'
     return dict({k: row[k] for k in ('day','state','paper_state','published_at','total','completed')},
-                counts={k: row[k] for k in KINDS}, lead=row['title'] or '', notice=note)
+                counts={k: row[k] for k in KINDS}, lead=daily_links.clean_text(row['title'] or ''), notice=note)
 
 
 def _card(row):
     card = dict(row)
-    card.update(json.loads(card.pop('meta')))
+    card.update(daily_links.original(json.loads(card.pop('meta')), card['kind'], card.pop('source_key')))
     budget = card.pop('budget')
     card['notice'] = '写作预算不足，暂时停在这里。' if budget in ('issue','key') else ''
     card.update(title=card.pop('title_zh') or card['original_title'], tags=json.loads(row['tags']),
@@ -239,10 +225,10 @@ def _card(row):
     if 'detail' in card:
         card['detail'] = json.loads(row['detail']) if row['detail'] else None
         brief = card.pop('brief_json')
-        card['brief'] = json.loads(brief) if brief else None
+        card['brief'] = daily_links.brief(json.loads(brief), card['kind'], card['url']) if brief else None
         topic = card.pop('topic_id')
         card['talk_url'] = f'/talk/{topic}' if topic else None
-    return card
+    return daily_links.visible(card)
 
 
 def picks(entries, limit=5):

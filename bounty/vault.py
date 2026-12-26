@@ -12,7 +12,7 @@ import unicodedata
 import zlib
 from pathlib import Path
 
-from . import library, private, talk
+from . import daily_links, library, private, talk
 from .db import connect
 from .service import InvalidAction, plain_title
 
@@ -135,6 +135,8 @@ def _docs(db, only):
             FROM {library.DOCS} JOIN users w ON w.id=d.updated_by LEFT JOIN tasks t ON t.id=d.task_id LEFT JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
             WHERE d.shelved_at IS NULL AND (d.task_id IS NULL OR (t.deleted_at IS NULL AND r.deleted_at IS NULL)) {only('d.id')} ORDER BY d.id'''):
         more = row['guided'], row['enclosed'], row['id'] in split   # 导读换了、原件刚抽出文字，也要重新取
+        if row['daily_item_id'] is not None:
+            more += ('daily-links-v1',)  # Refresh cached reading copies even if their revision has not changed.
         item = dict(row, raw=row['id'] in split, ver=f"{row['rev']}-{_ver(*more)}" if any(more) else row['rev'], name=row['title'])
         if row['task_id']:
             task = dict(id=row['task_id'], title=row['task_title'], brief=row['task_brief'], kind=row['task_kind'])
@@ -328,6 +330,8 @@ def pages(db, refs):
             more = dict(rev=row['rev'], made=bool(row['made']), source=row['source'], raw=row['raw'], guide=_guide(db, row['id'])) if kind == 'doc' else {}
             if kind=='doc' and row['daily_item_id'] is not None:
                 more['daily'] = True
+                key = db.execute('SELECT source_key FROM daily_items WHERE id=?', (row['daily_item_id'],)).fetchone()
+                text = daily_links.document(text, key[0] if key else None)
             yield dict({key: row[key] for key in ('id', 'ver', 'name', 'project', 'who', 'at')}, kind=kind, text=text, **more)
 
 

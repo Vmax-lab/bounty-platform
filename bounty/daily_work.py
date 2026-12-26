@@ -238,6 +238,39 @@ def _check(row, phase, item):
     return changes
 
 
+def renew(path, data):
+    """Check before paying. A missing paid result holds this lease without using up its retry limit."""
+    phase, turn, day, ids = (data.get(k) for k in ('phase', 'turn', 'day', 'ids'))
+    if (not isinstance(phase, str) or phase not in daily_review.PAID | {'detail'}
+            or type(turn) is not int or not 0 < turn < 2**63 or not daily.valid_day(day)
+            or not isinstance(ids, list) or not 1 <= len(ids) <= daily_review.LIMITS.get(phase, 1)
+            or any(type(n) is not int or not 0 < n < 2**63 for n in ids) or len(set(ids)) != len(ids)):
+        raise InvalidAction('请核对续期的日期、阶段、轮次和条目。')
+    hold = data.get('hold') is True
+    with connect(path, write=hold or phase == 'decide') as db:
+        now = int(time.time())
+        if phase == 'detail':
+            where = "day=? AND turn=? AND due>? AND detail_state='writing' AND on_demand=1 AND requested_day=?"
+            args = [day, turn, now, daily.today()]
+        else:
+            where = "day=? AND stage=? AND turn=? AND brief_state='writing' AND due>?"
+            args = [day, phase, turn, now]
+        if phase != 'decide':
+            # Independent batches can legitimately have the same turn on the same day.
+            where += f" AND id IN ({','.join('?'*len(ids))})"
+            args.extend(ids)
+        current = {r[0] for r in db.execute('SELECT id FROM daily_items WHERE ' + where, args)}
+        if current != set(ids):
+            return dict(active=False)
+        if hold:
+            # Recheck for an operator-restored raw reply later. The local paid-step record persists.
+            db.execute('UPDATE daily_items SET due=?,turn=turn+1,tries=max(0,tries-1) WHERE ' + where,
+                       [now + daily_review.FINAL_LEASE, *args])
+        elif phase == 'decide':
+            db.execute('UPDATE daily_items SET due=? WHERE ' + where, [now + daily_review.FINAL_LEASE, *args])
+        return dict(active=True)
+
+
 def finish(path, data, release=False):
     phase, turn = data.get('phase'), data.get('turn')
     records = data.get('ids' if release else 'items')
@@ -270,7 +303,7 @@ def finish(path, data, release=False):
                 if phase == 'brief':
                     # A successful retry may be the first available entry after the partial edition.
                     db.execute("""UPDATE daily_issues SET selected=0,rank_state='idle',rank_tries=0,rank_due=0
-                                  WHERE day=? AND (selected=1 OR rank_state<>'idle')""", (row['day'],))
+                                  WHERE day=? AND state<>'published' AND (selected=1 OR rank_state<>'idle')""", (row['day'],))
             accepted.append(number)
         for day in changed:
             _late_copy(db, day)

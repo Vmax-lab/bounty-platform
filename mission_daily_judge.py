@@ -5,7 +5,7 @@ from bounty.daily_copy import _text
 from bounty.daily_digest import BASIS, QUALITY, CELLS, DEFECTS, LEVELS, RUBRIC, assess, examine
 from bounty.daily_text import excerpt
 from mission_daily_paper import write_json
-from mission_daily_pool import encode
+from mission_daily_pool import encode, for_reply
 from mission_daily_schema import NUMBER, STRING, array, enum, obj, strict
 
 PUBLIC = ('id','kind','title','abstract','stars','stars_per_day','growth_basis','license','comment','hf_upvotes',
@@ -59,6 +59,7 @@ def review_prompt(kind, policy, *, edit=False):
 def request(pool, budget, root, key, prompt, schema, payload, limit, tier='standard'):
     """The directory belongs to an immutable set of inputs. A completed call can be replayed offline."""
     path = root/(key+'.json')
+    budget = for_reply(budget, root, path.name)
     if path.exists():
         reply = json.loads(path.read_bytes())
     else:
@@ -80,11 +81,15 @@ def signals(row):
     return data
 
 
-def compare(pool, rows, budget, root, policy, *, coarse=False):
+def compare(pool, rows, budget, root, policy, *, coarse=False, checkpoints=None):
     """Relative ordering within one group, with absolute thresholds across groups. No top-k truncation."""
     root.mkdir(mode=0o700,exist_ok=True)
     pending = {row['id']:row for row in rows}
-    result = []
+    result = (checkpoints.read('compared') if checkpoints else None) or []
+    for item in result:
+        pending.pop(item['id'])
+    if not pending:
+        return result
     prompt = '\n'.join((SECURE,policy['principle'], policy['comparison'],COMPARE))
     if coarse:
         prompt = SECURE+'\n'+policy['principle']+'\n'+COMPARE.split('严格比较')[0]+'\n这是初筛。先去掉无关、纯拼凑和微小增量。保留有明确价值、值得继续比较的候选。'
@@ -103,6 +108,11 @@ def compare(pool, rows, budget, root, policy, *, coarse=False):
                     pending.pop(n)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             pass
+        if checkpoints:
+            if result:
+                checkpoints.save('compared', result)
+            else:
+                checkpoints.invalid_replay(root / 'compare-2.json' if attempt == 1 else None)
         if not pending:
             return result
     raise ValueError('比较未覆盖全部条目，请检查已保存的回答。')
@@ -171,6 +181,8 @@ def edit(pool, row, budget, root, policy, evidence, review, verdict, *, named=Fa
             result = assess(row,dict(data,review=review),policy,verdict=verdict,named=named)
             return data, result
         except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
+            if budget.get('checkpoints'):
+                budget['checkpoints'].invalid_replay(root / 'edit-2.json' if attempt == 1 else None)
             message = str(exc)[:100] if type(exc) is ValueError else '请核准格式。'
             write_json(root,f'problems-{attempt}.json',dict(reason=message))
             prompt += '\n上次未通过核对。请缩短标题、一句话和标签。核准引文与数字，不要省略、拼接或换算。'+message
@@ -201,6 +213,8 @@ def referee(pool, row, budget, root, policy):
             examine(dict(row,text=data['text']),raw)
             return dict(id=row['id'],manuscript=raw)
         except (ValueError,KeyError,IndexError,TypeError,AttributeError):
+            if budget.get('checkpoints'):
+                budget['checkpoints'].invalid_replay(root / 'check-2.json' if attempt == 1 else None)
             prompt += '\n请缩短并逐字照抄引文，谨慎核对数字。'
     raise ValueError('审稿依据未能通过核对。')
 

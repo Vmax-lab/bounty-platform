@@ -144,6 +144,29 @@ class Reports(Fixture):
             self.assertFalse(library.can_share(db,1,library.get(db,1,1)))
             self.assertEqual(db.execute('SELECT count(*) FROM topics').fetchone()[0],1)
 
+    def test_system_shelf_cannot_be_claimed_or_closed_even_by_a_lead(self):
+        name = library.DAILY_SHELF
+        with connect(self.path, write=True) as db:
+            db.execute("INSERT OR IGNORE INTO leads(user_id) VALUES(1)")
+            for uid in (1, 2):
+                with self.assertRaises(InvalidAction):
+                    projects.claim(db, uid, name)
+        self.prepare()
+        self.assertTrue(store.flush(self.path, 1))
+        for uid in (1, 2):
+            with connect(self.path) as db:
+                self.assertFalse(projects.runs(db, uid, name))
+            for private in (True, False):
+                with self.assertRaises(InvalidAction):
+                    projects.set_level(self.path, uid, ' ' + name + ' ', private)
+            with self.assertRaises(InvalidAction):
+                library.move(self.path, uid, 1, title='私人笔记')
+        with self.assertRaises(InvalidAction), connect(self.path, write=True) as db:
+            library.erase(db, [1])
+        with connect(self.path) as db:
+            self.assertIsNone(db.execute('SELECT owner_id FROM projects WHERE name=?', (name,)).fetchone())
+            self.assertEqual(library.get(db, 1, 2)['shelf'], name)
+
     def test_missing_custodian_retry_failure_and_parallel_idempotency(self):
         self.prepare()
         for absent in (None,False,True,-1,'1',0):

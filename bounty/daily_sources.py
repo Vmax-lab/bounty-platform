@@ -9,25 +9,18 @@ import time
 from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
 
-from .daily import BEIJING, encode, plain, public_url
+from .daily import BEIJING, encode, plain
+from .daily_links import BLOGS, BLOG_HOSTS, code_urls, https_parts, public_url
 from .db import connect
 
 ARXIV = ('cs.RO', 'cs.CV', 'cs.GR', 'cs.AI', 'cs.LG', 'cs.MM', 'eess.IV', 'cs.HC', 'cs.CL')
 TOPICS = ('robotics', 'embodied-ai', 'vision-language-action', 'world-model', '3d-reconstruction',
           'gaussian-splatting', '3d-gaussian-splatting', 'computer-vision', 'machine-learning', 'llm')
-BLOGS = {
-    'OpenAI': ('openai.com', '/news/rss.xml'),
-    'DeepMind': ('deepmind.google', '/blog/rss.xml'),
-    'Google AI': ('blog.google', '/technology/ai/rss/'),
-    'Google Research': ('research.google', '/blog/rss/'),
-    'Hugging Face': ('huggingface.co', '/blog/feed.xml'),
-    'NVIDIA Research': ('blogs.nvidia.com', '/blog/category/deep-learning/feed/'),
-}
 PUBLISHERS = ('openai','google','meta-llama','facebook','Qwen','deepseek-ai','nvidia','allenai')
 RELEASES = {f'{org} {kind}':(org,kind) for org in PUBLISHERS for kind in ('models','datasets')}
 NEWS = (*BLOGS, 'HF Papers', *(f'HF-{i}' for i in range(1,14)), *RELEASES)
 HOSTS = {'arxiv.org', 'api.github.com', 'hn.algolia.com', 'hf-mirror.com', 'api.openalex.org',
-         'blogs.nvidia.com', 'research.google', 'huggingface.co', *(h for h, _ in BLOGS.values())}
+         'huggingface.co', *BLOG_HOSTS}
 PAPER = re.compile(r'\d{4}\.\d{4,5}')
 REPO = re.compile(r'[A-Za-z0-9][-A-Za-z0-9]{0,38}/[A-Za-z0-9_.-]{1,100}')
 PER_PAGE = 200
@@ -359,15 +352,16 @@ def news(raw, source, now):
                     row.update(hf_upvotes=votes if type(votes) is int else 0,
                                authors=[plain(a.get('name'),80) for a in (paper.get('authors') or [])[:20]
                                         if isinstance(a,dict)],
-                               code_urls=[v for k in ('githubRepo','projectPage') if (v:=public_url(paper.get(k)))])
+                               # Keep the screening signal without storing or visiting an unlisted homepage.
+                               has_project_page=bool(https_parts(paper.get('projectPage'))),
+                               code_urls=code_urls([paper.get('githubRepo'), paper.get('projectPage')]))
     elif source == 'Hacker News':
         for hit in json.loads(raw)['hits']:
             number = str(hit.get('objectID', ''))
             if not number.isdigit():
                 continue
-            thread = 'https://news.ycombinator.com/item?id=' + number
-            add(hit.get('title'), hit.get('story_text'), public_url(hit.get('url')) or thread,
-                hit.get('created_at'), dict(name='Hacker News', url=thread))
+            # The article may be an official release, but the aggregator thread is not a source link.
+            add(hit.get('title'), hit.get('story_text'), hit.get('url'), hit.get('created_at'))
     else:
         if b'\0' in raw or re.search(br'<!DOCTYPE|<!ENTITY', raw, re.I):
             raise ValueError('unexpected XML declarations')
@@ -536,7 +530,7 @@ class Collector:
                 data = self._read('hf-mirror.com',path,4_000_000)
             candidates = news(data,'HF Papers',now)
             return [dict(r,kind='paper',recent=True,tags=_tags(r['title']+' '+r['abstract'],False))
-                    for r in candidates if r['hf_upvotes']>=10 or r['code_urls']]
+                    for r in candidates if r['hf_upvotes']>=10 or r['code_urls'] or r['has_project_page']]
         elif source == 'Hacker News':
             floor = int(now.timestamp()) - 72 * 3600
             params = urlencode(dict(query='AI', tags='story', numericFilters=f'created_at_i>{floor},points>=20',

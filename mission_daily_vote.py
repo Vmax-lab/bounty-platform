@@ -1,10 +1,10 @@
 """Balanced comparisons for a whole issue, with one independent run for disputed admissions."""
 import json
 from pathlib import Path
-from random import SystemRandom
 
 from bounty.daily_copy import _text
 from bounty.daily_digest import DEFECTS, LEVELS
+from mission_daily_cache import digest
 from mission_daily_judge import SECURE, request, write_json
 from mission_daily_schema import STRING, array, enum, obj, strict
 
@@ -14,15 +14,14 @@ CHANGES = ('换基线','换训练方法','换数据来源','推翻常见看法',
 EVIDENCE = ('真机','多场景','强基线','无')
 
 
-def shuffled(root, ids, previous):
+def shuffled(root, ids, previous, seed):
     path = root/'order.json'
     if path.is_file():
         order = json.loads(path.read_bytes())
         if sorted(order)!=sorted(ids):
             raise ValueError('比较材料已变。')
     else:
-        order = sorted(ids)
-        SystemRandom().shuffle(order)
+        order = sorted(ids, key=lambda n: digest([seed, n]))
         if len(order)>1 and order==previous:
             order = order[1:]+order[:1]
         write_json(root,path.name,order)
@@ -53,13 +52,14 @@ def vote(pool, budget, folder, rows, policy):
     return votes
 
 
-def select(pool, rows, budget, root, policy=POLICY, *, record=False):
+def select(pool, rows, budget, root, policy=POLICY, *, record=False, checkpoints=None):
     """Send neither prior votes nor admission scores. A 41-item set splits into 21 and 20."""
     candidates = {r['id']:r for r in rows}
     if not rows or len(candidates)!=len(rows):
         raise ValueError('请提供可区分的候选。')
     trail = {n:[] for n in candidates}
     ids, last = list(candidates), []
+    seed = checkpoints.key if checkpoints else digest([rows, policy])
     for i in range(3):
         if i==2:
             ids = [n for n,v in trail.items() if v[0]['passes']!=v[1]['passes']]
@@ -67,14 +67,23 @@ def select(pool, rows, budget, root, policy=POLICY, *, record=False):
                 break
         folder = root/f'pass-{i+1}'
         folder.mkdir(parents=True,mode=0o700,exist_ok=True)
-        last = shuffled(folder,ids,last)
+        last = shuffled(folder, ids, last, [seed, i])
         count = (len(ids)+39)//40
         for j in range(count):
             one = folder/str(j+1)
             one.mkdir(mode=0o700,exist_ok=True)
             batch = [candidates[n] for n in last[j::count]]
-            for n,v in vote(pool,budget,one,batch,policy).items():
-                trail[n].append(v)
+            def collect():
+                return list(vote(pool, budget, one, batch, policy).values())
+
+            if checkpoints:
+                votes = checkpoints.run(f'pass-{i+1}-{j+1}', collect)
+                # Persist a valid in-flight reply even if this renewal finds a replacement.
+                budget['before_charge']()
+            else:
+                votes = collect()
+            for v in votes:
+                trail[v['id']].append(v)
     results = []
     for n,all_votes in trail.items():
         win = sum(r['passes'] for r in all_votes)>=2

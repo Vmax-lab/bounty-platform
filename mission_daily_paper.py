@@ -10,9 +10,10 @@ import time
 import sys
 import tempfile
 
-from bounty.daily_paper import SITES, reference
+from bounty.daily_links import SITES
+from bounty.daily_paper import reference
 from bounty.daily_text import extract, excerpt
-from mission_daily_pool import Budget, Pool, Unavailable, encode, price
+from mission_daily_pool import Budget, Pool, Unavailable, encode, for_reply, price
 from mission_daily_edit import relevant_text, review
 from mission_daily_schema import paper_schema, strict
 
@@ -29,7 +30,7 @@ FORMAT = r"""
 basis 只取 claim（本论文主张）、experiment（论文实验报告）、literature（已有文献结论）、inference（合理推断）、uncertain（无法确认）。
 literature 的 refs 是本次检索题录的整数编号数组，从 1 开始，最多 5 项，引用必须能支撑对应句子。用已有工作的具体贡献和局限讲清差别。绝不自拟题名或地址。检索无可用证据就用 uncertain 说明。其他段落 refs 为空数组。
 所有正文、标题、图说和直觉中的数字必须见于论文原文。claim 和 experiment 中只要出现数字（包括模型名称里的），quote 必须逐字复制本论文中包含这些数字的连续片段，最多 500 字。不要改写、拼接、省略或翻译短引。其余 basis 的 quote 一律为空。文献段不写年份和未经论文证实的数字。
-公式单独插在对应段落后，勿在正文排公式。至少用一个公式说明关键机制。若原文未给公式，采用标清 inference 的教学简化，不把示意当作论文方法。
+公式单独插在对应段落后，勿在正文排公式。公式和符号说明不得含网址，所有数字（含上下标）也须按正文规则核对。至少用一个公式说明关键机制。若原文未给公式，采用标清 inference 的教学简化，不把示意当作论文方法。
 {"type":"formula","basis":"inference","latex":"e_i=(x_i-y_i)^{2}","symbols":[{"symbol":"e","meaning":"误差"},{"symbol":"i","meaning":"下标，观测序号"},{"symbol":"x","meaning":"预测值"},{"symbol":"y","meaning":"目标值"},{"symbol":"2","meaning":"上标，平方"}],"intuition":"…","quote":"","refs":[]}
 latex 不超过 800 字，无美元符、宏和环境，JSON 反斜线双写。只用基础代数、希腊字母、上下标、\frac、\sqrt、\sum、\prod、\cdot、\times、\exp、\log、\sin、\cos、\hat、\mathbf、\mathrm、\mathbb、\lVert、\rVert。symbols 必须解释所有字母、上下标、运算符，各 symbol 是合法 LaTeX 片段，intuition 讲清为何如此设计。
 请在对应位置穿插至少一张有用的图，最好把流程和几何直觉分别画出来。按机制选图，不凑数。每张图都是 {"type":"figure","kind":"flow","mode":"paper","title":"…","caption":"…","quote":"…","steps":["输入…","处理…","输出…"]}。
@@ -101,6 +102,7 @@ def research(pool, paper, budget, directory=None):
     cfg = pool.rates['paper']
     query = dict(title=paper['title'][:500], abstract=paper['abstract'][:3000])
     path = directory/'search.json' if directory else None
+    budget = for_reply(budget, directory, 'search.json')
     if path and path.is_file():
         found = json.loads(path.read_bytes())
         output = found['output']
@@ -108,13 +110,14 @@ def research(pool, paper, budget, directory=None):
     else:
         reply = pool.call('pro', dict(
             instructions=RESEARCH, input=encode(query).decode(),
-            tools=[dict(type='web_search', search_context_size='low', filters=dict(allowed_domains=list(SITES)))],
+            tools=[dict(type='web_search', search_context_size='low', filters=dict(allowed_domains=sorted(SITES)))],
             tool_choice='required', include=['web_search_call.action.sources'], max_tool_calls=cfg['search_max_calls'],
             max_output_tokens=cfg['search_max_output_tokens']), **budget)
         output = reply.get('output') or []
-        write_json(directory, 'search.json', dict(output=output, usage=pool.bill[-1:]))
     if not any(r.get('type') == 'web_search_call' and r.get('status') == 'completed' for r in output):
         raise Unavailable('未取得已完成的网页搜索。')
+    if path and not path.is_file():
+        write_json(directory, 'search.json', dict(output=output, usage=pool.bill[-1:]))
     # Only accept provider-generated URL citations. Never parse a URL from generated text.
     sources, notes = [], []
     for message in output:
@@ -193,7 +196,7 @@ def _fit(pool, budget, paper, prompt, context):
     model = pool.models['pro']
     raw = paper['text']
     overhead = len(encode(dict(_request(prompt, dict(context,text=''), cfg), model=model,store=False)))+1536
-    remaining = pool.remaining(**budget)
+    remaining = pool.remaining(**{k: v for k, v in budget.items() if k in ('issue', 'demand', 'paper')})
     available = remaining - price(rates,model,overhead,0,cfg['max_completion_tokens'],0)
     token_cost = price(rates,model,1,0,0,0)
     capacity = min(available//token_cost, rates['long_input']-overhead)
@@ -220,6 +223,7 @@ def compose(pool, prompt, paper, budget, issue_day, directory=None):
     path = next((directory/name for name in ('draft-2.json','draft-1.json')
                  if directory and (directory/name).is_file()), None)
     if path:
+        for_reply(budget, directory, path.name)
         record = json.loads(path.read_bytes())
         if (record['day'],record['paper']['id'],record['paper']['url']) != (issue_day,paper['id'],paper['url']):
             raise ValueError()
@@ -235,7 +239,7 @@ def compose(pool, prompt, paper, budget, issue_day, directory=None):
     context.update(search_notes=notes, bibliography=[dict(n=i,title=r['title']) for i,r in enumerate(sources,1)])
     if not path:
         paper = _fit(pool,budget,paper,prompt,context)
-        reply = pool.call('pro',_request(prompt,context,cfg),**budget)
+        reply = pool.call('pro',_request(prompt,context,cfg),**for_reply(budget, directory, 'draft-1.json'))
         record = dict(day=issue_day,paper=paper,sources=sources,search_notes=notes,usage=pool.bill[start:],raw=reply)
         write_json(directory,'draft-1.json',record)
     checked = _evaluate(record,directory)
@@ -243,7 +247,7 @@ def compose(pool, prompt, paper, budget, issue_day, directory=None):
         locations = [p['location'] for p in record['problems']]
         context.update(problems=record['problems'], text=relevant_text(paper,record['problems']))
         try:
-            revision = pool.call('pro',_request(prompt,context,cfg,locations),**budget)
+            revision = pool.call('pro',_request(prompt,context,cfg,locations),**for_reply(budget, directory, 'draft-2.json'))
         except (Budget, Unavailable, OSError, http.client.HTTPException, ValueError):
             record['repair_notice'] = '未取得局部修订，正文只保留已核实的内容。'
             record.update(usage=pool.bill[start:])

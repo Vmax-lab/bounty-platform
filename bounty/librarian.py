@@ -174,14 +174,19 @@ def _here(db):
 STATUS = re.compile(r'进度|项目现状|进展|做到哪|完成了没|已(?:经)?(?:做|实现|采用|完成|用)|'
                     r'谁负责|上线|落地了|任务状态|截止|验收|(?:项目|团队|我们|课题).{0,18}(?:现在|用了|用的|采用|用什么|目前|现状|做了)|'
                     r'\b(?:status|progress|deadline|deployed|shipped)\b', re.I)
-RESEARCH = re.compile(r'论文|文献|简读|精读|相关工作|这篇|数据集|算法|基线|训练方法|方法|对比实验|'
+READING_REQUEST = re.compile(r'论文|文献|简读|精读|早报|arxiv', re.I)
+RESEARCH = re.compile(r'论文|文献|简读|精读|早报|相关工作|这篇|数据集|算法|基线|训练方法|方法|对比实验|'
                       r'\b(?:arxiv|papers?|methods?|algorithms?|baselines?|related work|datasets?)\b', re.I)
 
 
 def _readings(row):
     """按提问者的原话决定，工具改写的查询不能把进度问题改成查论文。"""
     question = row['question']
-    return not STATUS.search(question) and (row['project']==library.DAILY_SHELF or bool(RESEARCH.search(question)))
+    if STATUS.search(question):
+        return False
+    if row['project'] and row['project'] != library.DAILY_SHELF:
+        return bool(READING_REQUEST.search(question))
+    return row['project'] == library.DAILY_SHELF or bool(RESEARCH.search(question))
 
 
 def _reports(db, refs):

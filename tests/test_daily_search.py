@@ -44,11 +44,23 @@ class Evidence(Fixture):
         _,_,text,refs = self.answer('有哪些相关工作？','没有标出处的推断')
         self.assertEqual(refs,[])
         self.assertIn('无法确认',text)
-        for q in ('这篇论文讲了什么','还有别的方法吗','related work on pose estimation','arXiv 2612.00001'):
+        for q in ('这篇论文讲了什么','要读哪些文献','最新简读','申请精读','早报有哪些','arXiv 2612.00001'):
             self.assertTrue(librarian._readings(dict(question=q,project='示例')))
+        self.assertFalse(librarian._readings(dict(question='项目已经采用了论文里的方法吗', project='示例')))
+        for q in ('还有别的方法吗','related work on pose estimation','示例现在的基线是什么','示例目前用的数据集呢'):
+            self.assertFalse(librarian._readings(dict(question=q,project='示例')))
+            self.assertTrue(librarian._readings(dict(question=q,project='')))
+            self.assertTrue(librarian._readings(dict(question=q,project=library.DAILY_SHELF)))
 
 
 class Scope(test_find.Fixture):
+    def test_links_in_quoted_paper_text_do_not_create_notebook_edges(self):
+        n = self.put('论文解读/联合训练.md', '[[状态]] [查看](状态.md)', daily=True)
+        m = self.put('项目/状态.md', '见 [[联合训练]]。')
+        graph = search.Shelf(self.root, [test_find.ALL], readings=True).graph()
+        self.assertFalse(graph.get(('doc', n)))
+        self.assertEqual(graph[('doc', m)], [('doc', n)])
+
     def test_status_excludes_small_shelf_five_tools_links_and_vectors_until_research(self):
         daily = self.put('论文解读/联合训练.md','专用对照法。显存不够。',daily=True,who=library.DAILY_LABEL)
         manual = self.put('项目/状态.md','尚未决定。见 [[联合训练]]。')

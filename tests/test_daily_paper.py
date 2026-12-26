@@ -9,6 +9,7 @@ import unittest
 
 from bounty.daily_math import mathml
 from bounty.daily_paper import validate
+from mission_daily_edit import review
 from mission_daily_paper import pilot, research
 from mission_daily_pool import Budget, Pool, PRICES, Unavailable, price, retry_after
 
@@ -235,6 +236,37 @@ class Review(unittest.TestCase):
         with self.assertRaises(Unavailable):
             research(self.pool(), self.paper, dict(issue='one'))
         self.assertEqual(len(self.sent), 1)
+
+    def test_formula_and_symbol_values_need_source_and_local_quote(self):
+        sources = [dict(title='Earlier study', url='https://arxiv.org/abs/0000.00001')]
+        for field, value in (('latex', r'\text{99.9\%}'), ('symbol', 'x_{77}'), ('meaning', '上升 77%'),
+                             ('latex', r'\text{https://github.com/example/paper}'),
+                             ('meaning', '参看 example.org'), ('intuition', '见 www.example.org')):
+            with self.subTest(field=field):
+                draft = sample()
+                eq = draft['detail']['sections'][2]['blocks'][1]
+                target = eq if field in eq else eq['symbols'][0]
+                target[field] = value
+                (_, checked), issues, _, missing = review(self.paper, sources, draft)
+                self.assertFalse(missing)
+                self.assertEqual(len(issues), 1)
+                self.assertEqual(checked['detail']['omitted'], 1)
+                self.assertEqual([b['type'] for b in checked['detail']['sections'][2]['blocks']], ['paragraph'])
+                draft['search_sources'] = sources
+                draft['detail']['sections'][1]['blocks'][0]['refs'] = sources
+                with self.assertRaises(ValueError):
+                    validate(self.paper, draft)
+        for basis in ('claim', 'experiment'):
+            draft = sample()
+            draft['search_sources'] = sources
+            draft['detail']['sections'][1]['blocks'][0]['refs'] = sources
+            eq = draft['detail']['sections'][2]['blocks'][1]
+            eq.update(basis=basis, quote='before 25')
+            eq['symbols'][0]['meaning'] = '观测 22'
+            with self.assertRaises(ValueError):
+                validate(self.paper, draft)
+            eq['quote'] = self.paper['text']
+            self.assertEqual(validate(self.paper, draft)['detail']['omitted'], 0)
 
     def test_figures_math_and_citations(self):
         for path in ('fake-ref', 'number', 'quote', 'symbol', 'script', 'label'):

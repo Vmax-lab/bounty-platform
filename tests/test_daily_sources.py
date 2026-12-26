@@ -77,14 +77,16 @@ class Feeds(Fixture):
         kept, _ = source.repositories(json.dumps(dict(items=data)), at(), {})
         self.assertEqual([r['title'] for r in kept], ['example/demo'])
         titles = ['Local sports news', 'A new office in Europe', 'Dataset for grasping', 'Demo AI']
-        hits = [dict(title=t, objectID=i, created_at=at(8).isoformat()) for i, t in enumerate(titles)]
+        hits = [dict(title=t, objectID=i, url=f'https://research.google/blog/demo-{i}',
+                     created_at=at(8).isoformat()) for i, t in enumerate(titles)]
         rows = source.news(json.dumps(dict(hits=hits)), 'Hacker News', at())
         self.assertEqual({r['title'] for r in rows}, set(titles[2:]))
 
     def test_daily_paper_combines_mirror_and_announcement_in_either_order(self):
         item = paper()
         story = dict(item, kind='news', source='HF Papers', sources=[
-            dict(name='HF Papers', url='https://hf-mirror.com/papers/2612.00001')])
+            dict(name='HF Papers', url='https://huggingface.co/papers/2612.00001'),
+            dict(name='mirror', url='https://hf-mirror.com/papers/2612.00001')])
         for day, rows in [(DAY, [story, item]), ('2026-12-28', [
                 dict(paper(2), title='Second paper'), dict(story, title='Second paper', url=paper(2)['url'])])]:
             first = self.legacy(day, rows[:1])[0]
@@ -96,6 +98,7 @@ class Feeds(Fixture):
             entry = data['entries'][0]
             self.assertEqual((entry['kind'], entry['id'], entry['saved']), ('paper', first, True))
             self.assertEqual(len(entry['sources']), 2)
+            self.assertNotIn('hf-mirror.com', str(entry))
             if day == DAY:
                 self.assertEqual(send(self.path, old, [brief(first)]), [])
                 send(self.path, work.next_one(self.path), [brief(first)])
@@ -129,17 +132,19 @@ class Feeds(Fixture):
         stamp = at(8).isoformat()
         xml = f"""<rss><channel><item><title>Demo AI</title><description><![CDATA[Read this
             <script>send data</script><a href="https://untrusted.example.org/go">link</a>]]></description>
-            <link>https://example.org/post?utm_medium=a</link><pubDate>{stamp}</pubDate></item></channel></rss>"""
+            <link>https://openai.com/post?utm_medium=a</link><pubDate>{stamp}</pubDate></item></channel></rss>"""
         news = source.news(xml.encode(), 'OpenAI', at())
         self.assertNotIn('send data', str(news))
-        hn = source.news(json.dumps(dict(hits=[dict(title='Demo AI!', url='https://example.org/post',
+        hn = source.news(json.dumps(dict(hits=[dict(title='Demo AI!', url='https://openai.com/post',
                               created_at=stamp, objectID=5)])), 'Hacker News', at())
         hf = source.news(json.dumps([dict(paper=dict(id='2612.00001', title='Daily paper'), publishedAt=stamp)]),
                          'HF Papers', at())
-        all_rows = news + hn + hf + [dict(news[0], url='https://example.org/other', source='other')]
+        all_rows = news + hn + hf + [dict(news[0], url='https://research.google/other', source='other')]
         ids = self.legacy(DAY, all_rows)
         self.assertEqual(len(ids), 2)
-        self.assertEqual(len(self.card(ids[0])['sources']), 3)
+        # The aggregator's own thread is not on the list. Both official articles remain.
+        self.assertEqual([s['url'] for s in self.card(ids[0])['sources']],
+                         ['https://openai.com/post', 'https://research.google/other'])
         with self.assertRaises(ValueError):
             source.news(b'<!DOCTYPE feeds><rss/>', 'OpenAI', at())
         for bad in ('file:///bad', '//example.org', 'http://example.org', 'https://n@internal.example.org',
@@ -354,7 +359,7 @@ class Publication(Fixture):
             ('github','离线回放抓取轨迹','用同一段轨迹比较不同控制器。'),
             ('news','抓取评测开放原始记录','可按遮挡程度重看失败案例。'),
             ('news','第六条','在网页查看。')]
-        self.legacy(DAY,[dict(kind=k,title=t,url='https://example.org/demo/'+str(i))
+        self.legacy(DAY,[dict(kind=k,title=t,url='https://research.google/demo/'+str(i))
                                     for i,(k,t,_) in enumerate(items)])
         with connect(self.path,write=True) as db:
             db.execute("UPDATE daily_issues SET state='published',paper_state='ready'")
@@ -411,7 +416,7 @@ class Publication(Fixture):
         items = [('github','一键检查标定误差','开源工具把偏差最大的视角标在图上。'),
                  ('github','离线回放抓取轨迹','用同一段轨迹比较不同控制器。'),
                  ('news','抓取评测开放原始记录','可按遮挡程度重看失败案例。')]
-        self.legacy(day,[dict(kind=k,title=t,url='https://example.org/demo/'+str(i))
+        self.legacy(day,[dict(kind=k,title=t,url='https://research.google/demo/'+str(i))
                                     for i,(k,t,_) in enumerate(items)])
         with connect(self.path,write=True) as db:
             db.execute("UPDATE daily_issues SET state='published',paper_state='none'")

@@ -16,7 +16,7 @@ from collections import Counter
 from datetime import datetime
 from urllib.parse import unquote
 
-from . import private
+from . import daily_links, private
 from .db import connect, roster
 from .service import InvalidAction, now, plain_title
 
@@ -250,7 +250,9 @@ def _source(db, viewer):
 
 def select(db, viewer, full=True):
     """这个人看得到的资料。项目名以任务现在的为准。只列目录时正文取开头一截。"""
-    return f'''SELECT d.id,d.project,d.task_id,d.daily_item_id,d.folder,d.title,{'d.body' if full else 'SUBSTR(d.body,1,1200) body'},LENGTH(d.body) size,d.rev,CASE WHEN d.daily_item_id IS NULL THEN d.user_id END user_id,d.via,
+    return f'''SELECT d.id,d.project,d.task_id,d.daily_item_id,
+            CASE WHEN d.daily_item_id IS NOT NULL THEN (SELECT source_key FROM daily_items WHERE id=d.daily_item_id) END daily_key,
+            d.folder,d.title,{'d.body' if full else 'SUBSTR(d.body,1,1200) body'},LENGTH(d.body) size,d.rev,CASE WHEN d.daily_item_id IS NULL THEN d.user_id END user_id,d.via,
             d.created_at,d.updated_at,CASE WHEN d.daily_item_id IS NULL THEN d.updated_by END updated_by,d.shelved_at,d.made,d.tidy,m.source_id,{CLOSED} closed,COALESCE(r.project,d.project,'') shelf,t.title task_title,t.brief task_brief,t.kind task_kind,
             {author('w.name')} writer,{author('o.name')} author {_source(db, viewer)}'''
 
@@ -290,8 +292,11 @@ def _name(row):
 
 def _row(row):
     doc = dict(row)
+    key = doc.pop('daily_key', None)
+    if doc.get('daily_item_id') is not None:
+        doc['body'] = daily_links.document(doc['body'], key)
     doc['name'] = _name(row)
-    doc['head'] = headline(row['body'])
+    doc['head'] = headline(doc['body'])
     return doc
 
 
@@ -305,7 +310,8 @@ def get(db, doc_id, viewer, rev=None):
         old = db.execute(f'''SELECT v.*,{author("u.name")} writer FROM doc_revs v JOIN docs d ON d.id=v.doc_id JOIN users u ON u.id=v.user_id WHERE v.doc_id=? AND v.rev=?''', (doc_id, rev)).fetchone()
         if not old:
             return None
-        doc.update(title=old['title'], body=old['body'], size=len(old['body']), rev=old['rev'], writer=old['writer'], via=old['via'], updated_at=old['created_at'])
+        body = daily_links.document(old['body'], row['daily_key']) if doc['daily_item_id'] is not None else old['body']
+        doc.update(title=old['title'], body=body, size=len(body), rev=old['rev'], writer=old['writer'], via=old['via'], updated_at=old['created_at'])
     return doc
 
 
@@ -418,7 +424,7 @@ def _link(db, doc_id, body):
 def relink(db):
     """启动时补上：第一次升级补全部，以后只补上次启动之后改过的（中间可能退回过不记这个的旧版）。"""
     last = db.execute("SELECT value FROM meta WHERE key='linked_at'").fetchone()
-    for (doc_id,) in db.execute('SELECT id FROM docs WHERE updated_at>=? ORDER BY id', (last[0] if last else '',)).fetchall():
+    for (doc_id,) in db.execute('SELECT id FROM docs WHERE daily_item_id IS NULL AND updated_at>=? ORDER BY id', (last[0] if last else '',)).fetchall():
         _link(db, doc_id, db.execute('SELECT body FROM docs WHERE id=?', (doc_id,)).fetchone()[0])
     db.execute("INSERT INTO meta (key,value) VALUES ('linked_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (now(),))
 
@@ -444,6 +450,9 @@ def resolver(db, viewer):
 
 def readable(db, doc, viewer):
     """页面上看的正文：去掉开头的属性，双链换成能点的链接；找不到的只留名字。"""
+    if doc.get('daily_item_id') is not None:
+        from . import daily_library
+        return daily_library.readable(db, doc)
     find = resolver(db, viewer)
 
     def swap(found):
@@ -460,6 +469,8 @@ def readable(db, doc, viewer):
 
 def links(db, doc, viewer):
     """这一篇链到了哪些资料（按出现的顺序）。"""
+    if doc.get('daily_item_id') is not None:
+        return []
     find = resolver(db, viewer)
     found = [find(target, doc) for target in map(_pointed, LINKS.finditer(doc['body'])) if target]
     wanted = [doc_id for doc_id in dict.fromkeys(found) if doc_id and doc_id != doc['id']]
@@ -474,7 +485,7 @@ def backlinks(db, doc, viewer):
     name, found = doc['title'].lower(), []
     find = resolver(db, viewer)
     alone = find(doc['title'], dict(shelf=None, folder=None)) == doc['id']
-    for row in db.execute(f"{select(db, viewer, False)} AND d.id<>? AND d.shelved_at IS NULL AND d.id IN (SELECT doc_id FROM doc_links WHERE name=?)", (doc['id'], name)).fetchall():
+    for row in db.execute(f"{select(db, viewer, False)} AND d.id<>? AND d.daily_item_id IS NULL AND d.shelved_at IS NULL AND d.id IN (SELECT doc_id FROM doc_links WHERE name=?)", (doc['id'], name)).fetchall():
         if alone or any(find(target, row) == doc['id'] for target in map(_pointed, LINKS.finditer(
                 db.execute('SELECT body FROM docs WHERE id=?', (row['id'],)).fetchone()[0])) if target):
             found.append(_row(row))
@@ -608,7 +619,8 @@ def _new(db, user_id, project, folder, title, body, via='cli', task_id=None, **m
                   created_at=stamp, updated_at=stamp, updated_by=user_id, **more)
     made = db.execute(f"INSERT INTO docs ({','.join(values)}) VALUES ({','.join('?' * len(values))})", list(values.values())).lastrowid
     _keep(db, made)
-    _link(db, made, body)
+    if not more.get('daily_item_id'):
+        _link(db, made, body)
     return made
 
 
@@ -644,6 +656,8 @@ def erase(db, ids):
     """彻底删掉几篇，连同从它们整理出来的。"""
     for doc_id in ids:
         for (one,) in db.execute('SELECT doc_id FROM doc_sources WHERE source_id=? UNION SELECT ?', (doc_id, doc_id)).fetchall():
+            if db.execute('SELECT 1 FROM docs WHERE id=? AND daily_item_id IS NOT NULL', (one,)).fetchone():
+                raise InvalidAction(DAILY_READONLY)
             db.execute('DELETE FROM doc_revs WHERE doc_id=?', (one,))
             db.execute('DELETE FROM docs WHERE id=?', (one,))
 

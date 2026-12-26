@@ -22,6 +22,19 @@ class Budget(Exception):
     """No request was sent. Never compensate by silently switching to a cheaper model."""
 
 
+class PaidStep(Exception):
+    """Only a verified replay or an operator decision can unblock this paid call."""
+
+
+def for_reply(budget, folder, name):
+    """Bind the charge to a reply slot within one immutable input, independent of install path."""
+    if 'checkpoints' not in budget:
+        return budget
+    result = budget.copy()
+    result['step'] = result.pop('checkpoints').track(folder / name)
+    return result
+
+
 class Unavailable(Exception):
     """Sanitized error only. No server body, request, credential or vendor message."""
 
@@ -156,6 +169,7 @@ class Pool:
             id INTEGER PRIMARY KEY, day TEXT, alias TEXT, issue TEXT, demand TEXT, paper TEXT,
             model TEXT, cost INTEGER, inputs INTEGER, cached INTEGER, outputs INTEGER, searches INTEGER);
         CREATE TABLE IF NOT EXISTS warnings(scope TEXT, bucket TEXT, PRIMARY KEY(scope,bucket));
+        CREATE TABLE IF NOT EXISTS paid_steps(step TEXT PRIMARY KEY, call_id INTEGER UNIQUE NOT NULL);
         """)
 
     def close(self):
@@ -174,7 +188,13 @@ class Pool:
         scopes = {'issue': '' if demand else issue, 'demand': day() if demand else '', 'paper': paper}
         return min(cap-used for k,v in scopes.items() if v for used,cap in [self._bucket(k,v)])
 
-    def _reserve(self, name, cap, model, cost, issue, demand, paper):
+    def check_step(self, step):
+        if step:
+            record = self.db.execute('SELECT call_id FROM paid_steps WHERE step=?', (step,)).fetchone()
+            if record:
+                raise PaidStep(record[0])
+
+    def _reserve(self, name, cap, model, cost, issue, demand, paper, step=''):
         # A crash leaves the full reservation charged, never an unaccounted request.
         today = day()
         if demand and demand is not True and demand != today:
@@ -182,6 +202,7 @@ class Pool:
         buckets = {'issue': '' if demand else issue, 'demand': today if demand else '', 'paper': paper}
         with self.db as db:
             db.execute('BEGIN IMMEDIATE')
+            self.check_step(step)
             for field, bucket in buckets.items():
                 if bucket:
                     used, maximum = self._bucket(field, bucket)
@@ -197,12 +218,18 @@ class Pool:
                 return None
             row = db.execute('INSERT INTO calls(day,alias,issue,demand,paper,model,cost) VALUES(?,?,?,?,?,?,?)',
                              (today, name, *buckets.values(), model, cost)).lastrowid
+            if step:
+                db.execute('INSERT INTO paid_steps(step,call_id) VALUES(?,?)', (step, row))
         return row, buckets, today, name, cap
 
-    def _settle(self, hold, model, reserved, usage, rejected=False):
+    def _settle(self, hold, model, reserved, usage, rejected=False, unanswered=False):
         row, buckets, today, name, cap = hold
         cost = price(self.rates, model, *usage) if usage else reserved
         with self.db as db:
+            # No reply on a broken connection: preserve the conservative budget reservation.
+            # A completed response, even with missing usage, must not be bought again.
+            if rejected or unanswered:
+                db.execute('DELETE FROM paid_steps WHERE call_id=?', (row,))
             if rejected:
                 db.execute('DELETE FROM calls WHERE id=?', (row,))
                 return
@@ -222,7 +249,7 @@ class Pool:
         self.bill.append(dict(model=model, estimated=not usage, usd=cost/NANO,
                               **dict(zip(('input','cached','output','searches'), usage or (None,)*4))))
 
-    def call(self, tier, payload, *, issue, demand=False, paper=''):
+    def call(self, tier, payload, *, issue, demand=False, paper='', before_charge=None, step=''):
         if not issue:
             raise ValueError()
         model = self.models[tier]
@@ -242,11 +269,13 @@ class Pool:
             if (day(), name, model) in self.blocked:
                 continue
             for attempt in range(2):
-                hold = self._reserve(name, cap, model, cost, issue, demand, paper)
+                if before_charge is not None:
+                    before_charge()  # Also recheck after a rate-limit wait or a key change.
+                hold = self._reserve(name, cap, model, cost, issue, demand, paper, step)
                 if not hold:
                     exhausted = True
                     break
-                rejected, usage = False, None
+                rejected, usage, status = False, None, None
                 try:
                     status, headers, response = self.transport(key, path, body)
                     if not isinstance(response, dict):
@@ -255,7 +284,7 @@ class Pool:
                     if not rejected:
                         usage = tokens(response, search)
                 finally:
-                    self._settle(hold, model, cost, usage, rejected)
+                    self._settle(hold, model, cost, usage, rejected, unanswered=status is None)
                 if status == 200:
                     return response
                 code = (response.get('error') or {}).get('code')

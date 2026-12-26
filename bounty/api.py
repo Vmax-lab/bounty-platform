@@ -20,7 +20,7 @@ MACHINE = {f'mission_api.{name}' for name in ('vault_list', 'vault_read', 'vault
            'keeper_next', 'keeper_read', 'keeper_write', 'keeper_stored', 'keeper_gone', 'filing_next', 'filing_text', 'filing_done', 'filing_release',
            'tidy_next', 'tidy_page', 'tidy_done', 'tidy_release',
            'recap_next', 'recap_project', 'recap_done', 'recap_release')}   # 只给图书管理员用，成员的凭据不行
-DAILY = {'mission_api.daily_next', 'mission_api.daily_done', 'mission_api.daily_release'}
+DAILY = {'mission_api.daily_next', 'mission_api.daily_renew', 'mission_api.daily_done', 'mission_api.daily_release'}
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
 
 
@@ -43,7 +43,7 @@ def authenticate():
     token = header[7:] if header.startswith('Bearer ') else ''
     writer = current_app.extensions.get('daily_writer')
     if writer and token.isascii() and secrets.compare_digest(token, writer):
-        return None if request.endpoint in DAILY else failure('forbidden', '早报凭据只能领稿、交稿和放回。', 403)
+        return None if request.endpoint in DAILY else failure('forbidden', '早报凭据只能领稿、续期、交稿和放回。', 403)
     if request.endpoint in DAILY:
         return failure('unauthorized', '早报未开启或写作凭据不对。', 401)
     if token.startswith(librarian.KEY) or request.endpoint in MACHINE:
@@ -1082,6 +1082,12 @@ def daily_next():
     if type(demand) is not bool:
         raise InvalidAction('请指定是否只领取成员点的稿件。')
     return ok(dict(next=daily_work.next_one(database(), demand_only=demand)))
+
+
+@api.post('/daily/renew')
+def daily_renew():
+    from . import daily_work
+    return ok(daily_work.renew(database(), payload()))
 
 
 @api.post('/daily/done')

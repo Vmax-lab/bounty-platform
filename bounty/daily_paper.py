@@ -2,35 +2,26 @@
 import json
 import math
 import re
-from urllib.parse import urlsplit
 
 from .daily_copy import SECTIONS, _grounded, _normal, _numbers, _text
+from .daily_links import public_url
 from .daily_math import Formula
 
 LABELS = SECTIONS['paper']
 QUICK = ('关键数字', '局限', '代码与数据')
 BASIS = {'claim': '论文声称', 'experiment': '实验结果', 'literature': '文献已有结论',
          'inference': '合理推断', 'uncertain': '不确定的猜测'}
-SITES = ('arxiv.org', 'openreview.net', 'openaccess.thecvf.com', 'proceedings.mlr.press', 'aclanthology.org',
-         'neurips.cc', 'ieee.org', 'dl.acm.org', 'nature.com', 'sciencedirect.com', 'link.springer.com',
-         'doi.org', 'roboticsproceedings.org', 'pmlr.press', 'semanticscholar.org', 'science.org', 'aaai.org')
 
 
 def valid_link(url):
-    if not isinstance(url, str) or len(url) > 1000 or re.search(r'[\s\\\x00-\x1f]', url):
-        return False
-    try:
-        u = urlsplit(url)
-        return (u.scheme == 'https' and u.username is None and u.port in (None, 443) and u.hostname
-                and any(u.hostname == s or u.hostname.endswith('.'+s) for s in SITES))
-    except ValueError:
-        return False
+    return bool(public_url(url))
 
 
 def reference(raw):
-    if not isinstance(raw, dict) or not valid_link(raw.get('url')):
-        raise ValueError('引用必须来自学术搜索结果。')
-    return dict(title=_text(raw.get('title'), 360), url=raw['url'])
+    url = public_url(raw.get('url')) if isinstance(raw, dict) else ''
+    if not url:
+        raise ValueError('引用必须来自许可站点的学术搜索结果。')
+    return dict(title=_text(raw.get('title'), 360), url=url)
 
 
 def _rows(value, low, high):
@@ -138,7 +129,12 @@ def checker(source, references):
         obj = dict(basis=basis, quote=quote, refs=refs)
         if kind == 'formula':
             obj.update(type=kind, **_formula(row))
-            text = obj['intuition']
+            fields = [obj['latex'], obj['intuition']]
+            for symbol in obj['symbols']:
+                fields.extend((symbol['symbol'], symbol['meaning']))
+            text = '\n'.join(fields)
+            if re.search(r'(?i)://|\\(?:href|url)\b|(?:[a-z0-9-]+\.)+[a-z]{2,}(?![a-z])', _normal(text)):
+                raise ValueError('公式和符号解释中不能放网址。')
         elif kind in ('paragraph', 'quick'):
             text = _text(row.get('text'), 600 if quick else 2400, display=True)
             obj.update(text=text)

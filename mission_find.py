@@ -229,6 +229,8 @@ class Shelf:
         if self._graph is None:
             find, self._graph = self.resolver(), {}
             for item in self.items:
+                if item['daily']:  # 外来论文原句中的双链不是成员写的笔记关系。
+                    continue
                 if '[[' in item['text'] or '.md' in item['text']:
                     hit = [find(m['target'] if m['path'] is None else m['path'].split('#')[0], item) for m in LINKS.finditer(item['text']) if not m['code'] and not m['embed']]
                     self._graph[item['ref']] = [ref for ref in dict.fromkeys(hit) if ref and ref != item['ref']]

@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sys
 
-from bounty import daily
+from bounty import daily, daily_links
 from bounty.daily_digest import LEVELS, prose
 from bounty.daily_evidence import Evidence, FAILURES, technical
 from mission_daily import ERRORS
@@ -38,10 +38,11 @@ def shortlist(args, policy):
         if r['kind']=='paper':
             # This threshold only bridges the old sample. The production screener assigns grades directly.
             comment = daily.plain(a.get('comment'),500)
-            r.update(comment=comment,code_urls=[url for v in a.get('code_urls',[]) if (url:=daily.public_url(v))][:4],
+            r.update(comment=comment,code_urls=daily_links.code_urls(a.get('code_urls', [])),
                      hf_upvotes=a.get('hf_upvotes') or 0)
             if (score is not None and score < policy['pilot_paper_floor'] and not r['hf_upvotes']
-                    and not r['code_urls'] and not re.search(r'accept|oral|spotlight',comment,re.I)):
+                    and not a.get('has_project_page') and not any(map(daily_links.https_parts, a.get('code_urls', [])))
+                    and not re.search(r'accept|oral|spotlight',comment,re.I)):
                 entry.update(reason='初筛未进入比较且无新增录用、代码或热度信号。')
                 continue
         elif r['kind']=='github':
@@ -121,7 +122,7 @@ def publish(root, day, rows, audit, notice):
                     score=None if 'final_rank' in decision else item['points']*5,
                     featured=i<5,saved=False,brief_state='ready',detail_state='idle',notice='')
         cards.append(card)
-        entry = dict(card,detail=None,brief=item['brief'],material='full',can_generate=True,talk_url=None)
+        entry = dict(card,detail=None,brief=daily_links.visible(item['brief']),material='full',can_generate=True,talk_url=None)
         write_json(out,f'{n}.json',dict(issue=issue,entry=entry))
         doc += ['',f"{i+1}. 【{card['grade']}】{card['title']}",prose(entry['brief'])]
     if not cards and not notice:

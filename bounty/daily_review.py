@@ -1,16 +1,20 @@
 """One queue for the public feeds. A candidate is private until the full review commits."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+import hashlib
 import json
 import time
 
 from . import daily, daily_digest
 from .daily_copy import _text
+from .daily_links import code_urls
 from .daily_evidence import FAILURES, PROJECT, author_code, technical
 from .daily_sources import Backoff, MissingHTML
 from .daily_text import pdf_prose
 from .db import connect
 
 LIMITS = {'screen': 36, 'compare': 40, 'review': 1, 'pdf': 1, 'decide': 120, 'edit': 1}
+FINAL_LEASE = 30 * 60
+PAID = LIMITS.keys() - {'pdf'}
 PENDING = "stage IN ('screen','compare','review','pdf','decide','edit')"
 MATERIAL = "stage IN ('source','read')"
 
@@ -20,7 +24,7 @@ def signals(item, day):
     urls = list(item.get('code_urls') or []) + PROJECT.findall(comment+' '+(item.get('abstract') or ''))
     growth = item.get('stars_per_day') if item.get('growth_basis')=='observed' else 0
     official = author_code(comment+'\n'+(item.get('abstract') or '')) if item['kind']=='paper' else []
-    return dict(growth=round(growth or 0,2),comment=comment, official=official, code_urls=[u for url in urls[:4] if (u:=daily.public_url(url))],
+    return dict(growth=round(growth or 0,2),comment=comment, official=official, code_urls=code_urls(urls),
                 hf_upvotes=max(0,int(item.get('hf_upvotes') or 0)), signals=daily.plain(item.get('signals'),300),
                 recent=bool(item.get('recent')), replacement=bool(item.get('replacement')), first_seen=day)
 
@@ -61,7 +65,7 @@ def prepare(path, collector):
             return True
     info = json.loads(row['assessment'])
     item = dict(kind=row['kind'],title=row['original_title'],abstract=row['abstract'],
-                **json.loads(row['meta']),code_urls=info.get('code_urls',[]))
+                **json.loads(row['meta']),code_urls=code_urls(info.get('code_urls', [])))
     stage, body, delay, tries = 'compare', '', 0, 0
     try:
         if not technical(item):
@@ -74,7 +78,7 @@ def prepare(path, collector):
             if item['kind']=='paper':
                 stage = 'review'
                 info['official'] = list(dict.fromkeys(info.get('official',[])+item.get('official',[])))[:4]
-                info['code_urls'] = list(dict.fromkeys(info['official']+item['code_urls']))[:4]
+                info['code_urls'] = code_urls(info['official'] + item['code_urls'])
             elif item['kind']=='github':
                 info['files'] = item['files']
     except MissingHTML:
@@ -111,7 +115,7 @@ def inputs(row):
                 tags=json.loads(row['tags']),**{k:v for k,v in public.items() if k!='sources'})
     for name in ('comment','code_urls','hf_upvotes','signals','files'):
         if name in notes:
-            item[name] = notes[name]
+            item[name] = code_urls(notes[name]) if name == 'code_urls' else notes[name]
     if row['stage'] in ('review','edit'):
         item['text'] = row['body']
         if notes.get('pdf'):
@@ -155,9 +159,21 @@ def lease(db, now, ttl):
             break
         batch.append(item)
         turn = max(turn,row['turn']+1)
+    if phase == 'decide':
+        ttl = FINAL_LEASE
     db.executemany("""UPDATE daily_items SET turn=?,brief_state='writing',due=?,tries=tries+1 WHERE id=?""",
                    [(turn,now+ttl,item['id']) for item in batch])
-    return dict(phase=phase,day=day,turn=turn,items=batch)
+    job = dict(phase=phase, day=day, turn=turn, items=batch)
+    if phase in PAID:
+        # Include unabridged source material in the cache key even for short ballots.
+        # Stream after sorting so we never load 120 full articles into memory.
+        ids = [item['id'] for item in batch]
+        digest = hashlib.blake2b(digest_size=24)
+        for source in db.execute(f"""SELECT id,source_key,abstract,body FROM daily_items
+                                     WHERE id IN ({','.join('?'*len(ids))}) ORDER BY id""", ids):
+            digest.update(daily.encode(tuple(source)).encode())
+        job['source_digest'] = digest.hexdigest()
+    return job
 
 
 def checked(row, phase, value, position):
@@ -170,7 +186,7 @@ def checked(row, phase, value, position):
             changes.update(stage='failed',brief_state='failed')
         else:
             info['official'] = list(dict.fromkeys(info.get('official',[])+author_code(body)))[:4]
-            info['code_urls'] = list(dict.fromkeys(info['official']+info.get('code_urls',[])))[:4]
+            info['code_urls'] = code_urls(info['official'] + info.get('code_urls', []))
             info['pdf'] = True
             changes.update(stage='review',material='full',body=body)
     elif phase=='review':
@@ -224,6 +240,22 @@ def group(db, records, turn, release, now):
     return True
 
 
+def _repositories(db, day, repos):
+    """Only register candidates here. A published issue never reopens for a late repository."""
+    issue = db.execute('SELECT state,published_at,rehearsal FROM daily_issues WHERE day=?', (day,)).fetchone()
+    if not issue['published_at'] and issue['state'] != 'published':
+        daily.ingest(None, day, repos, connection=db)
+        return
+    if issue['rehearsal']:
+        return  # A single-day rehearsal cannot create a production edition.
+    last = db.execute("""SELECT max(day) FROM daily_issues WHERE day>=?
+                         AND (published_at IS NOT NULL OR state='published')""", (day,)).fetchone()[0]
+    following = date.fromisoformat(last) + timedelta(days=1)
+    ids = daily.ingest(None, following.isoformat(), repos, connection=db)
+    midnight = int(datetime.combine(following, datetime.min.time(), daily.BEIJING).timestamp())
+    db.executemany('UPDATE daily_items SET due=? WHERE id=?', [(midnight, n) for n in ids])
+
+
 def finish(db, data, records, release, now, retry, update):
     from .service import InvalidAction
     if data['phase']=='decide' and not group(db,records,data['turn'],release,now):
@@ -258,7 +290,7 @@ def finish(db, data, records, release, now, retry, update):
                               abstract='入选论文公开的代码，仍需独立核实。',signals='入选论文公开代码',
                               tags=json.loads(changes['tags'])) for url in json.loads(changes['assessment']).get('official',[])]
                 if repos:
-                    daily.ingest(None,row['day'],repos,connection=db)
+                    _repositories(db, row['day'], repos)
         accepted.append(n)
         days.add(row['day'])
     for day in days:

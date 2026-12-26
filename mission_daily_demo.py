@@ -45,7 +45,10 @@ def build(source, temporary):
             if entry['id']!=n or entry['day']!=day or not entry.get('brief'):
                 raise ValueError('请使用有简读内容的样刊。')
             kind = entry['kind']
-            meta = daily._meta(entry,daily.sources(entry))
+            links = daily.sources(entry)
+            if not links:
+                continue
+            meta = daily._meta(entry, links)
             key = daily._key(kind,meta['url'])
             detail = entry.get('detail')
             db.execute("""INSERT INTO daily_items

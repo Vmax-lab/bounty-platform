@@ -6,10 +6,11 @@ import time
 from urllib.parse import urlencode, urlsplit
 
 from . import daily
-from .daily_sources import BLOGS, PAPER, RELEASES, REPO, Backoff, _get, as_text
+from .daily_links import BLOG_HOSTS, code_urls, public_url
+from .daily_sources import PAPER, RELEASES, REPO, Backoff, _get, as_text
 from .daily_text import PaperHTML
 
-NEWS_HOSTS = {h for h,_ in BLOGS.values()} | {'blogs.nvidia.com', 'research.google', 'huggingface.co'}
+NEWS_HOSTS = BLOG_HOSTS | {'huggingface.co'}
 FAILURES = (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError)
 PROJECT = re.compile(r'https://(?:github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|[A-Za-z0-9-]+\.github\.io/[\w./-]*)')
 
@@ -46,7 +47,7 @@ def author_code(text, anchors=()):
 def technical(item):
     if item['kind']!='news':
         return True
-    host = urlsplit(item['url']).hostname
+    host = urlsplit(public_url(item['url'])).hostname
     title = item['title']
     if host not in NEWS_HOSTS or re.search(r'politic|lobby|election|washington|policy update|quarterly|'
                                           r'funding|fundrais|office in|year in review|partnership|ceo\b|'
@@ -161,4 +162,4 @@ class Evidence:
         row['text'] = text
         row['official'] = author_code(text,doc.anchors)
         sites = [u.rstrip('.,)') for u in PROJECT.findall(text[:16000]) if '.github.io/' in u]
-        row['code_urls'] = list(dict.fromkeys(row['official']+list(row.get('code_urls',[]))+sites))[:4]
+        row['code_urls'] = code_urls(row['official'] + list(row.get('code_urls', [])) + sites)

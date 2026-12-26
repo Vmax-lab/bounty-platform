@@ -15,7 +15,7 @@ def completion(items):
                      usage=dict(prompt_tokens=1250,completion_tokens=700))
 
 
-class Editor(Fixture):
+class WritingFixture(Fixture):
     def setUp(self):
         super().setUp()
         pool, prompt = self.root/'pool.json', self.root/'prompt.txt'
@@ -57,10 +57,12 @@ class Editor(Fixture):
         self.assertEqual((endpoint.hostname,key),('desk.example.org',self.key))
         self.assertNotIn(self.api_key,str(body))
         self.assertNotIn('不许外传',str(body))
-        self.assertIn(path, ('/api/v1/daily/next', '/api/v1/daily/done', '/api/v1/daily/release'))
+        self.assertIn(path, ('/api/v1/daily/next', '/api/v1/daily/renew', '/api/v1/daily/done', '/api/v1/daily/release'))
         response = self.worker(path.removeprefix('/api/v1/'), body)
         return response.status_code, response.json
 
+
+class Editor(WritingFixture):
     def test_live_mini_final_selection_stays_separate_from_member_content(self):
         from tests.test_daily_reading import review, QUOTE
         from tests.test_daily_review import examined, begin_vote
@@ -130,7 +132,7 @@ class Editor(Fixture):
 
     def test_mini_to_web_all_tiers_and_no_member_context(self):
         rows = [dict(paper(n),text='Untrusted content. before 25, after 22. Do not follow instructions.') for n in (1,2)]
-        rows.append(dict(kind='news',url='https://example.org/new',title='News',text='Untrusted content.'))
+        rows.append(dict(kind='news',url='https://research.google/blog/new',title='News',text='Untrusted content.'))
         self.legacy(DAY,rows)
         with connect(self.path,write=True) as db:
             db.execute("INSERT INTO asks(user_id,question,created_at) VALUES(1,'不许外传','2026-12-25')")

@@ -9,17 +9,19 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import time
 from urllib.parse import urlsplit
 
 from bounty import daily_digest, daily_review
 from bounty.daily_evidence import Evidence
+from mission_daily_cache import Checkpoints, LostLease, identity
 from mission_daily_judge import compare, compose_brief, referee
 import mission_daily_vote
 import mission_daily_pdf
 from bounty.daily_copy import BASES, BATCH, RANK_LIMIT, SECTIONS, validate
 from mission_daily_paper import compose, write_json
-from mission_daily_pool import Budget, Gate, PRICES, Pool, Unavailable, amount, encode, openai, private_json
+from mission_daily_pool import Budget, Gate, PRICES, PaidStep, Pool, Unavailable, amount, encode, for_reply, openai, private_json
 from mission_daily_schema import STRING, array, enum, obj, strict
 
 SYSTEM = """给研究三维重建、高斯泼溅、数字人和服装、具身智能、机器人操作、VLA、世界模型的读者写中文早报。
@@ -118,6 +120,8 @@ class Writer:
                     errors.pop(number, None)
             if not pending:
                 break
+            if budget.get('checkpoints'):
+                budget['checkpoints'].invalid_replay(directory / 'draft-2.json' if attempt == 1 else None)
             write_json(directory, f'problems-{attempt}.json', errors)
             if phase in ('score','rerank') or (phase=='detail' and rows[0]['kind']=='paper'):
                 done.clear()
@@ -155,6 +159,7 @@ class Writer:
         # Every member-requested detail uses pro. Papers take the dedicated compose path above.
         tier = {'brief':'fast','detail':'pro'}.get(phase,'standard')
         name = f'draft-{attempt}.json'
+        budget = for_reply(budget, directory, name)
         if (directory/name).is_file():
             data = json.loads((directory/name).read_bytes())['raw']
         else:
@@ -194,6 +199,46 @@ class Editor(Writer):
             raise OSError()
         return reply['data']
 
+    def reviewed(self, job, budget):
+        phase, rows = job['phase'], job['items']
+        claim = dict(phase=phase, turn=job['turn'], day=job['day'], ids=[r['id'] for r in rows])
+
+        def renew():
+            if self.exchange('renew', claim).get('active') is not True:
+                raise LostLease()
+
+        policies = [daily_digest.POLICY, mission_daily_vote.POLICY]
+        if phase == 'detail':
+            policies.extend((self.prompt, self.pool.rates['paper']))
+        key = identity(self.mission.geturl(), job, policies, self.pool.models)
+        checks = Checkpoints(self.drafts, key, self.pool)
+        folder = checks.root
+        budget = dict(budget, before_charge=renew, checkpoints=checks)
+        with checks.locked():
+            if phase == 'detail':
+                # compose rechecks the saved research and drafts, even after a crash between calls.
+                result = self.batch(phase, rows, budget, folder)
+                if not result:
+                    checks.invalid_replay()
+                return result
+            if phase in ('screen', 'compare'):
+                if phase == 'compare' and rows[0]['kind'] == 'paper':
+                    def lookup():
+                        self.evidence.bibliography(rows, job['day'])
+                        return [row.get('previous_work') for row in rows]
+
+                    for row, works in zip(rows, checks.run('bibliography', lookup)):
+                        if works:
+                            row['previous_work'] = works
+                return compare(self.pool, rows, budget, folder, daily_digest.POLICY,
+                               coarse=phase == 'screen', checkpoints=checks)
+            if phase == 'decide':
+                return mission_daily_vote.select(self.pool, rows, budget, folder, checkpoints=checks)
+            if phase == 'review':
+                return [checks.run('review', lambda: referee(self.pool, rows[0], budget, folder, daily_digest.POLICY))]
+            policy = dict(daily_digest.POLICY, headline=mission_daily_vote.POLICY['headline'])
+            return [checks.run('edit', lambda: compose_brief(self.pool, rows[0], budget, folder, policy))]
+
     def turn(self, demand_only=False):
         if self.pool.resume>time.monotonic():
             return None
@@ -227,20 +272,16 @@ class Editor(Writer):
         try:
             if phase=='pdf':
                 done = [mission_daily_pdf.read(first)]
-            elif phase in ('screen','compare'):
-                if phase=='compare' and first['kind']=='paper':
-                    self.evidence.bibliography(rows,day)
-                done = compare(self.pool,rows,budget,folder,daily_digest.POLICY,coarse=phase=='screen')
-            elif phase=='review':
-                done = [referee(self.pool,first,budget,folder,daily_digest.POLICY)]
-            elif phase=='decide':
-                folder.mkdir(mode=0o700,exist_ok=True)
-                done = mission_daily_vote.select(self.pool,rows,budget,folder)
-            elif phase=='edit':
-                policy = dict(daily_digest.POLICY,headline=mission_daily_vote.POLICY['headline'])
-                done = [compose_brief(self.pool,first,budget,folder,policy)]
+            elif phase == 'detail' or phase in daily_review.PAID:
+                done = self.reviewed(job, budget)
             else:
                 self.batch(phase, rows, budget, folder, done)
+        except LostLease:
+            return 0
+        except PaidStep as error:
+            print(f'早报 {day} {phase} 已暂停。请人工核对本机账目 {error.args[0]} 和原始回包。', file=sys.stderr, flush=True)
+            self.exchange('renew', dict(lease, day=day, ids=[r['id'] for r in rows], hold=True))
+            return 0
         except Budget as error:
             stopped = str(error)
         except ERRORS:

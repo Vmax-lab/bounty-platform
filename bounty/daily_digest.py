@@ -3,7 +3,7 @@ import json
 import math
 from pathlib import Path
 
-from . import daily
+from . import daily, daily_links
 from .daily_copy import _grounded, _normal, _numbers, _text
 
 QUALITY = Path(__file__).with_name('daily-quality.json')
@@ -26,7 +26,10 @@ CELLS = {
 
 
 def links(row):
-    result = [dict(name='原文' if row['kind'] != 'github' else '仓库', url=row['url'])]
+    original = daily.public_url(row['url'])
+    if not original:
+        return []
+    result = [dict(name='原文' if row['kind'] != 'github' else '仓库', url=original)]
     if row['kind'] == 'paper':
         for url in row.get('code_urls', []):
             url = daily.public_url(url)
@@ -164,12 +167,16 @@ def assess(row, raw, policy, *, verdict=None, named=False):
         steps = [dict(text=_sentence(s['text'], 65, numbers), new=s['new']) for s in f['steps']]
         if kind == 'paper' and not any(s['new'] for s in steps):
             raise ValueError('请标出新方法所在步骤。')
+        start, end = _sentence(f['input'], 55, numbers), _sentence(f['output'], 55, numbers)
+        basis = _basis(f)
         try:
             quote = _quote(f.get('quote', ''), source)
+            if basis in ('claim', 'experiment') and not quote:
+                raise ValueError('流程中的论文结论需要原句。')
+            _grounded(' '.join([start, end, *(s['text'] for s in steps)]), _numbers(quote))
         except ValueError:
-            quote, omitted = '', omitted+1
-        flow = dict(input=_sentence(f['input'], 55, numbers), output=_sentence(f['output'], 55, numbers),
-                    steps=steps, basis=_basis(f), quote=quote)
+            basis, quote, omitted = 'uncertain', '', omitted+1
+        flow = dict(input=start, output=end, steps=steps, basis=basis, quote=quote)
     note = ''
     if kind == 'paper':
         try:
@@ -203,7 +210,7 @@ def prose(brief):
                 out += [f"{r['label']}　{r['value']} {chart['unit']}　“{r['quote']}”" for r in chart['rows']]
             else:
                 out.append(brief['chart_note'])
-    out.extend(l['name']+'　'+l['url'] for l in brief['links'])
+    out.extend(link['name']+'　'+link['url'] for link in daily_links.visible(brief)['links'])
     if brief['omitted']:
         out.append(f"有 {brief['omitted']} 处没能核实，已去掉。")
     return '\n'.join(out)

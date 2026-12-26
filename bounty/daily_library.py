@@ -4,7 +4,7 @@ import logging
 import sqlite3
 import time
 
-from . import library, private
+from . import daily_links, library, private
 from .daily_paper import BASIS
 from .db import connect
 from .service import InvalidAction
@@ -25,7 +25,7 @@ def _table(head, values):
     return [line(head),line(['---']*len(head)),*(line(r) for r in values)]
 
 
-def _brief(b):
+def _brief(b, original):
     lines = []
     for cell in b['cells']:
         lines.append(cell['label']+'　'+cell['text']+_provenance(cell))
@@ -45,8 +45,9 @@ def _brief(b):
             lines += _table(('对照组',chart['unit'],'原句'),[(r['label'],r['value'],r['quote']) for r in chart['rows']])
         elif b['chart_note']:
             lines.append(b['chart_note'])
-    for link in b['links'][1:]:
-        lines.append(link['name']+'　'+link['url'])
+    for link in b['links']:
+        if link['url'] != original:
+            lines.append(link['name']+'　'+link['url'])
     if b['omitted']:
         lines.append(f"有 {b['omitted']} 处没能核实，已去掉。")
     return lines
@@ -82,7 +83,7 @@ def _block(b):
 
 
 def content(row):
-    meta = json.loads(row['meta'])
+    meta = daily_links.original(json.loads(row['meta']), row['kind'], row['source_key'])
     paper = row['kind']=='paper'
     identity = 'arXiv '+row['source_key'] if paper else 'GitHub '+row['source_key']
     authors = '、'.join(meta['authors']) or ('未披露' if paper else row['source_key'].split('/')[0])
@@ -91,9 +92,9 @@ def content(row):
              identity+'　'+row['original_title'],'作者　'+authors,
              '原文日期　'+date+'　早报日期　'+row['day'],'方向　'+'、'.join(json.loads(row['tags'])),
              '原文　'+meta['url'],f"讨论请到早报条目 /daily/item/{row['id']}",'','## 简读']
-    lines += _brief(json.loads(row['brief_json']))
+    lines += _brief(daily_links.brief(json.loads(row['brief_json']), row['kind'], meta['url']), meta['url'])
     if row['detail']:
-        detail = json.loads(row['detail'])
+        detail = daily_links.visible(json.loads(row['detail']))
         lines += ['','## 精读',detail['takeaway']]
         for section in detail['sections']+detail.get('quick',[]):
             lines.append('### '+section['label'])
@@ -101,8 +102,7 @@ def content(row):
                 lines += _block(block)
         if detail.get('omitted'):
             lines.append(f"有 {detail['omitted']} 处未能核实，已去掉。")
-    # Model text must never link arbitrary private notebook titles via wiki syntax.
-    body = '\n'.join(lines).replace('[[','［［').replace(']]','］］')
+    body = daily_links.clean_text('\n'.join(lines))
     if len(body)>library.BODY_LIMIT:
         body = body[:library.BODY_LIMIT-80]+'\n\n篇幅超过资料库上限，完整精读与图表请查看同一早报条目。'
     library.check_secrets(body)
@@ -111,13 +111,39 @@ def content(row):
 
 def data(db, doc):
     """The existing FK is the source marker. One copy of each structured report, never an audit or a raw PDF."""
-    row = db.execute("""SELECT id,day,kind,source_key,brief_json,
+    row = db.execute("""SELECT id,day,kind,source_key,meta,brief_json,
                         CASE WHEN library_state='stored' THEN detail END detail FROM daily_items
                         WHERE id=? AND stage='selected'""",(doc['daily_item_id'],)).fetchone()
     if not row:
         return None
-    return dict(item_id=row['id'],day=row['day'],kind=row['kind'],identifier=row['source_key'],
-                brief=json.loads(row['brief_json']),detail=json.loads(row['detail']) if row['detail'] else None)
+    meta = daily_links.original(json.loads(row['meta']), row['kind'], row['source_key'])
+    return daily_links.visible(dict(item_id=row['id'], day=row['day'], kind=row['kind'], identifier=row['source_key'],
+                                    brief=daily_links.brief(json.loads(row['brief_json']), row['kind'], meta['url']),
+                                    detail=json.loads(row['detail']) if row['detail'] else None))
+
+
+def readable(db, doc):
+    """Links come only from structured publication fields. The prose never supplies a target."""
+    from .richtext import Reading
+    targets = {}
+    if doc['rev'] != doc['latest']:
+        # Old revisions may link to the same original, never to work added by a later reading.
+        row = db.execute('SELECT kind,source_key,meta FROM daily_items WHERE id=?', (doc['daily_item_id'],)).fetchone()
+        if row:
+            url = daily_links.original(json.loads(row['meta']), row['kind'], row['source_key'])['url']
+            if url and '原文　' + url in doc['body'].splitlines():
+                targets[url] = '原文'
+        return Reading(doc['body'], targets)
+    report = data(db, doc)
+    if report:
+        for link in report['brief']['links']:
+            targets[link['url']] = link['name']
+        detail = report.get('detail') or {}
+        for section in detail.get('sections', []) + detail.get('quick', []):
+            for block in section.get('blocks', [section]):
+                for ref in block.get('refs', []):
+                    targets.setdefault(ref['url'], ref['title'])
+    return Reading(doc['body'], targets)
 
 
 def _store(db, row, uid):
@@ -137,7 +163,6 @@ def _store(db, row, uid):
         db.execute("""UPDATE docs SET body=?,rev=rev+1,updated_at=?,updated_by=? WHERE id=?""",
                    (body,library.now(),uid,doc['id']))
         library._keep(db,doc['id'])
-        library._link(db,doc['id'],body)
     db.execute("UPDATE daily_items SET library_state='stored',library_due=0 WHERE id=?",(row['id'],))
 
 

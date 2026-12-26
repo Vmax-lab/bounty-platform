@@ -118,6 +118,26 @@ class Reading(unittest.TestCase):
         self.assertTrue(self.execute())
         self.assertEqual(before,self.calls)
 
+    def test_flow_requires_exact_quote_covering_input_steps_and_output(self):
+        row = dict(self.rows[0], text=QUOTE)
+        for basis in ('experiment', 'claim'):
+            for field in ('input', 'output', 'step'):
+                raw = review()
+                flow = raw['flow']
+                flow['basis'] = basis
+                if field == 'step':
+                    flow['steps'][1]['text'] = '达到 88%'
+                else:
+                    flow[field] = '达到 88%'
+                valid = assess(row, raw, self.policy)['brief']
+                self.assertEqual(valid['flow']['basis'], basis)
+                for quote in ('', 'We measured 72%', 'Invented result 88%.'):
+                    with self.subTest(basis=basis, field=field, quote=quote):
+                        flow['quote'] = quote
+                        checked = assess(row, raw, self.policy)['brief']
+                        self.assertEqual((checked['flow']['basis'], checked['flow']['quote']), ('uncertain', ''))
+                        self.assertEqual(checked['omitted'], 1)
+
     def test_bad_numbers_and_quotes_cannot_pass_as_chart_data(self):
         row = dict(self.rows[0],text=QUOTE)
         for field,value in (('value',89),('quote','Unrelated text 88%')):

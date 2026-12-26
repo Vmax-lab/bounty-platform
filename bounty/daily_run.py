@@ -10,6 +10,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from . import daily, daily_review, daily_work, dingtalk
+from .daily_links import clean_text, site_origin
 from .db import connect
 
 
@@ -179,11 +180,13 @@ def publish(path, at, feeds, notify):
     other = all(any(f['state'] == 'ready' for key, f in feeds.items() if key.startswith('feed/' + kind + '/'))
                 for kind in ('github', 'news'))
     with connect(path) as db:
-        if db.execute("SELECT 1 FROM daily_issues WHERE day=? AND state='published' AND selected=1", (day,)).fetchone():
+        if db.execute("SELECT 1 FROM daily_issues WHERE day=? AND state='published'", (day,)).fetchone():
             return
     with connect(path, write=True) as db:
         db.execute('INSERT OR IGNORE INTO daily_issues(day) VALUES(?)', (day,))
         row = db.execute('SELECT * FROM daily_issues WHERE day=?', (day,)).fetchone()
+        if row['state'] == 'published':
+            return
         count, pending, failed, n_papers = db.execute("""SELECT count(*),sum(brief_state IN ('writing','queued')),
             sum(brief_state='failed'),sum(kind='paper') FROM daily_items WHERE day=?""", (day,)).fetchone()
         collected = all(s == 'ready' for s in papers)
@@ -232,7 +235,7 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
     complete_sources = all(f['state']=='ready' for f in feeds.values())
     with connect(path) as db:
         row = db.execute('SELECT * FROM daily_issues WHERE day=?',(day,)).fetchone()
-        if row and row['state']=='published' and row['selected']:
+        if row and row['state']=='published':
             return
         stats = db.execute("""SELECT count(*) n,sum(stage='selected') accepted,
             sum(brief_state IN ('queued','writing')) pending,sum(brief_state='failed') failed,
@@ -279,7 +282,7 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
     with connect(path,write=True) as db:
         db.execute('INSERT OR IGNORE INTO daily_issues(day,curated,rehearsal) VALUES(?,1,?)',(day,bool(trial)))
         db.execute("""UPDATE daily_issues SET state=?,paper_state=?,notice=?,sources_ready=?,final_window=?,selected=?
-                      WHERE day=?""",(*values,done,day))
+                      WHERE day=? AND state<>'published'""",(*values,done,day))
         if send:
             db.execute("""UPDATE daily_issues SET published_at=?,push=CASE WHEN rehearsal=0 AND ? THEN 'queued' ELSE 'off' END
                           WHERE day=? AND published_at IS NULL""",(at.isoformat(timespec='seconds'),notify,day))
@@ -311,7 +314,7 @@ def step(path, collector, config, channel, at=None):
 def _headline(raw, limit):
     from .dingtalk_tasks import _plain
     # Only our own delimiters are Markdown. Never turn an external title into a mention or a link.
-    clean = re.sub(r'(?<=[一-鿿]),|,(?=[一-鿿])', '，', _plain(raw))
+    clean = re.sub(r'(?<=[一-鿿]),|,(?=[一-鿿])', '，', _plain(clean_text(raw)))
     clean = re.sub(r'(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/\S*)?', '…', clean)
     clean = re.sub(r'[\[\]()<>!#*_~|\\\x60&:$]', lambda m: chr(ord(m[0])+0xfee0), clean)
     if len(clean) <= limit:
@@ -321,6 +324,7 @@ def _headline(raw, limit):
 
 
 def _bulletin(db, day, origin):
+    site_origin(origin)
     issue = daily.issue(db, day)
     counts = issue['counts']
     when = datetime.fromisoformat(day)

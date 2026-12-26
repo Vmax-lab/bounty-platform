@@ -45,8 +45,6 @@ def inspect(path, day, origin, *, discard=False):
         if not trial:
             raise ValueError('只能处理标为演练且推送关闭的期次。')
         if not discard:
-            if not daily.public_url(origin) or daily.public_url(origin) != origin:
-                raise ValueError('请核对网站域名。')
             issue = daily.issue(db,day)
             markdown = _bulletin(db,day,origin)['markdown']['text']
             counts = '，'.join(f'{s} {n}' for s,n in db.execute(

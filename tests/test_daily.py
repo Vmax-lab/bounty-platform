@@ -139,7 +139,7 @@ class Pages(Fixture):
     def test_daily_teaser_is_single_query_private_and_only_published(self):
         from flask import g
         teaser = self.app.jinja_env.globals['daily_teaser']
-        self.legacy(DAY, [paper(),dict(paper(2),kind='github',url='https://example.org/kit')])
+        self.legacy(DAY, [paper(),dict(paper(2),kind='github',url='https://github.com/demo/kit')])
         self.legacy('2026-12-26', [paper(3)])
         with self.app.test_request_context():
             g.user = dict(id=1)

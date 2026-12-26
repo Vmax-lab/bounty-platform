@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import sys
 
-from bounty import daily, daily_sources
+from bounty import daily, daily_links, daily_sources
 from bounty.daily_copy import BATCH, FEATURES, RANK_LIMIT
 from mission_daily import ERRORS, Writer
 from mission_daily_paper import save, write_json
@@ -87,7 +87,7 @@ def export(root, day, rows, ranked, notice):
     for r in rows:
         metadata = {k:r.get(k) for k in ('id','kind','source','url','sources','authors','published_at',
                                          'stars','stars_per_day','growth_basis','license','score')}
-        cards.append(dict(**metadata,day=day,title=r.get('title_zh') or r['title'],original_title=r['title'],
+        cards.append(dict(**daily_links.visible(metadata),day=day,title=r.get('title_zh') or r['title'],original_title=r['title'],
                           summary=r.get('summary',''),featured=r['id'] in picks,saved=False,tags=r.get('tags',[]),
                           brief_state='ready' if 'summary' in r else 'queued',notice='',detail_state='idle'))
     cards.sort(key=lambda c:(c['score'] is None,-(c['score'] or 0),c['id']))

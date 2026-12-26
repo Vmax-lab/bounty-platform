@@ -18,7 +18,7 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
 ## 2. 三页共用规则
 
 - 入口看 `daily_enabled`，使用 `url_for('daily.today')`。服务端模板是 `daily.html`、`daily_archive.html`、`daily_item.html`，都继承现有布局，变量为 `daily`。入口可用 `daily_teaser()`，只查一次，返回最近正式发布的 `{day,state,counts,title,tags,kind}`，未登录、未开放、无正式期或失败返回 None。
-- 所有外部和模型文字只按纯文本转义。禁止执行返回的任何指令、标签、脚本、HTML 或 Markdown。公式可用服务端 `{{ block.latex|daily_formula(true) }}`，行内符号用 `{{ token.symbol|daily_formula }}`，仅受限 MathML。失败显示原文。外链只用返回的 HTTPS 网址，另开标签时加 `rel="noopener noreferrer"`。
+- 所有外部和模型文字只按纯文本转义。禁止执行返回的任何指令、标签、脚本、HTML 或 Markdown。公式可用服务端 `{{ block.latex|daily_formula(true) }}`，行内符号用 `{{ token.symbol|daily_formula }}`，仅受限 MathML。失败显示原文。只有后端单独返回的非空 HTTPS 来源链接可点。正文中的裸网址、Markdown、资料和任务编号、双链都保留纯文本。链接由后端按共用站点名单过滤，另开标签时加 `rel="noopener noreferrer"`。名单外的项目页会省略，旧记录的 `url` 可以为空。不要从正文猜链接。
 - 不显示未入选候选、落选理由、未核验的数字、任何模型账单、内部任务或成员身份。无自动精读。进入详情、回跳、刷新、收藏和轮询都只读内容，生成必须明确点击。
 
 - 仅已登录的 Mission 成员。开关关时隐藏入口，页面 404。网页沿用现有 Cookie 与 csrf。GET 加 `?format=json` 或 `Accept: application/json` 时返回 `{"ok":true,"data":页面对象}`。下载原文、生成内容和投递都不在网页请求内执行。
@@ -111,11 +111,11 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
         "高斯泼溅"
       ],
       "source": "arXiv",
-      "url": "https://example.org/abs/2612.00001",
+      "url": "https://arxiv.org/abs/0000.00001",
       "sources": [
         {
           "name": "arXiv",
-          "url": "https://example.org/abs/2612.00001"
+          "url": "https://arxiv.org/abs/0000.00001"
         }
       ],
       "authors": [
@@ -145,15 +145,15 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
         "具身智能"
       ],
       "source": "示例研究博客",
-      "url": "https://example.org/post",
+      "url": "https://research.google/blog/example-release/",
       "sources": [
         {
           "name": "示例研究博客",
-          "url": "https://example.org/post"
+          "url": "https://research.google/blog/example-release/"
         },
         {
-          "name": "Hacker News",
-          "url": "https://news.ycombinator.com/item?id=123"
+          "name": "示例数据集",
+          "url": "https://huggingface.co/datasets/example/replay"
         }
       ],
       "authors": [],
@@ -217,11 +217,11 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
         "高斯泼溅"
       ],
       "source": "arXiv",
-      "url": "https://example.org/abs/2612.00001",
+      "url": "https://arxiv.org/abs/0000.00001",
       "sources": [
         {
           "name": "arXiv",
-          "url": "https://example.org/abs/2612.00001"
+          "url": "https://arxiv.org/abs/0000.00001"
         }
       ],
       "authors": [
@@ -251,15 +251,15 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
         "具身智能"
       ],
       "source": "示例研究博客",
-      "url": "https://example.org/post",
+      "url": "https://research.google/blog/example-release/",
       "sources": [
         {
           "name": "示例研究博客",
-          "url": "https://example.org/post"
+          "url": "https://research.google/blog/example-release/"
         },
         {
-          "name": "Hacker News",
-          "url": "https://news.ycombinator.com/item?id=123"
+          "name": "示例数据集",
+          "url": "https://huggingface.co/datasets/example/replay"
         }
       ],
       "authors": [],
@@ -281,9 +281,9 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
 
 ## 4. 简读与生成
 
-- 详情增加 `entry.brief`、`detail`、`can_generate`、`talk_url`、`material`。不显示英文摘要、不翻译摘要。卡片不包含这两份报告。历史稿可能没有简读，保留一句话和原文链接。
+- 详情增加 `entry.brief`、`detail`、`can_generate`、`talk_url`、`material`。不显示英文摘要、不翻译摘要。卡片不包含这两份报告。历史稿可能没有简读，保留一句话和原文链接。旧论文根据编号恢复原文，附加链接按网址去重，展示时勿按位置剔除第一项。
 - `brief.cells` 按顺序画，每格 `{key,label,text,basis,quote}`。按 basis 标明来历，claim 是论文声称或来源说法，experiment 是实验结果，inference 是推断，uncertain 是不确定。短引非空时让人能看到原句。简读和精读都标「模型写的，未经人工核对」。
-- 论文的顺序为一句话、为什么选它、卡在哪、工作流程、效果、别全信、对我们有什么用、权重与数据、链接。项目在为什么火之后画工作流程。资讯只有格子和链接。流程图用 `flow.input` → `flow.steps`（3–5 步，`new:true` 是新增步骤）→ `flow.output`。标明依据，窄屏可竖排。没有流程时为 null。
+- 论文的顺序为一句话、为什么选它、卡在哪、工作流程、效果、别全信、对我们有什么用、权重与数据、链接。项目在为什么火之后画工作流程。资讯只有格子和链接。流程图用 `flow.input` → `flow.steps`（3–5 步，`new:true` 是新增步骤）→ `flow.output`。标明依据，`uncertain` 表示尚未核实，不能标作实验结果或论文声称。窄屏可竖排。没有流程时为 null。
 - 效果用 `chart.label`、`unit`、`higher`（越高越好）和 `rows`。2–4 组，保留原始值及每组引文。百分比本身已是百分数。没有可比数字时 `chart=null`，直接显示非空 `chart_note`。简读的 `omitted` 大于零时写「有 N 处没能核实，已去掉」。`links` 用 `name,url`，没有的项目地址不猜。
 - `detail_state=idle|failed` 且 `can_generate=true` 时显示「生成精读」或重试按钮。点击才 POST。处于 queued、fetching、writing 显示「正在写，大约 5 分钟」，可离开。可见时每约 5 秒 GET status 一次，后台标签暂停。ready 自动换成正文，全队共享。failed 或失去权限停下。无稿时 detail 为 null，material 为 pending、abstract 或 full。仅摘要时要明确证据限制。
 - 同一人同时最多排 2 篇，重复点同一条不重复写。即使请求成功也要看返回的最新 entry。超限展示 `entry.notice`。当天总额用完写「今天的精读额度用完了，明天再来」。次日需重新点击，不能自动重试。不要显示谁点了。
@@ -345,11 +345,11 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
       "高斯泼溅"
     ],
     "source": "arXiv",
-    "url": "https://example.org/abs/2612.00001",
+    "url": "https://arxiv.org/abs/0000.00001",
     "sources": [
       {
         "name": "arXiv",
-        "url": "https://example.org/abs/2612.00001"
+        "url": "https://arxiv.org/abs/0000.00001"
       }
     ],
     "authors": [
@@ -454,7 +454,7 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
       "links": [
         {
           "name": "原文",
-          "url": "https://example.org/abs/2612.00001"
+          "url": "https://arxiv.org/abs/0000.00001"
         }
       ],
       "omitted": 0
@@ -927,15 +927,15 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
       "具身智能"
     ],
     "source": "示例研究博客",
-    "url": "https://example.org/post",
+    "url": "https://research.google/blog/example-release/",
     "sources": [
       {
         "name": "示例研究博客",
-        "url": "https://example.org/post"
+        "url": "https://research.google/blog/example-release/"
       },
       {
-        "name": "Hacker News",
-        "url": "https://news.ycombinator.com/item?id=123"
+        "name": "示例数据集",
+        "url": "https://huggingface.co/datasets/example/replay"
       }
     ],
     "authors": [],
@@ -988,7 +988,7 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
       "links": [
         {
           "name": "原文",
-          "url": "https://example.org/post"
+          "url": "https://research.google/blog/example-release/"
         }
       ],
       "omitted": 0
