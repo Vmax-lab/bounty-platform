@@ -1,0 +1,61 @@
+{% extends 'base.html' %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/daily.html' import weekday, short_day, sun, plane, line, ripple %}
+{% set issue, front = daily.issue, daily.picks|map(attribute='id')|list %}
+{% set over = issue.state == 'published' %}
+{% block title %}{{ short_day(issue.day) }}早报 · 結 YUI{% endblock %}
+{% block body_class %}page-daily{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='daily.js') }}" defer></script>{% endblock %}
+{% block content %}
+{% set order = [] %}{% for kind in ('paper', 'github', 'news') %}{% for x in daily.entries if x.kind == kind %}{% set _ = order.append(x) %}{% endfor %}{% endfor %}
+<div class="m daily" data-daily data-state="{{ issue.state }}" data-done="{{ issue.completed }}">
+  <header class="dl-mast">
+    <div class="wrap dl-sky">
+      <h1 class="dl-flag">早报</h1>
+      <nav class="dl-flip" aria-label="翻看往期">
+        {% if daily.previous %}<a class="icon-btn" rel="prev" href="{{ url_for('daily.issue', day=daily.previous) }}" aria-label="往前翻，{{ short_day(daily.previous) }}" title="{{ short_day(daily.previous) }}">{{ icon('back') }}</a>{% endif %}
+        {% if daily.following %}<a class="icon-btn" rel="next" href="{{ url_for('daily.issue', day=daily.following) }}" aria-label="往后翻，{{ short_day(daily.following) }}" title="{{ short_day(daily.following) }}">{{ icon('arrow') }}</a>{% endif %}
+        <a class="chip" href="{{ url_for('daily.archive') }}">{{ icon('calendar') }}往期</a>
+      </nav>
+      {{ sun(issue.day, order, state=issue.state) }}
+    </div>
+    <div class="wrap dl-sea">
+      {% if not order %}<div class="dl-wait">
+        <h2>{{ '今天没有特别值得看的' if over else '今天的早报还没来' if issue.state == 'waiting' else '今天的正在写' }}</h2>
+        <p>{{ issue.notice or ('今天的论文没抓到，稍后会再试。' if issue.paper_state == 'failed' else 'arXiv 今天没有公布新论文。' if over and issue.paper_state == 'none' else '宁可空着，也不凑数。' if over else 'arXiv 一公布就开始挑，写好放在这里。') }}</p>
+        {% if daily.previous %}<a class="btn" href="{{ url_for('daily.issue', day=daily.previous) }}">看 {{ short_day(daily.previous) }}的{{ icon('arrow') }}</a>{% endif %}
+      </div>{% endif %}
+      {% if order %}<p class="dl-sum">{% for kind, unit, id in (('paper', '篇论文', 'papers'), ('github', '个项目', 'repos'), ('news', '条资讯', 'news')) if issue.counts[kind] %}<a href="#{{ id }}"><b class="num">{{ issue.counts[kind] }}</b>{{ unit }}</a>{% endfor %}</p>
+      <p class="dl-made">模型写的，未经人工核对。</p>{% endif %}
+      {% if issue.state in ('writing', 'partial') and order %}<div class="dl-now" role="status">{{ ripple() }}<p><b>{{ '今天的还在写' if issue.state == 'writing' else '先发了写好的，剩下的还在补' }}</b>{% if issue.completed < issue.total %}<span>写好 {{ issue.completed }} 条，一共 {{ issue.total }} 条</span>{% endif %}</p></div>{% endif %}
+      {% if issue.notice and order %}<p class="dl-note">{{ icon('info') }}{{ issue.notice }}</p>{% endif %}
+    </div>
+  </header>
+
+  <div class="wrap">
+  {% if order %}
+  {% set at = namespace(n=0) %}
+  {% for kind, name, id in (('paper', '论文', 'papers'), ('github', 'GitHub', 'repos'), ('news', '资讯', 'news')) %}
+  {% set mine = order|selectattr('kind', 'equalto', kind)|list %}
+  <section class="dl-kind" id="{{ id }}"><h2>{{ name }}</h2>
+    {% if mine %}<ol>{% for x in mine %}{% set at.n = at.n + 1 %}<li>{{ plane(x, at.n) if x.id in front and (x.grade == '必看' or x.id == front[0]) else line(x, at.n) }}</li>{% endfor %}</ol>{% endif %}
+    {% if kind == 'paper' and issue.paper_state == 'failed' %}<p class="dl-nil">今天的论文没抓全，稍后会再试。</p>
+    {% elif not mine %}<p class="dl-nil">{% if not over %}还在挑，写好放在这里。{% else %}{{ 'arXiv 今天没有公布新论文。' if kind == 'paper' and issue.paper_state == 'none' else '今天没有特别值得看的。' }}{% endif %}</p>{% endif %}
+  </section>
+  {% endfor %}
+  {% endif %}
+
+  {% if daily.weekly %}
+  <section class="dl-kind" id="week"><h2>这一周的论文</h2><ol>{% for x in daily.weekly %}<li>{{ line(x, day=true) }}</li>{% endfor %}</ol></section>
+  {% endif %}
+
+  {% if order %}
+  <nav class="dl-turn" aria-label="翻看往期">
+    {% if daily.previous %}<a href="{{ url_for('daily.issue', day=daily.previous) }}">{{ icon('back') }}<span><small>往前</small><b>{{ short_day(daily.previous) }} {{ weekday(daily.previous) }}</b></span></a>{% endif %}
+    {% if daily.following %}<a class="on" href="{{ url_for('daily.issue', day=daily.following) }}"><span><small>往后</small><b>{{ short_day(daily.following) }} {{ weekday(daily.following) }}</b></span>{{ icon('arrow') }}</a>
+    {% else %}<a class="on" href="{{ url_for('daily.archive') }}"><span><small>更早的</small><b>往期和收藏</b></span>{{ icon('arrow') }}</a>{% endif %}
+  </nav>
+  {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/daily.html' import topics, weekday, sun, line %}
+{% block title %}往期早报 · 結 YUI{% endblock %}
+{% block body_class %}page-daily{% endblock %}
+{% block content %}
+{% set asked = daily.q or daily.kind or daily.tag or daily.saved %}
+{% macro to() %}{% set now = dict(q=daily.q or none, kind=daily.kind or none, tag=daily.tag or none, saved=1 if daily.saved else none) %}{% set _ = now.update(kwargs) %}{{ url_for('daily.archive', **now) }}{% endmacro %}
+<div class="wrap m daily dl-old">
+  <a class="back" href="{{ url_for('daily.today') }}">{{ icon('back') }}今天的早报</a>
+  <h1>往期</h1>
+  <form class="dl-find" method="get" action="{{ url_for('daily.archive') }}" role="search">
+    <label class="search">{{ icon('search') }}<input type="search" name="q" value="{{ daily.q or '' }}" maxlength="100" placeholder="搜标题和简介" aria-label="搜往期"></label>
+    {% if daily.kind %}<input type="hidden" name="kind" value="{{ daily.kind }}">{% endif %}{% if daily.tag %}<input type="hidden" name="tag" value="{{ daily.tag }}">{% endif %}{% if daily.saved %}<input type="hidden" name="saved" value="1">{% endif %}
+    <button class="btn">搜</button>
+  </form>
+  <nav class="dl-chips" aria-label="筛选">
+    <a class="chip keep" href="{{ to(saved=none if daily.saved else 1) }}"{% if daily.saved %} aria-current="true"{% endif %}>{{ icon('keep') }}我的收藏</a>
+    {% for key, label in (('paper', '论文'), ('github', 'GitHub'), ('news', '资讯')) %}<a class="chip" href="{{ to(kind=none if daily.kind == key else key) }}"{% if daily.kind == key %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+    {% for t in topics %}<a class="chip" href="{{ to(tag=none if daily.tag == t.name else t.name) }}"{% if daily.tag == t.name %} aria-current="true"{% endif %} style="--c:{{ t.color }}"><i></i>{{ t.name }}</a>{% endfor %}
+    {% if daily.tag and daily.tag not in topics|map(attribute='name')|list %}<a class="chip" href="{{ to(tag=none) }}" aria-current="true">{{ daily.tag }}</a>{% endif %}
+  </nav>
+
+  {% if asked %}
+  <p class="dl-count" role="status">{% if daily.total %}<span>找到 <b class="num">{{ daily.total }}</b> 条</span>{% else %}<span>没有找到</span>{% endif %}<a href="{{ url_for('daily.archive') }}">看全部往期</a></p>
+  {% if daily.entries %}<ol class="dl-found">{% for x in daily.entries %}<li>{{ line(x, day=true, level=2) }}</li>{% endfor %}</ol>
+  {% else %}<div class="empty panel"><b>{{ '还没有收藏' if daily.saved and not (daily.q or daily.kind or daily.tag) else '换个词，或者少选一个条件' }}</b>{% if daily.saved %}<span>在任何一条里点「收藏」，就会留在这里。</span>{% endif %}</div>{% endif %}
+  {% elif daily.issues %}
+  {% set at = namespace(month='') %}
+  <div class="dl-months">{% for one in daily.issues %}{% if one.day[:7] != at.month %}{% if at.month %}</ol></section>{% endif %}{% set at.month = one.day[:7] %}<section><h2><b class="num">{{ one.day[5:7]|int }}</b>月<small class="num">{{ one.day[:4] }}</small></h2><ol>{% endif %}
+    <li><a class="dl-day" href="{{ url_for('daily.issue', day=one.day) }}">{{ sun(one.day, counts=one.counts, state=one.state, small=true) }}
+      <span class="dl-day-in"><small>{{ weekday(one.day) }}{% if one.state in ('waiting', 'writing') %}<em>还在写</em>{% elif one.state == 'partial' %}<em>还在补</em>{% endif %}</small>
+        <strong>{{ one.lead or '没有特别值得看的' }}</strong>
+        <small>{% if one.counts.paper %}{{ one.counts.paper }} 篇论文　{% elif one.paper_state == 'none' %}没有新论文　{% endif %}{% if one.counts.github %}{{ one.counts.github }} 个项目　{% endif %}{% if one.counts.news %}{{ one.counts.news }} 条资讯{% endif %}</small></span></a></li>{% endfor %}</ol></section></div>
+  {% else %}<div class="empty panel"><b>还没有往期</b><span>第一期写好以后，会从这里排下去。</span></div>{% endif %}
+
+  {% if daily.pages > 1 %}<nav class="dl-pages" aria-label="翻页">{% if daily.page > 1 %}<a class="btn btn-line" href="{{ to(page=daily.page - 1) }}">{{ icon('back') }}上一页</a>{% endif %}<span class="num">{{ daily.page }} / {{ daily.pages }}</span>{% if daily.page < daily.pages %}<a class="btn btn-line" href="{{ to(page=daily.page + 1) }}">下一页{{ icon('arrow') }}</a>{% endif %}</nav>{% endif %}
+</div>
+{% endblock %}

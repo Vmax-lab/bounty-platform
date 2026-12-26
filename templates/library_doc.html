@@ -31,10 +31,11 @@
         {% if alike %}<footer class="lib-from"><b>内容相近的</b>{% for item in alike %}{{ source(item.kind, item.id, item.name, (item.project or '未归项目') if item.project != doc.shelf else '') }}{% endfor %}</footer>{% endif %}
       </article>
       <div class="manage">
-        {% if not old %}<a class="m-act" href="{{ url_for('library.edit', doc_id=doc.id) }}">{{ icon('edit') }}改</a>
+        {% if not old and not doc.daily_item_id %}<a class="m-act" href="{{ url_for('library.edit', doc_id=doc.id) }}">{{ icon('edit') }}改</a>
         {% if can_share %}<a class="m-act" href="{{ url_for('library.share', doc_id=doc.id) }}">{{ icon('people') }}给谁看</a>{% elif share_origin %}<a class="m-act" href="{{ url_for('library.share', doc_id=origin.id) }}">{{ icon('people') }}在原文上改给谁看</a>{% endif %}
-        {% for how, words in asks %}<form method="post" action="{{ url_for('library.ask_tidy', doc_id=doc.id) }}">{{ csrf() }}<input type="hidden" name="how" value="{{ how }}"><button class="m-act">{{ icon('bulb' if how == 'ask' else 'close') }}{{ words }}</button></form>{% endfor %}
-        {% if books and not origin and not doc.shelved_at %}<details class="facet put-away" name="facet"><summary class="m-act">{{ icon('archive') }}收起来</summary>
+        {% for how, words in asks if not doc.daily_item_id %}<form method="post" action="{{ url_for('library.ask_tidy', doc_id=doc.id) }}">{{ csrf() }}<input type="hidden" name="how" value="{{ how }}"><button class="m-act">{{ icon('bulb' if how == 'ask' else 'close') }}{{ words }}</button></form>{% endfor %}
+        {% if doc.daily_item_id %}{# 早报写的，只能由早报更新 #}
+        {% elif books and not origin and not doc.shelved_at %}<details class="facet put-away" name="facet"><summary class="m-act">{{ icon('archive') }}收起来</summary>
           <form method="post" action="{{ url_for('library.put_away', doc_id=doc.id) }}">{{ csrf() }}<input type="hidden" name="away" value="1"><button>只收原文</button><button name="pages" value="1">连拆出来的 {{ books|length }} 篇一起</button></form></details>
         {% else %}<form method="post" action="{{ url_for('library.put_away', doc_id=doc.id) }}">{{ csrf() }}<input type="hidden" name="away" value="{{ '0' if doc.shelved_at else '1' }}"><button class="m-act">{{ icon('undo' if doc.shelved_at else 'archive') }}{{ '放回来' if doc.shelved_at else '收起来' }}</button></form>{% endif %}{% endif %}
       </div>

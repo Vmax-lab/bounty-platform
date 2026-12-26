@@ -84,6 +84,25 @@ test('resume a document, filters, notes, posts and the CLI approval step only', 
   }
 });
 
+test('a morning paper link resumes, but nothing that acts on it', () => {
+  const t = tab();
+  for (const [requested, expected = requested] of [
+    ['/daily'], ['/daily/2026-12-25'], ['/daily/item/41'], ['/daily/archive'],
+    ['/daily/archive?q=cloth&kind=paper&tag=VLA&saved=1&page=2'],
+    ['/daily?topic=gs&format=json', '/daily'], ['/daily/item/41?format=json&saved=1', '/daily/item/41'],
+    ['/daily/archive?q=cloth&format=json&next=/logout', '/daily/archive?q=cloth'],
+  ]) {
+    assert.equal(t.start(requested), origin + '/auth/login?resume=1', requested);
+    assert.equal(t.finish(), origin + expected);
+  }
+  for (const path of ['/daily/item/41/save', '/daily/item/41/detail', '/daily/item/41/talk', '/daily/item/41/task', '/daily/item/41/status',
+    '/daily/', '/daily/item', '/daily/item/', '/daily/item/x', '/daily/item/41/', '/daily/2026-12-2', '/daily/2026-12-255', '/daily/2026-12-25/x',
+    '/daily/archive/2', '/dailyx', '/x/daily']) {
+    assert.equal(t.start(path), origin + '/auth/login', path);
+    assert.equal(t.items.size, 0);
+  }
+});
+
 test('two tabs return from settings once, independently of login and its pending target', () => {
   const one = tab(), two = tab();
   const date = '/?cal=day&date=2026-12-22&who=7';
