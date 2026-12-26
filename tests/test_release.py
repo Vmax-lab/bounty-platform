@@ -40,15 +40,12 @@ class ReleaseTest(unittest.TestCase):
             with patch.object(release, 'resources', side_effect=samples), self.assertRaises(RuntimeError):
                 release.guard()
 
-    def simulate(self, fail_before):
+    def simulate(self, fail_before, public=None):
         def docker(*args):
             if args[:2] == ('compose', 'config'):
                 if args[-1] == '--images':
                     return Path('compose.yml').read_text()
                 return json.dumps({'services': {'web': {'image': self.old, 'environment': {'BOUNTY_DOMAIN': 'test'}}}})
-            if args[:2] == ('network', 'connect'):
-                with sqlite3.connect(release.DB) as db:
-                    db.execute('INSERT INTO tasks VALUES(3)')
             return ''
 
         def start(*options):
@@ -58,17 +55,28 @@ class ReleaseTest(unittest.TestCase):
                                      'CREATE TABLE delivery_people(id);')
                     if fail_before:
                         db.execute('DELETE FROM tasks')
+            elif not fail_before:
+                with sqlite3.connect(release.DB) as db:
+                    db.execute('INSERT INTO tasks VALUES(3)')
 
         def state(net):
             return {'Image': 'new', 'NetworkSettings': {'Networks': {net: {}}}}
 
         with patch.object(release, 'docker', side_effect=docker), \
-                patch.object(release, 'inspect', side_effect=[state('proxy'), state('mission-check-private')]), \
+                patch.object(release, 'inspect', side_effect=[state('proxy'), state('mission-check-private'), state('proxy')]), \
                 patch.object(release, 'guard'), patch.object(release, 'check_web'), \
-                patch.object(release, 'web_up', side_effect=start), \
-                patch.object(release, 'check_public', side_effect=None if fail_before else RuntimeError('public')), \
+                patch.object(release, 'web_up', side_effect=start) as web_up, \
+                patch.object(release, 'check_public', side_effect=public), \
                 patch.object(release.subprocess, 'run'):
             release.switch(self.run_dir, self.old, self.new, 'new')
+        return web_up
+
+    def test_the_live_container_comes_from_the_plain_configuration(self):
+        # Otherwise it names a check network that is removed, and cannot start again after a host restart.
+        checked, live = self.simulate(False).call_args_list
+        self.assertTrue(checked.args[1].endswith('quarantine.yml'))
+        self.assertEqual(live.args, ())
+        self.assertEqual(release.verify_db(release.DB, migrated=True)['tasks'], 2)
 
     def test_bad_migration_restores_database_and_config(self):
         with self.assertRaisesRegex(RuntimeError, 'count changed'):
@@ -81,7 +89,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_public_failure_preserves_new_writes(self):
         with self.assertRaisesRegex(RuntimeError, 'public'):
-            self.simulate(False)
+            self.simulate(False, RuntimeError('public'))
         self.assertEqual(release.verify_db(release.DB, migrated=True)['tasks'], 2)
         self.assertEqual(Path('compose.yml').read_text(), self.new)
 

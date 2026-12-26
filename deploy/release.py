@@ -212,12 +212,12 @@ def switch(run, old, tag, image_id):
         guard()
         # From the first attempt to expose the candidate, a lost acknowledgement may hide a write.
         opened = True
-        try:
-            docker('network', 'connect', '--alias', NAME, network, NAME)
-        except subprocess.CalledProcessError:
-            opened = network in inspect()['NetworkSettings']['Networks']
-            raise
-        docker('network', 'disconnect', quarantine, NAME)
+        # Recreate from the plain configuration. A container moved off the check network keeps
+        # naming it, and cannot start again after a restart of the host once that network is gone.
+        web_up()
+        live = inspect()
+        require(live['Image'] == image_id and list(live['NetworkSettings']['Networks']) == [network],
+                'unexpected live container')
         check_public(domain)
         guard()
         print('public health OK', tag, flush=True)
