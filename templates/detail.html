@@ -79,7 +79,8 @@
   <nav class="trail" aria-label="任务归属">
     {% if trashed %}<a href="{{ url_for('archive.trash') }}">{{ icon('back') }}回收站</a>
     {% else %}
-    <a href="{{ url_for('archive.board') if expired and not big else url_for('index') }}">{{ icon('back') }}{{ '归档任务' if expired and not big else '发现' }}</a>
+    {% set archived = (expired or task.shelved_by) and not big %}
+    <a href="{{ url_for('archive.board') if archived else url_for('index') }}">{{ icon('back') }}{{ '归档任务' if archived else '发现' }}</a>
     <a href="{{ url_for('project', name=project_name or '', view='archive' if is_expired(big or task) else 'all') }}">{{ project_name or '未归入项目' }}</a>
     {% if big %}<a href="{{ url_for('detail', task_id=big.id) }}">{{ big.title }}</a>{% endif %}
     <span aria-current="page">{{ '分支任务' if big else ('大任务' if team else '独立任务') }}</span>
@@ -361,6 +362,11 @@
     {% endif %}
     {% if member and task.status == 'active' %}<form method="post" action="{{ url_for('task_action', task_id=task.id, action='leave') }}">{{ csrf() }}<button class="m-act">{{ icon('undo') }}退出这个{{ '大任务' if team else '任务' }}</button></form>{% endif %}
     {% if owner %}
+    {% if not big %}
+    <form method="post" action="{{ url_for('archive.shelf_task', task_id=task.id, away=not task.shelved_by) }}">{{ csrf() }}
+      <button class="m-act">{{ icon('undo' if task.shelved_by else 'archive') }}{{ '放回' if task.shelved_by else '收起' }}</button>
+    </form>
+    {% endif %}
     <details class="add-piece delete-box" id="delete"><summary>{{ icon('trash') }}删除任务</summary>
       <form method="post" action="{{ url_for('archive.delete_task', task_id=task.id) }}">
         {{ csrf() }}

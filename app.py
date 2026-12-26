@@ -327,6 +327,8 @@ def create_app(config=None):
         ts = now()
         available = teams.can_take(g.user['id'])
         clauses, params = ['t.deleted_at IS NULL', '(t.parent_id IS NULL OR (b.id IS NOT NULL AND b.deleted_at IS NULL))'], []
+        if not query.strip():
+            clauses.extend(['t.shelved_by IS NULL', 'b.shelved_by IS NULL'])
         if scope == 'published':
             clauses.append('t.owner_id=?'); params.append(g.user['id'])
         elif scope == 'claimed':   # 我接的：自己加入了在做的
@@ -344,7 +346,7 @@ def create_app(config=None):
         elif status == 'done':
             clauses.append("t.status='done'")
         else:   # 全部任务也不混入已过期归档任务
-            clauses.append(f"(t.status='done' OR t.deadline>? OR {teams.OPEN_SHARE})"); params.append(ts)
+            clauses.append(f"(t.status='done' OR t.deadline>? OR t.shelved_by IS NOT NULL OR {teams.OPEN_SHARE})"); params.append(ts)
         if effort in IMPORTANCE:
             clauses.append('t.importance=?'); params.append(effort)
         if place in PLACES:
@@ -396,7 +398,7 @@ def create_app(config=None):
         notes = db.execute('''SELECT t.id,t.title,COUNT(*) n,GROUP_CONCAT(u.name,'、') names,
                 (SELECT COUNT(*) FROM claps a WHERE a.task_id=t.id) total
             FROM claps c JOIN tasks t ON t.id=c.task_id JOIN users u ON u.id=c.user_id
-            WHERE t.deleted_at IS NULL AND t.id IN (SELECT task_id FROM honors WHERE user_id=?) AND c.created_at>? AND c.created_at>?
+            WHERE t.deleted_at IS NULL AND t.shelved_by IS NULL AND t.id IN (SELECT task_id FROM honors WHERE user_id=?) AND c.created_at>? AND c.created_at>?
             GROUP BY t.id ORDER BY MAX(c.created_at) DESC''', (g.user['id'], seen, recent)).fetchall()
         if notes:
             with database(write=True) as writer:

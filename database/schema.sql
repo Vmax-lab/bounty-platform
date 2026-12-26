@@ -7,6 +7,7 @@
 --   topics.only_for TEXT (member ids like ',1,2,' who could see its private task when that was purged; empty: everyone)
 --   events.via TEXT NOT NULL DEFAULT '' ('web' or 'cli' for comments; '' for rows from before the upgrade and other kinds)
 --   tasks.deleted_at TEXT, tasks.deleted_by INTEGER REFERENCES users(id) (plus the index tasks_by_deleted ON tasks(deleted_at))
+--   tasks.shelved_by INTEGER REFERENCES users(id) (manual display choice on a root task)
 --   tasks.by_project, docs.by_project INTEGER NOT NULL DEFAULT 0 (1: private/closed and the people are filled in from the private project it belongs to)
 --   docs.closed INTEGER NOT NULL DEFAULT 0 (1: only the people in leads, its author and the people in doc_people can see it)
 --   docs.made INTEGER NOT NULL DEFAULT 0 (1: written by the librarian out of doc_sources.source_id and not touched by anyone since)

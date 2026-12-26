@@ -10,8 +10,8 @@
   <header class="archive-head">
     <div>
       <span class="label">归档任务</span>
-      <h1>已过期的任务 <span class="count">{{ total }}</span></h1>
-      <p>过了截止还没做完的任务都收在这里。发布者点进去可以延期重新开始，或者删掉。</p>
+      <h1>已过期或已收起的任务 <span class="count">{{ total }}</span></h1>
+      <p>收起的任务可以放回，分工照常进行。过期的任务延期后可以继续做。</p>
     </div>
     <div class="archive-actions">
       <a class="btn btn-line btn-sm" href="{{ url_for('archive.trash') }}">{{ icon('trash') }}回收站{% if my_trash %} ({{ my_trash }}){% endif %}</a>
@@ -20,7 +20,7 @@
 
   <form class="frow archive-filter" method="get" action="{{ url_for('archive.board') }}" role="search">
     {% for name in ('scope', 'status', 'kind') %}{% if request.args.get(name) %}<input type="hidden" name="{{ name }}" value="{{ request.args.get(name) }}">{% endif %}{% endfor %}
-    <label class="search">{{ icon('search') }}<input type="search" name="q" value="{{ query }}" placeholder="搜过期任务的标题或说明" aria-label="搜索归档任务"></label>
+    <label class="search">{{ icon('search') }}<input type="search" name="q" value="{{ query }}" placeholder="搜归档任务的标题或说明" aria-label="搜索归档任务"></label>
     <div class="chips">
       <a class="chip" href="{{ page_url(scope='all') }}" {% if scope == 'all' %}aria-current="true"{% endif %}>全部 {{ total }}</a>
       <a class="chip" href="{{ page_url(scope='mine') }}" {% if scope == 'mine' %}aria-current="true"{% endif %}>与我相关 {{ mine_total }}</a>
@@ -47,7 +47,7 @@
   {% else %}
   <div class="empty panel">
     <b>没有符合条件的归档任务</b>
-    <span>{% if total %}换个筛选条件试试。{% else %}目前没有已过期的任务。{% endif %}</span>
+    <span>{% if total %}换个筛选条件试试。{% else %}目前没有归档任务。{% endif %}</span>
     {% if query or scope != 'all' or status or kind %}
     <a class="btn btn-line btn-sm" href="{{ url_for('archive.board') }}">查看全部归档</a>
     {% else %}

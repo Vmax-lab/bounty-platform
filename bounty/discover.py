@@ -19,7 +19,7 @@ def open_tasks(db, user_id):
     return db.execute(f'''SELECT t.*,u.name owner_name,p.title big_title,t.deadline<={SQL_NOW} overdue,
             (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people
         FROM tasks t JOIN users u ON u.id=t.owner_id LEFT JOIN tasks p ON p.id=t.parent_id
-        WHERE {can_take(user_id)} AND {see(db, user_id)} AND t.owner_id<>?
+        WHERE t.shelved_by IS NULL AND p.shelved_by IS NULL AND {can_take(user_id)} AND {see(db, user_id)} AND t.owner_id<>?
           AND NOT EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=?)
         ORDER BY t.deadline,t.id''', (user_id, user_id)).fetchall()
 
@@ -211,12 +211,12 @@ def team_feed(db, viewer_id, limit=6):
             EXISTS(SELECT 1 FROM claps c WHERE c.task_id=t.id AND c.user_id=?) clapped,
             EXISTS(SELECT 1 FROM honors h WHERE h.task_id=t.id AND h.user_id=?) mine
         FROM events e JOIN tasks t ON t.id=e.task_id
-        WHERE e.kind='accept' AND t.status='done' AND t.parent_id IS NULL AND t.deleted_at IS NULL AND {see(db, viewer_id)}
+        WHERE e.kind='accept' AND t.status='done' AND t.parent_id IS NULL AND t.deleted_at IS NULL AND t.shelved_by IS NULL AND {see(db, viewer_id)}
         ORDER BY e.id DESC LIMIT ?''', (viewer_id, viewer_id, limit)).fetchall()
     posted = db.execute(f'''SELECT 'posted' kind,t.created_at at,t.id task_id,t.title,t.brief,t.kind task_kind,u.name who,0 others,
             t.importance || '-' || t.urgency medal_key,0 claps,0 clapped,0 mine
         FROM tasks t JOIN users u ON u.id=t.owner_id
-        WHERE t.status='open' AND t.parent_id IS NULL AND t.deleted_at IS NULL AND t.deadline>? AND {see(db, viewer_id)}
+        WHERE t.status='open' AND t.parent_id IS NULL AND t.deleted_at IS NULL AND t.shelved_by IS NULL AND t.deadline>? AND {see(db, viewer_id)}
         ORDER BY t.id DESC LIMIT ?''', (now(), limit)).fetchall()
     return sorted([dict(row, plain=plain_title(dict(row, kind=row['task_kind']))) for row in (*done, *posted)], key=lambda row: row['at'], reverse=True)[:limit]
 
@@ -254,7 +254,7 @@ def my_tasks(db, user_id, late=False):
     Expired (uncompleted past-deadline) tasks live in 归档任务 instead of scattering here, except work already
     handed in (it waits for a person, not for time) and shares of a big task (the archive does not list those).
     late=True also brings back the expired ones this person is still doing: they have to be handed in or extended."""
-    rows = db.execute(f'''SELECT t.*,u.name owner_name,b.title big_title,b.owner_id big_owner,b.project root_project,
+    rows = db.execute(f'''SELECT t.*,u.name owner_name,b.title big_title,b.owner_id big_owner,b.project root_project,b.shelved_by big_shelved_by,
             EXISTS(SELECT 1 FROM extensions x WHERE x.task_id=t.id AND x.status='pending') asks_extend,
             EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=:me) member,
             (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people,

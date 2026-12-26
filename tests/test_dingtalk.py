@@ -143,6 +143,20 @@ class Notices(unittest.TestCase):
                          '「甲」', f'{ORIGIN}/tasks/{ids[0]}', '「乙」', f'{ORIGIN}/tasks/{ids[1]}',
                          '「丙」', f'{ORIGIN}/tasks/{ids[2]}'])
 
+    def test_shelving_parent_keeps_piece_notices(self):
+        root = self.publish(kind='team', members=[2])
+        self.tick()
+        self.sent.clear()
+        with self.app.app_context():
+            piece = teams.split(self.path, root, 1, dict(title='继续交付', kind='light-normal', tag='实验', members=[2]))
+        archive.shelve(self.path, root, 1, True)
+        self.tick()
+        self.check([], '有任务指定给你', '继续交付')
+        self.act(piece, 2, 'submit')
+        self.tick()
+        self.check([], '有任务等你验收', '继续交付')
+        self.assertEqual(len(self.sent), 2)
+
     def test_split_review_and_return_merge_by_handler(self):
         root = self.publish(kind='team', members=[2, 3])
         for uid in NUMBERS:

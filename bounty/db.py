@@ -492,6 +492,8 @@ def initialize(path):
             db.execute('ALTER TABLE tasks ADD COLUMN deleted_at TEXT')
         if 'deleted_by' not in task_columns:
             db.execute('ALTER TABLE tasks ADD COLUMN deleted_by INTEGER REFERENCES users(id)')
+        if 'shelved_by' not in task_columns:
+            db.execute('ALTER TABLE tasks ADD COLUMN shelved_by INTEGER REFERENCES users(id)')
         db.execute('CREATE INDEX IF NOT EXISTS tasks_by_deleted ON tasks(deleted_at)')
         db.execute('CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id)')
         if 'closed' not in {row['name'] for row in db.execute('PRAGMA table_info(docs)')}:   # 1：只给主负责人、写它的人和点了名的人

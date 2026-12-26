@@ -85,7 +85,7 @@ mission tags
 mission mine
 mission task list --status open --tag 代码 --limit 20
 mission task list --kind team
-mission task list --archived all --limit 20                     # 含已过期未完成任务；列表默认隐藏归档
+mission task list --archived all --limit 20                     # 含过期未完成和手动收起的任务
 mission task show 12
 mission activity --project 算法组 --json
 mission task events 12 --limit 50
@@ -131,7 +131,7 @@ mission task calendar --view day --date 2027-01-20 --limit 100 --offset 100 --js
 
 - 所选区间由 `view`、`date`、`today`、`tz`、`start` 和 `end` 表示，含起始日，不含结束日。
 - `total` 是整个区间的条数。`days` 包含每一天和空日，列出 `date`、`total`、`open`、`active`、`review`、`done` 和 `overdue`。过期数与未完成状态重叠。
-- `items` 按截止时刻和任务编号排序，返回 `date`、`deadline`、含偏移的 `local_deadline`、`parent_id`、`big_title`、`members`、`project`、`status`、`overdue`、`archived` 等任务摘要。每页默认 50 条，最多 100 条。按 `next_offset` 翻到 `null`，日期格数量直接取 `days`。
+- `items` 按截止时刻和任务编号排序，返回 `date`、`deadline`、含偏移的 `local_deadline`、`parent_id`、`big_title`、`members`、`project`、`status`、`overdue`、`archived`、`is_shelved` 等任务摘要。每页默认 50 条，最多 100 条。按 `next_offset` 翻到 `null`，日期格数量直接取 `days`。
 
 CLI 用 Bearer 凭据访问 `/api/v1/tasks/calendar`。网页用登录会话访问 `/tasks/calendar`，默认采用浏览器时区。两者返回相同结构，均需服务端支持。
 
@@ -172,8 +172,12 @@ mission task edit 15 --title '准备第二场例题' --tag 讲解
 mission task edit 15 --brief '挑三道图论题，写好讲解稿' --place desk   # 页面上先显示的那一句，和在哪做
 mission task create --input task.json --viewer 3 --viewer 5     # 私密任务：只有自己、3、5 和来做的人看得到
 mission task edit 15 --viewer 3                                 # 换成只有 3 看得到；改成所有人可见用 --public
+mission task shelve 15                                          # 收起大任务或独立任务
+mission task unshelve 15                                        # 放回手动收起的任务
 mission task delete 15                                          # 移入回收站，7 天内可在网页恢复
 ```
+
+发布人可以收起和放回。任务的 `is_shelved` 表示手动收起，`overdue` 表示过期。收起的任务在 `--archived 1` 中可查，也可直接用 `show` 或 `list --q` 查找。分工仍照常办理。网页和命令行共用 `POST /api/v1/tasks/<id>/shelve` 与 `POST /api/v1/tasks/<id>/unshelve` 的业务规则。
 
 `task.json` 示例：
 
@@ -241,7 +245,7 @@ mission talk reply 7 --to 3 --body '收到，今晚接着写'
 | `return`、`assign`、`extend`、`extend_no`、`edit`、`phase` | 退回要改、指定你来做、截止延后、没同意延期、任务内容改了、收了一期 | 一起做的人 |
 | `due` | 不到一天就截止 | 还在做的人 |
 | `expired` | 过期了还没做完 | 还在做的人、发布者 |
-| `comment`、`claim`、`join`、`leave`、`delete`、`restore` | 留言、接下、加入、退出、移进回收站、恢复 | 一起做的人、验收的人 |
+| `comment`、`claim`、`join`、`leave`、`shelve`、`unshelve`、`delete`、`restore` | 留言、接下、加入、退出、收起、放回、移进回收站、恢复 | 一起做的人、验收的人 |
 | `split` | 大任务里拆出一份分工 | 大任务的发布者 |
 | `mention` | 在任务留言或手帳里 @ 我 | 被 @ 的人 |
 | `answer` | 图书管理员答了我的问题（带 `ask_id`） | 提问的人 |

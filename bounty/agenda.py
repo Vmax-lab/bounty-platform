@@ -67,7 +67,7 @@ def calendar(db, viewer, args, filters, *, default_tz, at, hue=None):
     only_mine(args, viewer, clauses, values)
     db.execute('BEGIN')
     clauses.extend([NEEDED, private.see(db, viewer), 't.deadline>=?', 't.deadline<?'])
-    rows = db.execute(f"""SELECT t.id,t.deadline,t.status,r.status root_status,r.deadline root_deadline
+    rows = db.execute(f"""SELECT t.id,t.deadline,t.status,t.shelved_by,r.status root_status,r.deadline root_deadline
         FROM tasks t JOIN tasks r ON r.id=COALESCE(t.parent_id,t.id)
         WHERE {' AND '.join(clauses)} ORDER BY t.deadline,t.id""", [*values, *bounds])
     total, page = 0, {}
@@ -82,8 +82,9 @@ def calendar(db, viewer, args, filters, *, default_tz, at, hue=None):
         late = archive.is_expired(row, at)
         bucket['overdue'] += int(late)
         if offset <= total < offset + limit:
-            page[row['id']] = dict(date=key, local_deadline=local.isoformat(), overdue=late,
-                                   archived=row['root_status'] != 'done' and row['root_deadline'] <= at)
+            shelved = row['shelved_by'] is not None
+            page[row['id']] = dict(date=key, local_deadline=local.isoformat(), overdue=late, is_shelved=shelved,
+                                   archived=shelved or (row['root_status'] != 'done' and row['root_deadline'] <= at))
         total += 1
 
     if page:
