@@ -1,12 +1,19 @@
-# 早报页面：给前端的接口约定（r4）
+# 早报页面：给前端的接口约定（r5）
 
 页面只需要下面这些。例子都是虚构数据。论文详解的结构在 12-26 改过，现有的 `templates/daily_item.html` 还是旧结构，要按第 2 节重做。
 
 ## 1. 前端现在可以接
 
+**r5 要改的交互**
+
+- `entry.summary` 仍是一句话。仅详情条目（含 status、detail 的返回）增加 `entry.abstract_zh`、`entry.abstract`、`entry.can_generate`。中文摘要先展示，论文用可折叠的英文原摘要，GitHub 和资讯用中文简介。非论文的 `abstract` 和暂无摘要为 `""`。全部纯文本，原文保持原样。正文没好时 `entry.detail=null`。
+- 打开页面、刷新、轮询、收藏和登录回跳都不能自动发起生成。仅成员主动点「生成精读」才 POST。`detail_state=idle|failed` 且 `can_generate=true` 时提供生成或重试。`queued|fetching|writing` 显示「正在写，大约 5 分钟」，约 5 秒 GET 一次状态，后台标签暂停，完成自动换成正文。`ready` 是全员可读的同一份结果。当天页和往期按 `detail_state=ready` 标「已有精读」，`featured` 仅表示推荐。
+- 仍由后端在同一事务中决定能否加入。每人同时最多 2 篇（排队、读原文和撰写合计）。重试或其他人同时点同一篇不重复排。超限时保持原状态，返回当前 `{entry}`，展示 `entry.notice`，不要自动重试。当天总额用完显示「今天的精读额度用完了，明天再来」，次日需手动点，不跨日续排。正在写或已写好的记录正常显示。不得显示谁点了、额度账单或其他成员的信息。
+- 成员看到的原文只含公开的论文摘要，GitHub 和资讯不转贴全文。详情仍保留收藏、讨论、转成任务和原文链接。
+
 新增模板全局函数 `daily_teaser()`，每次请求按需查一次最近已发布的早报（含部分发布），返回 `{day,state,counts,title,tags,kind}`。无已发期次、功能关闭、未登录或查询失败返回 None。没有精选时 title、kind 为空串，tags 为空数组。新增 `issue.lead` 是本期精选第一条标题，没有则空串。除论文精读外，原字段不变。
 
-后端负责 Python、数据库、接口测试、说明。前端负责 `templates/daily.html`、`templates/daily_item.html`、`templates/daily_archive.html`、导航入口、静态资源、界面测试。入口用 `{% if daily_enabled %}` 和 `url_for('daily.today')`。三页都继承站点模板，后端只传一个页面对象 **`daily`**，可用 `daily.issue.day`、`daily.entries`、`daily.entry`。不要把外部或模型文字传给 safe、Markdown、innerHTML。原文链接仅用后端给出的 HTTPS URL，建议 `rel="noopener noreferrer"`。
+本次由后端合入已交界面并接通可用的详情，前端继续负责 `templates/daily.html`、`templates/daily_item.html`、`templates/daily_archive.html`、导航入口、静态资源、界面测试。入口用 `{% if daily_enabled %}` 和 `url_for('daily.today')`。三页都继承站点模板，后端只传一个页面对象 **`daily`**，可用 `daily.issue.day`、`daily.entries`、`daily.entry`。不要把外部或模型文字传给 safe、Markdown、innerHTML。原文链接仅用后端给出的 HTTPS URL，建议 `rel="noopener noreferrer"`。
 
 - 仅已登录的 Mission 成员。开关关时隐藏入口，页面 404。网页沿用现有 Cookie 与 csrf。GET 加 `?format=json` 或 `Accept: application/json` 时返回 `{"ok":true,"data":页面对象}`。下载原文、生成内容和投递都不在网页请求内执行。
 - POST 用表单 `csrf` 或现有 meta 中的 `X-CSRF-Token`，异步请求带 `Accept: application/json`。下表中的“条目”都是完整的详情条目；无 JS 表单写完 303 回详情，寄合转到讨论。未登录、会话过期或非 JSON 错误时让人刷新登录，写失败别自动重放。
@@ -17,8 +24,8 @@
 | --- | --- | --- |
 | GET /daily | daily.today | 今天。尚未开期也给今天的等待态，保留往期入口 |
 | GET /daily/<day> | daily.issue | 指定期。不存在 404。当天页和这一页都用 daily.html |
-| GET /daily/item/<item_id> | daily.item | daily_item.html，传 `{issue,entry}`。如果详解 idle，页面打开后 POST 下行一次。GET 本身不写数据 |
-| POST /daily/item/<item_id>/detail | daily.request_detail | 无参数。首次请求或失败后手动重试，已在队中或已写好不重复。JSON 返回 `{entry}` |
+| GET /daily/item/<item_id> | daily.item | daily_item.html，传 `{issue,entry}`。只读，idle 时展示摘要和生成按钮 |
+| POST /daily/item/<item_id>/detail | daily.request_detail | 无参数。只响应成员显式请求或失败后手动重试，已在队中或已写好不重复。JSON 返回 `{entry}` |
 | GET /daily/item/<item_id>/status | daily.status | 固定 JSON，返回 `{entry}`。排队或撰写时约 5 秒轮询，隐藏标签暂停，完成、失败或读不到就停 |
 | POST /daily/item/<item_id>/save | daily.save | `saved=1` 收藏，`saved=0` 取消。JSON 返回 `{id,saved}`，只改本人 |
 | GET /daily/item/<item_id>/task | daily.task | 转到现有发布表单，预填标题、摘要和出处，用户补截止时间并发布。点链接不会自动发任务 |
@@ -214,7 +221,7 @@
 
 全稿连同交稿外壳按紧凑 UTF-8 JSON 计不超过 120 KiB，留出站点原有限额的余量。每节须有正文。原来的 GitHub 和资讯详解仍是 `takeaway` 加 `sections[{label,basis,text,quote}]`，不读本节的论文 blocks。
 
-同一条论文撰写完成后的详情样例，直接作 `daily_item.html` 的 daily 变量。详情比卡片多 `detail`（没写完为 null）、`material`（`pending|abstract|full`，只有摘要要明确提示）、`talk_url`（首次讨论前 null）。
+同一条论文撰写完成后的详情样例，直接作 `daily_item.html` 的 daily 变量。详情比卡片多 `abstract_zh`、`abstract`、`can_generate`、`detail`（没写完为 null）、`material`（`pending|abstract|full`，只有摘要要明确提示）、`talk_url`（首次讨论前 null）。
 
 ```json
 {
@@ -240,6 +247,9 @@
     "title": "稀疏视角下的场景重建",
     "original_title": "Sparse View Scene Reconstruction",
     "summary": "把相机位姿误差和场景外观放在一起优化，减少少视角下的重影。",
+    "abstract_zh": "稀疏视角重建容易受相机位姿误差影响。我们联合优化位姿和外观。",
+    "abstract": "Sparse reconstruction is sensitive to camera pose errors. We jointly optimize poses and appearance.",
+    "can_generate": false,
     "score": 83,
     "tags": [
       "三维重建",
