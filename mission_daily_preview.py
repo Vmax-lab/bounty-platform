@@ -21,13 +21,13 @@ blockquote,figcaption,details,.ref,dl,footer{font-size:.86rem}blockquote{margin:
 figcaption{line-height:1.65;color:#38575c;margin-top:12px}.ref{display:block}.equation{font-size:1.38em;padding:12px;overflow:auto}
 dl{display:grid;grid-template-columns:minmax(48px,auto) 1fr;gap:6px 16px;border-top:1px solid var(--line);padding-top:12px}dt{max-width:34vw;overflow:auto}dd{margin:0}
 ol{list-style:none;padding:0;margin:0;text-align:center}li{background:#e8f3ef;color:#114d48;border-radius:8px;padding:9px 12px}
-.arrow{text-align:center;color:var(--ink);display:block}svg{width:100%;display:block}label{display:flex;gap:12px;align-items:center;flex-wrap:wrap}input{accent-color:var(--ink);min-width:95px;flex:1;height:38px}
+.arrow{text-align:center;color:var(--ink);display:block}.plot{overflow-x:auto}svg{width:100%;display:block}.stage{margin:26px 0 0;color:var(--ink)}label{display:flex;gap:12px;align-items:center;flex-wrap:wrap}input{accent-color:var(--ink);min-width:95px;flex:1;height:38px}
 output{font-variant-numeric:tabular-nums}table{border-collapse:collapse;font-size:.8rem;width:100%;text-align:right;font-variant-numeric:tabular-nums}
 th,td{padding:6px 3px;border-bottom:1px solid var(--line)}th:first-child,td:first-child{text-align:left}footer{margin-top:45px}
 @media(max-width:480px){:root{font-size:16px}dl{gap:4px 9px}table{font-size:.74rem}}
 """
 
-CHART = """
+CHART = r"""
 for (const box of document.querySelectorAll('[data-plot]')) {
   const d = JSON.parse(box.dataset.plot), svg = box.querySelector('svg');
   const inputs = Array.from(box.querySelectorAll('input'));
@@ -42,9 +42,6 @@ for (const box of document.querySelectorAll('[data-plot]')) {
   }
   function draw() {
     svg.replaceChildren();
-    const W = Math.max(280,Math.floor(svg.clientWidth)), H = 242;
-    const L=58, R=W-18, T=18, B=H-32, w=R-L;
-    svg.setAttribute('viewBox',[0,0,W,H].join(' '));
     let groups=d.series;
     if (inputs.length) {
       const [a,b=0] = inputs.map(input => {
@@ -63,23 +60,53 @@ for (const box of document.querySelectorAll('[data-plot]')) {
     }
     const bars=['bar','distribution'].includes(d.kind);
     const pairs=groups.flatMap(g=>g.points), xs=pairs.map(p=>p[0]), ys=pairs.map(p=>p[1]);
-    const labels=Array.from(new Set(xs)), stride=w/labels.length;
+    const labels=Array.from(new Set(xs));
+    const size=s=>Array.from(String(s)).reduce((n,c)=>n+(/[^\x00-\x7f]/.test(c)?12:6.5),0);
+    const L=/[%％]|百分/.test(d.y_label)?34:54;
+    const minWidth=bars?labels.length*Math.max(35,...labels.map(s=>size(s)/4+8))+L+10:0;
+    const W=Math.max(minWidth,235,Math.floor(svg.parentElement.clientWidth));
+    const R=W-(bars?10:15), T=18, B=210, w=R-L, stride=w/labels.length;
+    function wrap(label) {
+      if(size(label)<=stride-3) return [label];
+      const lines=[''];
+      for(const c of label){
+        const i=lines.length-1;
+        if(size(lines[i]+c)>stride-3) lines.push(c);
+        else lines[i]+=c;
+      }
+      return lines;
+    }
+    const H=242+(bars?14*(Math.max(...labels.map(l=>wrap(l).length))-1):0);
+    svg.setAttribute('viewBox',[0,0,W,H].join(' '));
+    svg.style.width=W+'px';
     let x0=bars?0:Math.min(...xs), x1=bars?1:Math.max(...xs);
     let y0=Math.min(0,...ys), y1=Math.max(0,...ys);
     if(x1===x0){x0-=1;x1+=1}
     if(y0===y1)y1+=1;
+    const percent=/[%％]|百分/.test(d.y_label) && y0>=0 && y1<=100;
+    const unit=10**Math.floor(Math.log10((y1-y0)/4));
+    const tick=percent?25:([1,2,5,10].find(n=>4*n*unit>=y1-y0)||10)*unit;
+    y0=percent?0:Math.floor(y0/tick)*tick;
+    y1=percent?100:Math.ceil(y1/tick)*tick;
     const x=v=>bars?L+(labels.indexOf(v)+.5)*stride:L+w*(v-x0)/(x1-x0);
     const y=v=>B-(B-T)*(v-y0)/(y1-y0);
     const txt=(x,y,s,where='middle')=>node('text',{x,y,'text-anchor':where,'font-size':11,fill:'#435b61'},s);
-    for (let i=0;i<=4;i++) {
-      const v=y0+(y1-y0)*i/4;
+    for (let i=0;i<=Math.round((y1-y0)/tick);i++) {
+      const v=y0+tick*i;
       node('line',{x1:L,x2:R,y1:y(v),y2:y(v),stroke:'#dce6e1'});
       txt(L-5,y(v)+4,fmt(v),'end');
     }
     node('path',{d:'M'+L+' '+T+'V'+B+'M'+L+' '+y(0)+'H'+R,stroke:'#78938d',fill:'none'});
     if (bars) {
-      const step=Math.max(1,Math.ceil(60/stride));
-      labels.forEach((label,i)=>{if (!(i%step)) txt(x(label),B+19,label.length>5?label.slice(0,4)+'…':label)});
+      for (const label of labels){
+        const el=txt(x(label),B+19,'');
+        wrap(label).forEach((line,index)=>{
+          const part=document.createElementNS(svg.namespaceURI,'tspan');
+          part.setAttribute('x',x(label)); part.setAttribute('dy',index?14:0);
+          part.textContent=line;
+          el.appendChild(part);
+        });
+      }
     } else {
       for(let i=0;i<=4;i++){
         const v=x0+(x1-x0)*i/4;
@@ -129,7 +156,7 @@ def plot(b):
     values = ('<details><summary>查看数值</summary><table><tr><th>组别</th><th>' + escape(b['x_label']) +
               '</th><th>' + escape(b['y_label']) + '</th></tr>' + points + '</table></details>') if points else ''
     return (f'<div data-plot="{escape(json.dumps(b, ensure_ascii=False))}"><small>{labels}</small>'
-            f'<svg role="img" aria-label="{escape(b["title"])}"></svg>'
+            f'<div class="plot"><svg role="img" aria-label="{escape(b["title"])}"></svg></div>'
             f'<small>横轴　{escape(b["x_label"])}　 ·　纵轴　{escape(b["y_label"])}</small>'
             + controls + values + '</div>')
 
@@ -149,7 +176,8 @@ def block(b):
         glossary = ''.join('<dt>'+mathml(s['symbol'])+'</dt><dd>'+escape(s['meaning'])+'</dd>' for s in b['symbols'])
         return ('<div class="math">'+badge+'<div class="equation">'+mathml(b['latex'], 'block')+
                 '</div><dl>'+glossary+'</dl><p>'+escape(b['intuition'])+'</p>'+quote+refs+'</div>')
-    return '<p>' + badge + escape(b['text']) + '</p>' + quote + refs
+    heading = '<h3 class="stage">'+escape(b['heading'])+'</h3>' if b.get('heading') else ''
+    return heading + '<p>' + badge + escape(b['text']) + '</p>' + quote + refs
 
 
 def usage(bill):
@@ -167,7 +195,7 @@ def usage(bill):
     return ''.join(lines)
 
 
-def render(result):
+def render(result, *, editor=False):
     title, detail = escape(result['title_zh']), result['detail']
     source = escape(result.get('coverage') or ('依据摘要' if result['material'] == 'abstract' else '依据论文节选'))
     head = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
@@ -180,7 +208,11 @@ def render(result):
     body = ''.join(f'<h2><span>0{i}</span>{escape(s["label"])}</h2>'+''.join(map(block, s['blocks']))
                    for i, s in enumerate(detail['sections'], 1))
     end = ''.join('<h3>'+escape(b['label'])+'</h3>'+block(b) for b in detail['quick'])
-    if detail.get('review'):
-        end += '<h2>核对说明</h2>' + ''.join('<p>'+escape(s)+'</p>' for s in detail['review'])
-    return (head + body + '<h2>快速核对</h2>' + end + usage(result['usage']) +
+    if detail.get('omitted'):
+        end += f'<p>有 {detail["omitted"]} 处没能核实，已去掉</p>'
+    if editor:
+        if result.get('editor_notes'):
+            end += '<h2>核对说明</h2>' + ''.join('<p>'+escape(s)+'</p>' for s in result['editor_notes'])
+        end += usage(result['usage'])
+    return (head + body + '<h2>快速核对</h2>' + end +
             '</main><script>'+CHART+'</script></html>')

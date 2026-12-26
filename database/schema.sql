@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS daily_issues (
  day TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'waiting', paper_state TEXT NOT NULL DEFAULT 'waiting',
  notice TEXT NOT NULL DEFAULT '', published_at TEXT, selected INTEGER NOT NULL DEFAULT 0,
  sources_ready INTEGER NOT NULL DEFAULT 0,
+ rank_state TEXT NOT NULL DEFAULT 'idle', rank_turn INTEGER NOT NULL DEFAULT 0,
+ rank_tries INTEGER NOT NULL DEFAULT 0, rank_due INTEGER NOT NULL DEFAULT 0,
  push TEXT NOT NULL DEFAULT 'off', due INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS daily_items (
@@ -66,6 +68,7 @@ CREATE TABLE IF NOT EXISTS daily_items (
  score INTEGER, featured INTEGER NOT NULL DEFAULT 0, detail TEXT,
  brief_state TEXT NOT NULL DEFAULT 'queued', detail_state TEXT NOT NULL DEFAULT 'idle',
  turn INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0,
+ on_demand INTEGER NOT NULL DEFAULT 0, budget TEXT NOT NULL DEFAULT '',
  topic_id INTEGER REFERENCES topics(id), UNIQUE(day,kind,source_key)
 );
 CREATE INDEX IF NOT EXISTS daily_history ON daily_items(kind,source_key,day);

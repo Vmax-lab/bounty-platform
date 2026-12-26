@@ -162,12 +162,13 @@ def publish(path, at, feeds, notify):
         paper = ('ready' if n_papers else 'none') if collected else 'failed' if 'failed' in papers else 'waiting'
         cutoff = at.hour >= (9 if paper == 'none' else 11)
         available = count and count > pending + failed
-        if not row['selected'] and available and not pending and (checked and collected or cutoff):
-            daily_work.select_features(db, day)
+        selected = row['selected']
+        if not selected and available and not pending and (checked and collected or cutoff):
+            selected = daily_work.schedule_features(db, day)
         missing = db.execute("""SELECT 1 FROM daily_items WHERE day=? AND featured=1 AND detail_state<>'ready'
                                 LIMIT 1""", (day,)).fetchone()
         sources_ready = checked and collected and other
-        complete = bool(count and sources_ready and not pending and not failed and not missing)
+        complete = bool(count and selected and sources_ready and not pending and not failed and not missing)
         # On a cold start after the deadline, probe all feeds before sending an empty digest.
         send = not row['published_at'] and ((cutoff and (checked or available)) or (paper == 'ready' and complete))
         notes = []
@@ -179,6 +180,8 @@ def publish(path, at, feeds, notify):
             notes.append('项目或资讯还在收集。')
         if pending or missing:
             notes.append('短评或重点详解还在补。')
+        elif available and not selected:
+            notes.append('正在复评本期精选。')
         if failed:
             notes.append('部分短评未能写完，点开条目可以重试。')
         if not count and checked:

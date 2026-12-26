@@ -346,7 +346,8 @@ class Collector:
         try:
             if kind == 'paper' and PAPER.fullmatch(key):
                 data = self._read('arxiv.org', '/html/' + key + 'v1', 5_000_000)
-                return as_text(data.decode('utf-8', 'replace'), 32000)
+                from .daily_text import extract
+                return extract(data)
             if kind == 'github' and REPO.fullmatch(key) and key.split('/')[1] not in ('.', '..'):
                 data = self._read('api.github.com', '/repos/' + key + '/readme', 512_000)
                 return as_text(data.decode('utf-8', 'replace'), 16000)

@@ -4,10 +4,10 @@ import math
 import re
 from urllib.parse import urlsplit
 
-from .daily_copy import _grounded, _normal, _numbers, _text
+from .daily_copy import SECTIONS, _grounded, _normal, _numbers, _text
 from .daily_math import Formula
 
-LABELS = ('研究问题', '已有工作', '核心直觉', '方法')
+LABELS = SECTIONS['paper']
 QUICK = ('关键数字', '局限', '代码与数据')
 BASIS = {'claim': '论文声称', 'experiment': '实验结果', 'literature': '文献已有结论',
          'inference': '合理推断', 'uncertain': '不确定的猜测'}
@@ -56,12 +56,12 @@ def _figure(row, quote):
     if (mode not in ('paper', 'illustration') or bool(quote) != (mode == 'paper')
             or kind not in ('flow', 'line', 'scatter', 'distribution', 'bar', 'interactive')):
         raise ValueError('请检查图类型及来源。论文图须带短引，示意图不带。')
-    result = dict(type='figure', kind=kind, mode=mode, quote=quote, title=_text(row.get('title'), 90),
-                  caption=_text(row.get('caption'), 400))
+    result = dict(type='figure', kind=kind, mode=mode, quote=quote, title=_text(row.get('title'), 90, display=True),
+                  caption=_text(row.get('caption'), 400, display=True))
     if kind == 'flow':
-        result['steps'] = [_text(s, 100) for s in _rows(row.get('steps'), 2, 12)]
+        result['steps'] = [_text(s, 100, display=True) for s in _rows(row.get('steps'), 2, 12)]
     else:
-        result.update(x_label=_text(row.get('x_label'), 64), y_label=_text(row.get('y_label'), 64))
+        result.update(x_label=_text(row.get('x_label'), 64, display=True), y_label=_text(row.get('y_label'), 64, display=True))
         if kind == 'interactive':
             fn = row.get('fn')
             x0, x1 = _number(row.get('x_min')), _number(row.get('x_max'))
@@ -74,7 +74,7 @@ def _figure(row, quote):
                 if (slider.get('name') != name or not lo <= value <= hi or not 0 < step <= hi-lo
                         or (name == 'a' and fn == 'gaussian' and lo <= 0)):
                     raise ValueError('滑块须按 a、b 排列且默认值合法。')
-                sliders.append(dict(name=name, label=_text(slider.get('label'), 60), min=lo, max=hi,
+                sliders.append(dict(name=name, label=_text(slider.get('label'), 60, display=True), min=lo, max=hi,
                                     step=step, value=value))
             result.update(fn=fn, x_min=x0, x_max=x1, sliders=sliders)
         else:
@@ -106,10 +106,10 @@ def _formula(row):
         fragment = Formula(symbol)
         fragment.row()
         explained.update(fragment.letters)
-        glossary.append(dict(symbol=symbol, meaning=_text(entry.get('meaning'), 200)))
+        glossary.append(dict(symbol=symbol, meaning=_text(entry.get('meaning'), 200, display=True)))
     if formula.letters - explained:
         raise ValueError('符号表未覆盖全部字母和上下标，请逐项补全。')
-    return dict(latex=code, symbols=glossary, intuition=_text(row.get('intuition'), 600))
+    return dict(latex=code, symbols=glossary, intuition=_text(row.get('intuition'), 600, display=True))
 
 
 def checker(source, references):
@@ -140,10 +140,13 @@ def checker(source, references):
             obj.update(type=kind, **_formula(row))
             text = obj['intuition']
         elif kind in ('paragraph', 'quick'):
-            text = _text(row.get('text'), 600 if quick else 2400)
+            text = _text(row.get('text'), 600 if quick else 2400, display=True)
             obj.update(text=text)
             if not quick:
                 obj.update(type=kind)
+                if row.get('heading'):
+                    obj['heading'] = _text(row['heading'], 48, display=True)
+                    _grounded(obj['heading'], numbers)
         else:
             raise ValueError('请选择段落、公式或图。')
         _grounded(text, numbers)
@@ -158,7 +161,7 @@ def validate(source, item):
     detail = _object(item.get('detail'))
     references = [reference(r) for r in _rows(item.get('search_sources', []), 0, 24)]
     block, numbers = checker(source, references)
-    takeaway = _text(detail.get('takeaway'), 240, chinese=True)
+    takeaway = _text(detail.get('takeaway'), 240, chinese=True, display=True)
     _grounded(takeaway, numbers)
     sections, quick = [], []
     for label, raw in zip(LABELS, _rows(detail.get('sections'), 4, 4)):
@@ -174,6 +177,10 @@ def validate(source, item):
         quick.append(dict(label=label, **block(raw, True)))
     answer = dict(id=source['id'], detail=dict(takeaway=takeaway, sections=sections, quick=quick),
                   search_sources=references)
+    omitted = detail.get('omitted',0)
+    if type(omitted) is not int or not 0 <= omitted <= 64:
+        raise ValueError('请核对未能核实的段落数量。')
+    answer['detail']['omitted'] = omitted
     if len(json.dumps(answer, ensure_ascii=False, separators=(',', ':')).encode()) > 120 * 1024:
         raise ValueError('请将论文稿件缩短到 120 KiB 之内。')
     return answer

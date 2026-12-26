@@ -28,11 +28,17 @@ def brief(number, score=80):
 
 
 def detail(number, kind='paper'):
+    if kind == 'paper':
+        from bounty.daily_paper import QUICK
+        sections = [dict(label=label, blocks=[
+            dict(type='paragraph', basis='claim', text='对照设置见原文。', quote='', refs=[])])
+                    for label in daily_work.SECTIONS[kind]]
+        sections[2]['blocks'][0].update(basis='experiment', text='测试提升 12%。', quote='Measurements improved by 12%')
+        quick = [dict(label=label, basis='uncertain', text='文中没有', quote='', refs=[]) for label in QUICK]
+        return dict(id=number, detail=dict(takeaway='先看适用场景。', sections=sections, quick=quick, omitted=0), search_sources=[])
     sections = [dict(label=label, text='文中没有', quote='', basis='source')
                 for label in daily_work.SECTIONS[kind]]
     sections[-1].update(basis='inference', text='适合小范围验证。')
-    if kind == 'paper':
-        sections[2].update(basis='experiment', text='测试提升 12%。', quote='Measurements improved by 12%')
     return dict(id=number, detail=dict(takeaway='先看适用场景。', sections=sections))
 
 
@@ -279,7 +285,7 @@ class Work(Fixture):
         self.assertEqual(self.post(url).json['data']['entry']['detail_state'], 'writing')
         for change in (dict(quote=''), dict(quote='fabricated'), dict(text='提高 112%'), dict(basis='unknown')):
             wrong = detail(1)
-            wrong['detail']['sections'][2].update(change)
+            wrong['detail']['sections'][2]['blocks'][0].update(change)
             with self.assertRaises(InvalidAction):
                 send(self.path, job, [wrong])
         self.assertEqual(send(self.path, job, [detail(1)]), [1])
@@ -314,6 +320,56 @@ class Work(Fixture):
         self.assertFalse(daily_work.prepare_one(self.path, read))
         self.assertEqual(daily_work.next_one(self.path)['items'][0]['material'], 'abstract')
         self.assertTrue(self.card(1)['saved'])
+
+    def test_budget_stop_is_visible_with_no_hot_loop_or_loss_of_completed_items(self):
+        daily.ingest(self.path,DAY,[dict(paper(n),text='Paper body') for n in (1,2)])
+        send(self.path,daily_work.next_one(self.path),[brief(1),brief(2)])
+        self.post('/daily/item/2/detail')
+        job = daily_work.next_one(self.path)
+        self.assertTrue(job['items'][0]['on_demand'])
+        body = dict(phase='detail',ids=[2],turn=job['turn'],budget='demand')
+        self.assertEqual(self.worker('daily/release',body).json['data']['accepted'],[2])
+        self.assertFalse(daily_work.next_one(self.path))
+        self.assertIn('预算',self.card(2)['notice'])
+        self.assertEqual(self.card(2)['detail_state'],'failed')
+        self.assertEqual(self.card(1)['summary'],brief(1)['summary'])
+        self.assertIn('预算',self.client.get('/daily/'+DAY+'?format=json').json['data']['issue']['notice'])
+        self.post('/daily/item/2/detail')
+        self.assertEqual(self.card(2)['notice'],'')
+
+    def test_server_checks_only_used_references_and_hides_editor_notes(self):
+        daily.ingest(self.path,DAY,[dict(paper(),text='Preprint content. Step 1 aligns views.')])
+        send(self.path,daily_work.next_one(self.path),[brief(1)])
+        self.post('/daily/item/1/detail')
+        job = daily_work.next_one(self.path)
+        obj = detail(1)
+        ref = dict(title='Study A',url='https://arxiv.org/abs/0000.00000')
+        obj['detail']['sections'][1]['blocks'][0].update(basis='literature',refs=[ref])
+        obj['detail']['review'] = ['方法的引文未能核实。']
+        obj['detail']['omitted'] = 1
+        obj['detail']['sections'][3]['blocks'][0]['heading'] = '步骤1对齐'
+        obj['usage'] = [dict(input=100,output=100)]
+        with self.assertRaises(InvalidAction):
+            send(self.path,job,[obj])
+        obj['search_sources'] = [ref,dict(ref,title='Unused source')]
+        self.assertEqual(send(self.path,job,[obj]),[1])
+        card = self.card(1)
+        self.assertNotIn('Unused source',str(card))
+        self.assertIn('Study A',str(card))
+        self.assertNotIn('review',card['detail'])
+        self.assertNotIn('usage',card)
+        self.assertEqual(card['detail']['omitted'],1)
+        self.assertEqual(card['detail']['sections'][3]['blocks'][0]['heading'],'步骤 1 对齐')
+
+    def test_paper_html_tail_arrives_on_demand_not_in_the_list(self):
+        daily.ingest(self.path,DAY,[paper()])
+        send(self.path,daily_work.next_one(self.path),[brief(1)])
+        self.post('/daily/item/1/detail')
+        body = ('Some background. '*3000)+'\n## Methods\nEvidence in the second half.'
+        daily_work.prepare_one(self.path,lambda *_:body)
+        job = daily_work.next_one(self.path)
+        self.assertIn('Evidence in the second half.',job['items'][0]['text'])
+        self.assertNotIn('Evidence in the second half.',str(self.card(1)))
 
     def test_writer_and_librarian_are_independent(self):
         daily.ingest(self.path, DAY, [paper()])

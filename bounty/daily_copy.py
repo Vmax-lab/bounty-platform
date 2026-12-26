@@ -3,8 +3,9 @@ import re
 import unicodedata
 
 BATCH = 6
+RANK_LIMIT = 40
 SECTIONS = {
-    'paper': ('问题', '方法', '关键结果', '局限', '代码与数据', '启发'),
+    'paper': ('研究问题', '已有工作', '核心直觉', '方法'),
     'github': ('用途', '可用性', '上手', '许可', '局限'),
     'news': ('发生了什么', '为什么重要', '还不确定的事'),
 }
@@ -13,7 +14,12 @@ NUMBER = re.compile(r'[-+]?(?:\d*?\.\d+|\d+)(?:[eE][+-]?\d+)?(?:\s*%)?')
 CANNED = ('创新的方法', '提出了一种创新', '显著提升了性能', '具有广阔的应用前景', '里程碑式的突破', '开辟了新范式')
 
 
-def _text(value, limit, *, quote=False, chinese=False):
+def spaced(value):
+    """Editorial display only. Keep original quotes, identifiers, references and formulae verbatim."""
+    return re.sub(r'(?<=[一-鿿])(?=[+\-−]?\d)|(?<=[\d%])(?=[一-鿿])', ' ', value)
+
+
+def _text(value, limit, *, quote=False, chinese=False, display=False):
     if not isinstance(value, str) or len(value) > limit:
         raise ValueError('稿件缺少内容或超过字数。')
     text = ' '.join(value.replace('\x00', '').split())
@@ -23,6 +29,10 @@ def _text(value, limit, *, quote=False, chinese=False):
         raise ValueError('请用中文写清结论。')
     if any(c in text for c in CANNED) or re.search(r'<[a-zA-Z/!]|https?://|[*]{2}|[\x60]{3}', text, re.I):
         raise ValueError('请用具体的纯文字，不写链接、标记或套话。')
+    if display:
+        text = spaced(text)
+        if len(text) > limit:
+            raise ValueError('稿件排版后超过字数。')
     return text
 
 
@@ -31,8 +41,18 @@ def _normal(text):
 
 
 def _numbers(text):
-    text = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', _normal(text)).replace('−', '-')
-    return {v.replace(' ', '') for v in NUMBER.findall(text)}
+    # PDF/HTML math may spell 1,500 as 1{,}500. A JSON chart may omit a trailing .0.
+    # Only normalize equivalent notation. Never infer % from a bare value, round, or remove minus.
+    text = _normal(text).replace('−','-').replace(r'\%', '%').replace('{,}', ',')
+    text = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', text)
+    result = set()
+    for raw in NUMBER.findall(text):
+        raw = raw.replace(' ', '').lstrip('+')
+        significand, e, exponent = raw.removesuffix('%').lower().partition('e')
+        if '.' in significand:
+            significand = significand.rstrip('0').rstrip('.')
+        result.add((significand or '0') + e + exponent + ('%' if raw.endswith('%') else ''))
+    return result
 
 
 def _grounded(text, numbers):
@@ -49,9 +69,13 @@ def validate(phase, source, item):
     material = [source['title'], source['abstract']]
     if kind == 'github':
         material.extend(str(source[k]) for k in ('stars', 'stars_per_day', 'license') if source.get(k) is not None)
+    if phase == 'rerank':
+        if type(item.get('score')) is not int or not 0 <= item['score'] <= 100:
+            raise ValueError('复评分数需要 0 到 100 的整数。')
+        return dict(id=number,score=item['score'])
     if phase == 'brief':
-        title = _text(item.get('title_zh'), 80, chinese=kind == 'paper')
-        summary = _text(item.get('summary'), 180, chinese=True)
+        title = _text(item.get('title_zh'), 80, chinese=True, display=True)
+        summary = _text(item.get('summary'), 180, chinese=True, display=True)
         tags, score = item.get('tags'), item.get('score')
         if not isinstance(tags, list) or not 1 <= len(tags) <= 4 or type(score) is not int or not 0 <= score <= 100:
             raise ValueError('请提供方向标签和 0 到 100 的相关程度。')
@@ -59,6 +83,9 @@ def validate(phase, source, item):
         _grounded(' '.join([title, summary, *tags]), _numbers(' '.join(material)))
         return dict(id=number, title_zh=title, summary=summary, tags=tags, score=score)
 
+    if kind == 'paper':
+        from .daily_paper import validate as validate_paper
+        return validate_paper(source, item)
     detail = item.get('detail')
     sections = detail.get('sections') if isinstance(detail, dict) else None
     labels = SECTIONS[kind]
@@ -66,7 +93,7 @@ def validate(phase, source, item):
         raise ValueError('详解栏目不全。')
     originals = [_normal(s) for s in (*material, source['text'])]
     numbers = _numbers(' '.join(originals))
-    takeaway = _text(detail.get('takeaway'), 180, chinese=True)
+    takeaway = _text(detail.get('takeaway'), 180, chinese=True, display=True)
     _grounded(takeaway, numbers)
     clean = []
     for label, section in zip(labels, sections):
@@ -74,12 +101,10 @@ def validate(phase, source, item):
                 or section.get('basis') not in BASES):
             raise ValueError('详解缺少栏目或依据类型。')
         basis = section['basis']
-        text = _text(section.get('text'), 600)
+        text = _text(section.get('text'), 600, display=True)
         quote = _text(section.get('quote', ''), 300, quote=True)
         if quote and not any(_normal(quote) in original for original in originals):
             raise ValueError('短引在这条材料里找不到。')
-        if label == '启发' and basis != 'inference':
-            raise ValueError('请把研究启发标为推断。')
         if (text == '文中没有' or basis == 'inference') and quote:
             raise ValueError('推断和未披露的内容不要附原文短引。')
         _grounded(text, numbers)

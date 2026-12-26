@@ -8,6 +8,7 @@ from flask import Flask
 
 from bounty import daily, daily_run as run, daily_sources as source, daily_work as work, dingtalk_tasks
 from bounty.db import connect
+from bounty.service import InvalidAction
 from tests.test_daily import DAY, Fixture, brief, detail, paper, send
 
 
@@ -375,6 +376,10 @@ class Publication(Fixture):
         self.assertEqual(len(job['items']), 2)
         send(self.path, job, [dict(brief(r['id']), summary='新进展') for r in job['items']])
         self.collect()
+        rank = work.next_one(self.path)
+        self.assertEqual(rank['phase'],'rerank')
+        send(self.path,rank,[dict(id=r['id'],score=75) for r in rank['items']])
+        self.collect()
         for _ in range(2):
             job = work.next_one(self.path)
             row = job['items'][0]
@@ -498,12 +503,64 @@ class Publication(Fixture):
         self.assertEqual(len(self.sent), 1)
         self.assertIsNone(self.state())
 
+    def test_rerank_lease_whole_set_and_fallback(self):
+        daily.ingest(self.path,DAY,[paper(i) for i in range(45)])
+        with connect(self.path,write=True) as db:
+            db.execute("""UPDATE daily_items SET score=id,brief_state='ready',summary='初稿',title_zh='标题'""")
+        feeds = {name: dict(state='ready') for name in ('feed/paper/a','feed/github/b','feed/news/c')}
+        run.publish(self.path,at(9),feeds,True)
+        self.assertIsNone(self.state()['published_at'])
+        with patch('bounty.daily_work.time', Mock(time=lambda: 1000)):
+            first = work.next_one(self.path)
+            self.assertEqual((first['phase'],len(first['items'])),('rerank',40))
+            self.assertEqual(first['items'][0]['summary'],'初稿')
+            self.assertFalse(work.next_one(self.path))
+            items = [dict(id=r['id'],score=100-r['id']) for r in first['items']]
+            for bad in (items[:-1],items[:-1]+[items[0]],items[:-1]+[dict(items[-1],score=True)]):
+                with self.assertRaises(InvalidAction):
+                    send(self.path,first,bad)
+        with patch('bounty.daily_work.time', Mock(time=lambda: 1000+work.LEASE+1)):
+            self.assertFalse(work.next_one(self.path))
+            self.assertFalse(send(self.path,first,items))
+        for t in (1000+work.LEASE+91,1000+work.LEASE+102):
+            with patch('bounty.daily_work.time', Mock(time=lambda: t)):
+                job = work.next_one(self.path)
+                self.assertEqual(job['phase'],'rerank')
+                result = self.worker('daily/release',dict(phase='rerank',turn=job['turn'],
+                                                          ids=[r['id'] for r in job['items']]))
+                self.assertEqual(len(result.json['data']['accepted']),40)
+        self.assertEqual(self.state()['rank_state'],'failed')
+        self.assertEqual(self.card(45)['score'],45)
+        self.assertTrue(self.card(45)['featured'])
+        self.assertFalse(work.next_one(self.path))
+
+    def test_new_batch_invalidates_unfinished_ranking(self):
+        daily.ingest(self.path,DAY,[paper(i) for i in range(3)])
+        send(self.path,work.next_one(self.path),[brief(i) for i in (1,2,3)])
+        feeds = {name: dict(state='ready') for name in ('feed/paper/a','feed/github/b','feed/news/c')}
+        run.publish(self.path,at(9),feeds,True)
+        old = work.next_one(self.path)
+        daily.ingest(self.path,DAY,[paper(9)])
+        self.assertEqual(send(self.path,old,[dict(id=i,score=i) for i in (1,2,3)]),[])
+        send(self.path,work.next_one(self.path),[brief(4)])
+        run.publish(self.path,at(9),feeds,True)
+        latest = work.next_one(self.path)
+        self.assertGreater(latest['turn'],old['turn'])
+        self.assertEqual(len(latest['items']),4)
+        scores = [dict(id=i,score=i) for i in (1,2,3,4)]
+        self.assertCountEqual(send(self.path,latest,scores),[1,2,3,4])
+        self.assertEqual(send(self.path,latest,scores),[])
+        data = self.client.get('/daily/'+DAY+'?format=json').json['data']
+        self.assertEqual(data['picks'][0]['id'],4)
+
     def test_no_backfill_and_top_ten_out_of_all_papers(self):
         daily.ingest(self.path, DAY, [paper(i) for i in range(20)])
         with connect(self.path, write=True) as db:
             db.execute("UPDATE daily_items SET score=id,brief_state='ready'")
         feeds = {name: dict(state='ready') for name in ('feed/paper/a', 'feed/news/b', 'feed/github/c')}
         run.publish(self.path, at(11), feeds, False)
+        rank = work.next_one(self.path)
+        send(self.path,rank,[dict(id=r['id'],score=r['score']) for r in rank['items']])
         run.publish(self.path, at(12), feeds, True)
         self.assertEqual(self.state()['push'], 'off')
         rows = self.client.get(f'/daily/{DAY}?format=json').json['data']['entries']

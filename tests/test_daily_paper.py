@@ -129,6 +129,10 @@ class Review(unittest.TestCase):
         self.assertNotIn('invented citation',str(result))
         self.assertEqual(result['detail']['quick'][1]['text'],'测试范围不确定。')
         html = (directory/'preview.html').read_text()
+        reader = (directory/'reader.html').read_text()
+        self.assertIn('有 1 处没能核实，已去掉',reader)
+        for hidden in ('核对说明','本篇用量','token','原稿','已单独修订','格式已在本机修正'):
+            self.assertNotIn(hidden,reader)
         self.assertIn('格式已在本机修正',html)
         self.assertIn('核心直觉第3块未通过核对',html)
         for n in (1,2):
@@ -182,6 +186,27 @@ class Review(unittest.TestCase):
         self.assertLessEqual(len(selected.encode()),5000)
         for expected in ('Keep method','z_i','Keep results','Keep boundary'):
             self.assertIn(expected, selected)
+
+    def test_exact_number_spellings_only(self):
+        from bounty.daily_copy import _numbers
+        self.assertEqual(_numbers(r'77.0 2{,}076.8 +0.20 6.3\%'),{'77','2076.8','0.2','6.3%'})
+        self.assertEqual(_numbers(r'500,1{,}500,3{,}000'),{'500','1500','3000'})
+        for a,b in [('56.3%','56.3'),('56.3%','0.563'),('1.2','1.21'),('-0.2','0.2'),('1e2','1e3')]:
+            self.assertNotEqual(_numbers(a),_numbers(b))
+
+    def test_local_shortening_keeps_only_complete_sentences_with_evidence(self):
+        from mission_daily_edit import review
+        draft = sample()
+        quote = 'First sentence. ' + 'b'*430 + '. ' + 'c'*100
+        paragraph = draft['detail']['sections'][0]['blocks'][0]
+        paragraph.update(quote=quote)
+        ref = dict(title='Earlier study',url='https://arxiv.org/abs/0000.00001')
+        source = dict(self.paper,text=quote+' '+self.paper['text'])
+        result, problems, _, _ = review(source,[ref],draft)
+        self.assertFalse(problems)
+        self.assertTrue(result[1]['detail']['sections'][0]['blocks'][0]['quote'].endswith('b.'))
+        paragraph['quote'] += 'added'
+        self.assertTrue(review(source,[ref],draft)[1])
 
     def test_nested_strict_schema(self):
         from mission_daily_schema import paper_schema

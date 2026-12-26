@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS daily_issues (
  day TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'waiting', paper_state TEXT NOT NULL DEFAULT 'waiting',
  notice TEXT NOT NULL DEFAULT '', published_at TEXT, selected INTEGER NOT NULL DEFAULT 0,
  sources_ready INTEGER NOT NULL DEFAULT 0,
+ rank_state TEXT NOT NULL DEFAULT 'idle', rank_turn INTEGER NOT NULL DEFAULT 0,
+ rank_tries INTEGER NOT NULL DEFAULT 0, rank_due INTEGER NOT NULL DEFAULT 0,
  push TEXT NOT NULL DEFAULT 'off', due INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS daily_items (
@@ -52,6 +54,7 @@ CREATE TABLE IF NOT EXISTS daily_items (
  score INTEGER, featured INTEGER NOT NULL DEFAULT 0, detail TEXT,
  brief_state TEXT NOT NULL DEFAULT 'queued', detail_state TEXT NOT NULL DEFAULT 'idle',
  turn INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0,
+ on_demand INTEGER NOT NULL DEFAULT 0, budget TEXT NOT NULL DEFAULT '',
  topic_id INTEGER REFERENCES topics(id), UNIQUE(day,kind,source_key)
 );
 CREATE INDEX IF NOT EXISTS daily_history ON daily_items(kind,source_key,day);
@@ -500,6 +503,16 @@ def initialize(path):
         if 'game_runs' in tables and 'mode' not in {row['name'] for row in db.execute('PRAGMA table_info(game_runs)')}:
             db.execute("ALTER TABLE game_runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'normal'")
         db.executescript(SCHEMA)
+        # Early pilot databases already have the four daily tables.
+        for table, extra in (
+            ('daily_issues', {'rank_state': "TEXT NOT NULL DEFAULT 'idle'", 'rank_turn': 'INTEGER NOT NULL DEFAULT 0',
+                              'rank_tries': 'INTEGER NOT NULL DEFAULT 0', 'rank_due': 'INTEGER NOT NULL DEFAULT 0'}),
+            ('daily_items', {'on_demand': 'INTEGER NOT NULL DEFAULT 0', 'budget': "TEXT NOT NULL DEFAULT ''"}),
+        ):
+            existing = {col['name'] for col in db.execute(f'PRAGMA table_info({table})')}
+            for column, kind in extra.items():
+                if column not in existing:
+                    db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
         db.execute("INSERT OR IGNORE INTO meta (key,value) VALUES ('site_id',lower(hex(randomblob(8))))")   # 存附件的机器凭它认这个库
         if 'seen_at' not in {row['name'] for row in db.execute('PRAGMA table_info(honors)')}:
             db.execute('ALTER TABLE honors ADD COLUMN seen_at TEXT')

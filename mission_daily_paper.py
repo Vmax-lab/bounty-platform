@@ -41,7 +41,7 @@ interactive 只能是 illustration，替换 series 为 fn、x_min、x_max、slid
 
 
 FORMAT += """
-按所给严格 schema 填写。图表未用的数组填 []，未用的坐标标签填空串，未用的区间填 0，未用的 fn 填 none。
+按所给严格 schema 填写。方法节每一阶段起始的段落要给一个简短具体的 heading（最多 48 字），其余段落的 heading 留空。中文和数字之间留一个半角空格，引文原样。百分率图的 y_label 必须含 %，值用百分数。图表未用的数组填 []，未用的坐标标签填空串，未用的区间填 0，未用的 fn 填 none。
 不要把正文、文献、图注或样例嵌进公式，不在公式内用分行环境。方法节优先讲实例和各步骤，给出足够原文依据。"""
 REPAIR = """
 本轮只修订用户消息中 problems 列出的块，每项只返回对应 location 和改好的 block。
@@ -170,7 +170,7 @@ def _result(record, checked):
     title, answer = checked
     paper = record['paper']
     return dict(**answer, day=record['day'], title=paper['title'], title_zh=title, material=paper['material'],
-                url=paper['url'], coverage=paper.get('coverage',''), usage=record['usage'])
+                url=paper['url'], coverage=paper.get('coverage',''), usage=record['usage'], editor_notes=record['notes'])
 
 
 def _request(prompt, context, config, locations=None):
@@ -241,7 +241,7 @@ def pilot(args, factory=Pool, fetch=read_html):
     from mission_daily_preview import render
 
     args.out.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if any((args.out/n).exists() for n in ('paper.json','preview.html','draft-1.json','draft-2.json','search.json')):
+    if any((args.out/n).exists() for n in ('paper.json','preview.html','draft-1.json','draft-2.json','reader.html','search.json')):
         raise Unavailable('此处已有结果。请直接打开，或换一个输出目录。')
     if getattr(args, 'from_draft', None):
         record = json.loads(args.from_draft.read_bytes())
@@ -268,8 +268,9 @@ def pilot(args, factory=Pool, fetch=read_html):
             pool.close()
             print(f'本次计费调用 {len(pool.bill)} 次，计入预算 {sum(r["usd"] for r in pool.bill):.6f} 美元。')
     write_json(args.out,'paper.json', result)
-    save(args.out,'preview.html',render(result).encode())
-    print('已写入 paper.json 和 preview.html。')
+    save(args.out,'preview.html',render(result,editor=True).encode())
+    save(args.out,'reader.html',render(result).encode())
+    print('已写入 paper.json、读者版 reader.html 和编辑预览 preview.html。')
 
 
 def main():

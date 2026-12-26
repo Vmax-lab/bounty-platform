@@ -1,5 +1,7 @@
 """Repair only invalid parts of an article. Nothing unverified is promoted to a fact."""
-from bounty.daily_copy import _grounded, _numbers, _text
+import re
+
+from bounty.daily_copy import _grounded, _normal, _numbers, _text
 from bounty.daily_paper import LABELS, QUICK, checker, validate
 
 
@@ -42,13 +44,22 @@ def review(paper, sources, draft, replacements=None):
         value = replacement if isinstance(replacement, dict) else raw
         try:
             if length:
-                text = _text(value.get('text') if isinstance(value,dict) else value, length, chinese=True)
+                text = _text(value.get('text') if isinstance(value,dict) else value, length, chinese=True, display=True)
                 _grounded(text, numbers)
                 result = text
             else:
                 normalized = _typed(value, sources)
+                quote = normalized.get('quote')
+                trimmed = False
+                if (isinstance(quote,str) and 500 < len(quote) <= 1000 and
+                        any(_normal(quote) in _normal(paper.get(k,'')) for k in ('title','abstract','text'))):
+                    # Shorten only at sentence boundaries and re-check the exact remaining evidence.
+                    boundaries = [m.end() for m in re.finditer(r'[.?!。！？](?=\s)',quote) if m.end()<=500]
+                    if boundaries:
+                        normalized['quote'] = quote[:boundaries[-1]]
+                        trimmed = True
                 result = check(normalized, quick)
-                if (not replacement and not quick and
+                if trimmed or (not replacement and not quick and
                         (value.get('type') != result['type'] or value.get('latex') != result.get('latex'))):
                     notes.append(path + '的排版格式已在本机修正。')
             if replacement:
@@ -74,6 +85,11 @@ def review(paper, sources, draft, replacements=None):
         for index, b in enumerate(blocks,1):
             part = verify(f'{label}第{index}块', b)
             if part:
+                if label=='方法' and part['type']=='paragraph' and not part.get('heading'):
+                    # Earlier drafts put stage headings in the first sentence.
+                    match = re.fullmatch(r'((?:阶段\s*[一二三四五六七八九十\d]+|第\s*[一二三四五六七八九十\d]+\s*步)[，：、 ][^。]{1,34})。\s*(.+)',part['text'])
+                    if match:
+                        part.update(heading=match[1],text=match[2])
                 good.append(part)
         first = next((i for i,b in enumerate(good) if b['type']=='paragraph'), None)
         if first is None:
@@ -95,9 +111,8 @@ def review(paper, sources, draft, replacements=None):
     if missing:
         return None, problems, notes, missing
     detail = dict(takeaway=takeaway or '一句话结论未能核实，请以各节的依据为准。', sections=sections, quick=quick)
+    detail['omitted'] = len(problems)
     result = validate(paper, dict(detail=detail, search_sources=sources))
-    if notes:
-        result['detail']['review'] = notes
     return (title, result), problems, notes, []
 
 

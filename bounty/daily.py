@@ -12,7 +12,7 @@ BEIJING = timezone(timedelta(hours=8))
 KINDS = ('paper', 'github', 'news')
 PAGE = 30
 CARD = '''SELECT i.id,i.day,i.kind,i.original_title,i.title_zh,i.summary,i.tags,i.score,i.meta,
-    i.featured,i.brief_state,i.detail_state,s.user_id IS NOT NULL saved'''
+    i.featured,i.brief_state,i.detail_state,i.budget,s.user_id IS NOT NULL saved'''
 SAVED = ' FROM daily_items i LEFT JOIN daily_saves s ON s.item_id=i.id AND s.user_id=:me '
 RANK = 'i.score IS NULL,i.score DESC,i.id'
 
@@ -100,6 +100,15 @@ def _story(title):
     return re.sub(r'[^\w.]+|\.(?!\d)', ' ', title).strip()
 
 
+def material_text(kind, text):
+    if kind != 'paper':
+        return plain(text, 32000)
+    if not isinstance(text,str):
+        return ''
+    from .daily_text import excerpt
+    return excerpt(text.replace('\0','').encode('utf-8','ignore').decode().strip(), 260000)
+
+
 def ingest(path, day, items):
     """Import one bounded source batch. Refresh links without erasing a draft or a member's save."""
     if not valid_day(day):
@@ -135,14 +144,14 @@ def ingest(path, day, items):
                                                (kind, related if kind == 'news' else kind, key)).fetchone():
                 continue
             tags = list(dict.fromkeys(plain(t, 16) for t in (item.get('tags') or []) if plain(t, 16)))
-            text = plain(item.get('text'), 32000)
+            text = material_text(kind,item.get('text'))
             fields = (title, encode(_meta(item, links)), plain(item.get('abstract'), 4000),
                       encode(tags[:4]), 'full' if text else 'pending', text)
             if old:
                 db.execute("""UPDATE daily_items SET kind='paper',original_title=?,meta=?,abstract=?,tags=?,
                     material=?,body=?,title_zh='',summary='',score=NULL,featured=0,detail=NULL,brief_state='queued',
                     detail_state=CASE WHEN detail_state='idle' THEN 'idle' ELSE 'queued' END,turn=turn+1,
-                    due=0,tries=0 WHERE id=?""", (*fields, old['id']))
+                    due=0,tries=0,budget='' WHERE id=?""", (*fields, old['id']))
             else:
                 row = db.execute('''INSERT INTO daily_items(day,kind,source_key,original_title,meta,abstract,tags,material,body)
                     VALUES(?,?,?,?,?,?,?,?,?)''', (day, kind, key, *fields))
@@ -150,7 +159,7 @@ def ingest(path, day, items):
             changed = True
         if changed:
             db.execute("""UPDATE daily_issues SET state=CASE WHEN published_at IS NULL THEN 'writing' ELSE 'partial' END,
-                          selected=0 WHERE day=?""", (day,))
+                          selected=0,rank_state='idle',rank_tries=0,rank_due=0 WHERE day=?""", (day,))
     return ids
 
 
@@ -158,12 +167,12 @@ def _summary(db, day=None):
     # This is also the home-page lookup. One consistent SELECT, no source material or personal saves.
     target = "published_at IS NOT NULL ORDER BY day DESC LIMIT 1" if day is None else "day=?"
     return db.execute(f"""WITH edition AS (
-            SELECT day,state,paper_state,notice,published_at FROM daily_issues WHERE {target}
+            SELECT day,state,paper_state,notice,published_at,rank_state FROM daily_issues WHERE {target}
         ), lead AS (
             SELECT coalesce(nullif(title_zh,''),original_title) AS title,tags,kind FROM daily_items
             WHERE day=(SELECT day FROM edition) AND featured=1 AND brief_state='ready'
             ORDER BY CASE kind WHEN 'paper' THEN 0 WHEN 'github' THEN 1 ELSE 2 END,score DESC,id LIMIT 1
-        ) SELECT e.*,l.title,l.tags,l.kind,count(i.id) AS total,count(CASE WHEN i.brief_state='ready' THEN 1 END) completed,
+        ) SELECT e.*,l.title,l.tags,l.kind,max(i.budget<>'') paused,count(i.id) AS total,count(CASE WHEN i.brief_state='ready' THEN 1 END) completed,
             count(CASE WHEN i.kind='paper' THEN 1 END) paper,count(CASE WHEN i.kind='github' THEN 1 END) github,
             count(CASE WHEN i.kind='news' THEN 1 END) news
             FROM edition e LEFT JOIN lead l ON 1 LEFT JOIN daily_items i ON i.day=e.day GROUP BY e.day""",
@@ -184,13 +193,19 @@ def issue(db, day):
             return dict(day=day, state='waiting', paper_state='waiting', notice='', published_at=None,
                         counts=dict.fromkeys(KINDS, 0), total=0, completed=0, lead='')
         return None
-    return dict({k: row[k] for k in ('day','state','paper_state','notice','published_at','total','completed')},
-                counts={k: row[k] for k in KINDS}, lead=row['title'] or '')
+    note = row['notice']
+    if row['rank_state'] in ('failed','budget'):
+        note += '复评未完成，当前按短评分排序。'
+    if row['paused'] or row['rank_state'] == 'budget':
+        note += '写作预算不足，部分内容已暂停。'
+    return dict({k: row[k] for k in ('day','state','paper_state','published_at','total','completed')},
+                counts={k: row[k] for k in KINDS}, lead=row['title'] or '', notice=note)
 
 
 def _card(row):
     card = dict(row)
     card.update(json.loads(card.pop('meta')))
+    card['notice'] = '写作预算不足，暂时停在这里。' if card.pop('budget') else ''
     card.update(title=card.pop('title_zh') or card['original_title'], tags=json.loads(row['tags']),
                 saved=bool(row['saved']), featured=bool(row['featured']))
     if 'detail' in card:

@@ -26,7 +26,7 @@ def strict(name, schema):
 
 def paper_schema(locations=None):
     attribution = dict(basis=enum(*BASIS), quote=STRING, refs=array(dict(type='integer', minimum=1, maximum=24), 0, 5))
-    paragraph = obj(type=enum('paragraph'), text=STRING, **attribution)
+    paragraph = obj(type=enum('paragraph'), heading=STRING, text=STRING, **attribution)
     formula = obj(type=enum('formula'), latex=STRING, symbols=array(obj(symbol=STRING, meaning=STRING), 1, 40),
                   intuition=STRING, **attribution)
     slider = obj(name=enum('a','b'), label=STRING, min=NUMBER, max=NUMBER, step=NUMBER, value=NUMBER)
