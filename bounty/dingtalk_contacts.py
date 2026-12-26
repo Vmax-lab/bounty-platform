@@ -9,7 +9,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .db import connect
-from .dingtalk import _private
+from .config import read_private
 
 UNAVAILABLE = (OSError, ValueError, sqlite3.Error)
 
@@ -122,7 +122,7 @@ class Contacts:
                 try:
                     if not identity or not isinstance(data, bytes) or len(data) < 28:
                         raise ValueError
-                    cipher = AESGCM(_private(root / 'dingtalk.key', 32))
+                    cipher = AESGCM(read_private(root / 'dingtalk.key', 32))
                     mobile = cipher.decrypt(data[:12], data[12:], f'mission-dingtalk-mobile-v1:{uid}'.encode())
                     self.save(identity, mobile.decode('ascii'), migrating=True)
                     db.execute('DELETE FROM dingtalk_contacts WHERE user_id=?', (uid,))

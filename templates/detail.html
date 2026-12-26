@@ -79,7 +79,7 @@
   <nav class="trail" aria-label="任务归属">
     {% if trashed %}<a href="{{ url_for('archive.trash') }}">{{ icon('back') }}回收站</a>
     {% else %}
-    {% set archived = (expired or task.shelved_by) and not big %}
+    {% set archived = (expired or task.archived_by) and not big %}
     <a href="{{ url_for('archive.board') if archived else url_for('index') }}">{{ icon('back') }}{{ '归档任务' if archived else '发现' }}</a>
     <a href="{{ url_for('project', name=project_name or '', view='archive' if is_expired(big or task) else 'all') }}">{{ project_name or '未归入项目' }}</a>
     {% if big %}<a href="{{ url_for('detail', task_id=big.id) }}">{{ big.title }}</a>{% endif %}
@@ -90,7 +90,7 @@
   <section class="trash-banner panel" role="status">
     <div>
       <b>这个任务已移入回收站</b>
-      <small>其他人已看不到它；还剩 {{ trash_days_left }} 天将自动彻底清除，期间可以随时恢复。</small>
+      <small>还剩 {{ trash_days_left }} 天将自动彻底清除，期间可以随时恢复。</small>
     </div>
     <div class="trash-ops">
       <form method="post" action="{{ url_for('archive.restore_task', task_id=task.id) }}">{{ csrf() }}<button class="btn btn-line btn-sm">{{ icon('undo') }}恢复任务</button></form>
@@ -105,7 +105,7 @@
     {% if team %}{{ big_sea(task, pieces, members, 1180, 150, 72, link=true, cls='wide') }}{{ big_sea(task, pieces, members, 358, 118, 40, link=true, cls='narrow') }}
     {% else %}<div class="band-art">{{ poster(task.importance, task.id) }}</div>
     <div class="prize">{{ medal(key, 'anim', label='做完得「' ~ medals[key].name ~ '」') }}<span class="xp">{{ '每人 ' if many }}+{{ offer_xp(task) }} 经验</span></div>{% endif %}
-    <p class="eyebrow">{{ lock(task) }}{% if team %}大任务 · {% endif %}{{ states[task.status] }}{% if task.urgency == 'urgent' %} · 加急{% endif %}{% if trashed %} · 回收站{% elif expired and not big %} · 已归档{% endif %}{% if cold_days(task) %} · 等了 {{ cold_days(task) }} 天没人接，经验 +20%{% endif %}</p>
+    <p class="eyebrow">{{ lock(task) }}{% if team %}大任务 · {% endif %}{{ states[task.status] }}{% if task.urgency == 'urgent' %} · 加急{% endif %}{% if trashed %} · 回收站{% elif archived %} · 已归档{% endif %}{% if cold_days(task) %} · 等了 {{ cold_days(task) }} 天没人接，经验 +20%{% endif %}</p>
     <h1>{{ plain_title(task) }}</h1>
     {% if team %}
     <p>{{ task.brief or task.description|plain|truncate(80, true, '…') }}</p>
@@ -296,7 +296,7 @@
     {% if work.log %}{% call fold('log', '工作记录', work.log|length, 'AI 写的和长篇记录' if work.records else '谁在什么时候做了什么') %}
       {% set entries = work.log if request.args.get('all') else work.log[:20] %}
       <ol class="task-log">{% for event in entries %}
-        <li class="event-{{ event.kind }}"{% if event.kind not in ('accept', 'return') %} id="e{{ event.id }}"{% endif %}><time>{{ event.created_at|date }}</time><div><b>{{ event.name }}</b><em>{{ kinds.get(event.kind, event.kind) if event.kind != 'comment' else 'AI' if event.via == 'cli' else '记录' }}</em>{{ rich_body(event.body) }}</div></li>{% endfor %}
+        <li class="event-{{ event.kind }}"{% if event.kind not in ('accept', 'return') %} id="e{{ event.id }}"{% endif %}><time>{{ event.created_at|date }}</time><div><b>{% if event.via == 'admin' %}管理员{% endif %}{{ event.name }}</b><em>{{ kinds.get(event.kind, event.kind) if event.kind != 'comment' else 'AI' if event.via == 'cli' else '记录' }}</em>{{ rich_body(event.body) }}</div></li>{% endfor %}
       </ol>
       {% if work.log|length > entries|length %}<a class="btn btn-line btn-sm more-talk" href="{{ url_for('detail', task_id=task.id, view='log', all=1) }}#log">看全部 {{ work.log|length }} 条</a>{% endif %}
     {% endcall %}{% endif %}
@@ -361,10 +361,10 @@
       </form></details>
     {% endif %}
     {% if member and task.status == 'active' %}<form method="post" action="{{ url_for('task_action', task_id=task.id, action='leave') }}">{{ csrf() }}<button class="m-act">{{ icon('undo') }}退出这个{{ '大任务' if team else '任务' }}</button></form>{% endif %}
-    {% if owner %}
+    {% if owner or is_task_admin(g.user.id) %}
     {% if not big %}
-    <form method="post" action="{{ url_for('archive.shelf_task', task_id=task.id, away=not task.shelved_by) }}">{{ csrf() }}
-      <button class="m-act">{{ icon('undo' if task.shelved_by else 'archive') }}{{ '放回' if task.shelved_by else '收起' }}</button>
+    <form method="post" action="{{ url_for('archive.archive_task', task_id=task.id, archived=not task.archived_by) }}">{{ csrf() }}
+      <button class="m-act">{{ icon('undo' if task.archived_by else 'archive') }}{{ '取消归档' if task.archived_by else '归档' }}</button>
     </form>
     {% endif %}
     <details class="add-piece delete-box" id="delete"><summary>{{ icon('trash') }}删除任务</summary>

@@ -372,9 +372,10 @@ def build_parser():
     viewer_flags(edit, edit=True)
     edit.add_argument('--whole-project', action=argparse.BooleanOptionalAction, default=None, help='改大任务谁能看时，整个项目一起变；不说的话，项目里只有这一个大任务就一起变')
     edit.add_argument('--tag', dest='tags', action='append', help='可重复传入；会换掉原来的标签')
-    task.add_parser('shelve', help='收起大任务或独立任务，分工照常进行').add_argument('id', type=int)
-    task.add_parser('unshelve', help='放回手动收起的任务').add_argument('id', type=int)
-    task.add_parser('delete', help='发布者把任务移入回收站，7 天内可在网页上恢复').add_argument('id', type=int)
+    task.add_parser('archive', help='归档大任务或独立任务，分工照常进行').add_argument('id', type=int)
+    task.add_parser('unarchive', help='取消手动归档').add_argument('id', type=int)
+    task.add_parser('delete', help='发布人或任务管理员把任务移入回收站，7 天内可恢复').add_argument('id', type=int)
+    task.add_parser('restore', help='发布人或任务管理员从回收站恢复任务').add_argument('id', type=int)
     split = task.add_parser('split', help='从大任务拆出分工')
     split.add_argument('id', type=int)
     for name in ('title', 'tag', 'kind'):
@@ -914,7 +915,7 @@ def on_task(args, client):
         fields = ('title', 'brief', 'place', 'description', 'requirements', 'project', 'tags', 'private', 'viewers', 'whole_project')
         data.update({k: getattr(args, k) for k in fields if getattr(args, k) is not None})
         return client.call('PATCH', path, data)
-    if operation in ('shelve', 'unshelve'):
+    if operation in ('archive', 'unarchive', 'restore'):
         return client.call('POST', path + '/' + operation, {})
     if operation == 'delete':
         return client.call('DELETE', path)
@@ -1471,7 +1472,7 @@ def show(result, machine):
     elif isinstance(data, dict) and 'title' in data and 'deadline' in data:
         if data.get('reward'):
             print_reward(data['reward'])
-        print(f"#{data['id']}  {data['title']}  [{data['status']}]" + (' · 已收起' if data.get('is_shelved') else ''))
+        print(f"#{data['id']}  {data['title']}  [{data['status']}]" + (' · 已归档' if data.get('archived') else ''))
         print('截止：' + data['deadline'])
         people = '、'.join(person['name'] for person in data.get('members') or [])
         doing = '  在做：' + (people or '—')
@@ -1498,7 +1499,7 @@ def show(result, machine):
     elif isinstance(data, dict) and 'items' in data and all('title' in item for item in data['items']):
         for item in data['items']:
             if 'status' in item:
-                print(f"#{item['id']}  [{item['status']}]  {item['title']}" + (' · 已收起' if item.get('is_shelved') else ''))
+                print(f"#{item['id']}  [{item['status']}]  {item['title']}" + (' · 已归档' if item.get('archived') else ''))
             else:
                 print(f"话题 #{item['id']}  {item['title']}  {item['posts']} 条" + (f"，{item['unread']} 条新" if item['unread'] else ''))
         if data.get('next_offset') is not None:

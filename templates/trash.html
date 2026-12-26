@@ -14,7 +14,7 @@
     <div>
       <span class="label">回收站</span>
       <div class="bigrow"><b class="big num">{{ items|length }}</b><span>个已删除的任务</span></div>
-      <p class="muted" style="margin-top:6px">只有任务发布人能看到和恢复自己删除的任务；移入回收站满 {{ trash_days }} 天会自动彻底清除。</p>
+      <p class="muted" style="margin-top:6px">发布人和任务管理员可以恢复可见任务。移入回收站满 {{ trash_days }} 天会自动彻底清除。</p>
     </div>
     <div class="mine-actions">
       <a class="btn btn-line btn-sm" href="{{ url_for('archive.board', scope='mine') }}">{{ icon('archive') }}归档任务{% if archived_total %} ({{ archived_total }}){% endif %}</a>
@@ -30,7 +30,7 @@
         <div class="mrow-main">
           {% if task.kind == 'team' %}{{ big_tag('大任务') }}{% elif task.big_title %}{{ big_tag(task.big_title) }}{% endif %}
           <b>{{ task.title }}</b>
-          <p>删除于 {{ task.deleted_at|date }} · 原状态「{{ statuses.get(task.status, task.status) }}」{% if task.pieces_trashed %} · 含 {{ task.pieces_trashed }} 份分工{% endif %} · 剩余 {{ task.days_left }} 天自动清除</p>
+          <p>{% if task.deleted_name and task.deleted_by != task.owner_id %}管理员{{ task.deleted_name }} {% endif %}删除于 {{ task.deleted_at|date }} · 原状态「{{ statuses.get(task.status, task.status) }}」{% if task.pieces_trashed %} · 含 {{ task.pieces_trashed }} 份分工{% endif %} · 剩余 {{ task.days_left }} 天自动清除</p>
         </div>
       </a>
       <div class="trash-ops">

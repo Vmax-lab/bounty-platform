@@ -71,7 +71,7 @@ def board(db, viewer, name=None, *, picks=(), filtered=False, mode='all'):
     scope = "COALESCE(r.project,'')=:name" if name is not None else "(r.status='done' OR r.deadline>:ts)"
     rows = [dict(row) for row in db.execute(f'''SELECT t.id,t.title,t.brief,t.kind,t.parent_id,t.status,t.private AND NOT t.by_project private,
             t.project,t.place,t.owner_id,t.deadline,t.importance,t.urgency,t.created_at,t.cold,
-            r.project root_project,r.title big_title,r.owner_id lead,r.status root_status,u.name owner_name,r.shelved_by,
+            r.project root_project,r.title big_title,r.owner_id lead,r.status root_status,u.name owner_name,r.archived_by,
             (r.status<>'done' AND r.deadline<=:ts) archived,
             EXISTS(SELECT 1 FROM task_members m WHERE m.task_id=t.id AND m.user_id=:me) member,
             CASE WHEN t.status IN ('open','active') THEN {teams.can_take(viewer)} ELSE 0 END available
@@ -112,10 +112,10 @@ def board(db, viewer, name=None, *, picks=(), filtered=False, mode='all'):
         shown = []
         for branch in branches:
             root, tasks = branch['root'], branch['tasks']
-            # 收起只影响展示。项目人数、进度和待验收数仍按上面的全部任务计算。
-            if root and root['shelved_by'] is not None:
+            # 手动归档只影响展示。项目人数、进度和待验收数仍按上面的全部任务计算。
+            if root and root['archived_by'] is not None:
                 continue
-            tasks = [t for t in tasks if t['shelved_by'] is None]
+            tasks = [t for t in tasks if t['archived_by'] is None]
             active = [t for t in tasks if not t['retired']]
             if name is None and root and root['status'] == 'done':
                 continue

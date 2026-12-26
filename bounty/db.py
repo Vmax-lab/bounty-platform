@@ -492,8 +492,18 @@ def initialize(path):
             db.execute('ALTER TABLE tasks ADD COLUMN deleted_at TEXT')
         if 'deleted_by' not in task_columns:
             db.execute('ALTER TABLE tasks ADD COLUMN deleted_by INTEGER REFERENCES users(id)')
-        if 'shelved_by' not in task_columns:
-            db.execute('ALTER TABLE tasks ADD COLUMN shelved_by INTEGER REFERENCES users(id)')
+        if 'shelved_by' in task_columns:
+            if 'archived_by' not in task_columns:
+                db.execute('ALTER TABLE tasks RENAME COLUMN shelved_by TO archived_by')
+            else:
+                # 回退到上一版会补出旧列。只合入回退期间有操作的任务，其余保留原归档人。
+                db.execute("""UPDATE tasks SET archived_by=shelved_by WHERE shelved_by IS NOT NULL
+                              OR id IN (SELECT task_id FROM events WHERE kind='unshelve')""")
+                db.execute('ALTER TABLE tasks DROP COLUMN shelved_by')
+            db.execute("UPDATE events SET kind='archive',body='归档了任务。' WHERE kind='shelve'")
+            db.execute("UPDATE events SET kind='unarchive',body='取消了任务归档。' WHERE kind='unshelve'")
+        elif 'archived_by' not in task_columns:
+            db.execute('ALTER TABLE tasks ADD COLUMN archived_by INTEGER REFERENCES users(id)')
         db.execute('CREATE INDEX IF NOT EXISTS tasks_by_deleted ON tasks(deleted_at)')
         db.execute('CREATE INDEX IF NOT EXISTS events_by_task ON events(task_id)')
         if 'closed' not in {row['name'] for row in db.execute('PRAGMA table_info(docs)')}:   # 1：只给主负责人、写它的人和点了名的人

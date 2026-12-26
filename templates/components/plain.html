@@ -27,12 +27,14 @@
 
 {# 回收站里的「更多」：彻底删除收不回来，不和「恢复」并排放 #}
 {% macro purge_menu(task) -%}
+{% if task.owner_id == g.user.id %}
 <details class="row-more"><summary class="btn btn-line btn-sm" aria-label="更多：{{ plain_title(task) }}">更多{{ icon('down') }}</summary>
   <form class="row-menu" method="post" action="{{ url_for('archive.purge_task', task_id=task.id) }}">{{ csrf() }}<button>{{ icon('trash') }}<span>彻底删除<small>马上删，找不回来</small></span></button></form></details>
+{% endif %}
 {%- endmacro %}
 
 {# 一张任务海报：上面是这件事的构图（点＝半天、线＝一两天、面＝一周），下面一句话。首页「缺人手」、找任务和归档都用它 #}
-{% macro need_card(task, hide=false, i=0) -%}
+{% macro need_card(task, hide=false, i=0, in_archive=false) -%}
 {%- set left = due_label(task.deadline) -%}{%- set team = task.kind == 'team' -%}{%- set look = big_field(task) -%}{%- set key = medal_key(task) -%}
 <article class="need-card{{ ' done' if task.status == 'done' }}" data-task="{{ task.id }}" style="--c:{{ look.hue }};--on:{{ look.on }};--sun:{{ look.sun }};--i:{{ i }}" data-enter>
   <a class="cover" href="{{ url_for('detail', task_id=task.id) }}" aria-label="{{ plain_title(task) }}"></a>
@@ -42,9 +44,9 @@
   {{ medal(key, 'need-medal', label='做完得「' ~ medals[key].name ~ '」') }}
   <h3>{{ plain_title(task) }}</h3>
   <p class="need-of">{% if team %}大任务 · {{ task.people or 0 }} 人在做{% elif task.big_title %}{{ task.big_title|crumb }}{% elif task.project %}{{ task.project }}{% endif %}</p>
-  {% if task.shelved_name %}
-  <footer><span>已收起 · 操作人 {{ task.shelved_name }}</span>
-    {% if task.owner_id == g.user.id %}<form method="post" action="{{ url_for('archive.shelf_task', task_id=task.id, away=false) }}">{{ csrf() }}<button class="btn btn-line btn-sm">{{ icon('undo') }}放回</button></form>{% endif %}
+  {% if in_archive %}
+  <footer><span>{% if task.archived_by %}{{ task.archived_name }}归档{% else %}过期未完成{% endif %}</span>
+    {% if task.archived_by and (task.owner_id == g.user.id or is_task_admin(g.user.id)) %}<form method="post" action="{{ url_for('archive.archive_task', task_id=task.id, archived=false) }}">{{ csrf() }}<button class="btn btn-line btn-sm">{{ icon('undo') }}取消归档</button></form>{% endif %}
   </footer>
   {% else %}
   <footer>{{ ava(task.owner_name, task.owner_id) }}<span>{% if task.status == 'done' %}做完了{% elif task.status == 'review' %}等验收{% else %}{{ effort_labels[task.importance] }} · <span class="{{ 'soon' if left[1] }}">{{ '已过期' if task.overdue else left[0] }}</span>{% if not team and task.people %} · {{ task.people }} 人在做{% endif %}{% endif %}</span>
