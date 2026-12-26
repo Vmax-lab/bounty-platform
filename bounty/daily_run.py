@@ -209,33 +209,50 @@ def step(path, collector, config, channel, at=None):
     return daily_work.prepare_one(path, collector.read) or progress
 
 
-def _bulletin(db, day, origin):
+def _headline(raw, limit):
     from .dingtalk_tasks import _plain
+    # Only our own delimiters are Markdown. Never turn an external title into a mention or a link.
+    clean = re.sub(r'(?<=[一-鿿]),|,(?=[一-鿿])', '，', _plain(raw))
+    clean = re.sub(r'(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/\S*)?', '…', clean)
+    clean = re.sub(r'[\[\]()<>!#*_~|\\\x60&:$]', lambda m: chr(ord(m[0])+0xfee0), clean)
+    if len(clean) <= limit:
+        return clean
+    stop = max(clean.rfind(c, 0, limit) for c in '。！？')
+    return clean[:stop+1] if stop >= 6 else clean[:limit-1]+'…'
+
+
+def _bulletin(db, day, origin):
     issue = daily.issue(db, day)
     counts = issue['counts']
-    parts = [f'【結 YUI】实验室早报 · {day}']
+    heading = f'【結 YUI】实验室早报 · {day}'
+    parts = [heading]
+    rows = [dict(r) for r in db.execute("""SELECT id,kind,title_zh,summary,featured FROM daily_items
+        WHERE day=? AND brief_state='ready' ORDER BY featured DESC,score DESC,id""", (day,))]
+    selected = daily.picks(rows)
+    if len(selected) < 5:
+        selected += [row for row in rows if row not in selected][:5-len(selected)]
+    for row in selected:
+        title = _headline(row['title_zh'], 24)
+        summary = _headline(row['summary'], 38)
+        parts.append(f"[{title}]({origin}/daily/item/{row['id']})　{summary}")
+    parts.append(f"论文 {counts['paper']} 篇 · GitHub {counts['github']} 个 · 资讯 {counts['news']} 条")
+    notes = []
     if issue['paper_state'] == 'none':
-        parts.append('今天没有新论文。')
-    elif issue['paper_state'] == 'ready':
-        parts.append(f"论文 {counts['paper']} 篇")
-    else:
-        parts.append('论文还在补。')
-    parts.append(f"GitHub {counts['github']} 个 · 资讯 {counts['news']} 条")
-    rows = db.execute("""SELECT kind,title_zh,summary,featured FROM daily_items
-        WHERE day=? AND brief_state='ready' ORDER BY featured DESC,score DESC,id""", (day,)).fetchall()
-    if rows:
-        picks = daily.picks([dict(r) for r in rows], 3) or rows[:3]
-        for r in picks:
-            parts.append('· ' + _plain(r['title_zh'])[:60] + '  ' + _plain(r['summary'])[:65])
+        notes.append('今天没有新论文')
+    elif issue['paper_state'] != 'ready':
+        notes.append('论文还在补')
     if issue['state'] == 'partial':
-        parts.append('先看已整理的内容，余下的会补在本期。' if rows else '本期还在整理，稍后可在页面查看。')
+        notes.append('部分内容待补，请在网页查看进度')
     when = datetime.fromisoformat(day)
     if when.weekday() == 6 and db.execute("""SELECT 1 FROM daily_items WHERE kind='paper'
             AND day>=? AND day<? AND brief_state='ready' LIMIT 1""",
             ((when.date() - timedelta(days=6)).isoformat(), day)).fetchone():
-        parts.append('本期含一周论文回顾。')
-    parts.append(f'{origin}/daily/{day}')
-    return dict(msgtype='text', text=dict(content='\n'.join(parts)), at=dict(isAtAll=False, atMobiles=[]))
+        notes.append('本期含一周论文回顾')
+    if notes:
+        parts.append('，'.join(notes)+'。')
+    parts.append(f'[看完整早报]({origin}/daily/{day})')
+    return dict(msgtype='markdown', markdown=dict(title=heading, text='\n\n'.join(parts)),
+                at=dict(isAtAll=False, atMobiles=[]))
 
 
 def deliver(channel):

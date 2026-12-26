@@ -121,6 +121,51 @@ class Pages(Fixture):
         self.assertEqual(response.status_code, 401)
         self.assertNotIn('Sparse view', response.text)
 
+    def test_daily_teaser_is_single_query_private_and_only_published(self):
+        from flask import g
+        teaser = self.app.jinja_env.globals['daily_teaser']
+        daily.ingest(self.path, DAY, [paper(),dict(paper(2),kind='github',url='https://example.org/kit')])
+        daily.ingest(self.path, '2026-12-26', [paper(3)])
+        with self.app.test_request_context():
+            g.user = dict(id=1)
+            self.assertIsNone(teaser())
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_issues SET state='partial',published_at='issued' WHERE day=?", (DAY,))
+            db.execute("""UPDATE daily_items SET brief_state='ready',featured=1,title_zh='重建',score=id
+                          WHERE day=?""", (DAY,))
+            db.execute("UPDATE daily_items SET title_zh='项目' WHERE kind='github'")
+        with self.app.test_request_context(), patch('bounty.daily_pages.connect') as link:
+            self.assertIsNone(teaser())
+            g.user = dict(id=1)
+            self.app.config['DAILY_ENABLED'] = False
+            self.assertIsNone(teaser())
+            link.assert_not_called()
+            self.app.config['DAILY_ENABLED'] = True
+        with self.app.test_request_context(), connect(self.path) as db, patch(
+                'bounty.daily_pages.connect') as link:
+            g.user = dict(id=1)
+            link.return_value.__enter__.return_value = db
+            queries = []
+            db.set_trace_callback(queries.append)
+            self.assertEqual(teaser(),dict(day=DAY,state='partial',counts=dict(paper=1,github=1,news=0),
+                                           title='重建',tags=['三维重建'],kind='paper'))
+            self.assertEqual(teaser()['day'], DAY)
+            self.assertEqual(len(queries), 1)
+        page = self.client.get('/daily/'+DAY+'?format=json').json['data']
+        self.assertEqual(page['issue']['lead'], page['picks'][0]['title'])
+        self.assertEqual(self.client.get('/daily/2026-12-26?format=json').json['data']['issue']['lead'], '')
+        with self.app.test_request_context(), patch('bounty.daily_pages.connect',side_effect=sqlite3.Error) as link:
+            g.user = dict(id=1)
+            self.assertIsNone(teaser())
+            self.assertIsNone(teaser())
+            link.assert_called_once()
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_issues SET state='partial',published_at='issued' WHERE day='2026-12-26'")
+        with self.app.test_request_context():
+            g.user = dict(id=2)
+            self.assertEqual(teaser()['title'],'')
+            self.assertEqual(teaser()['tags'],[])
+
     def test_template_contract_has_escaped_titles_and_no_body(self):
         from jinja2 import DictLoader
         daily.ingest(self.path, DAY, [dict(paper(), title='<b>原题</b>', text='raw body must not be rendered')])

@@ -154,16 +154,38 @@ def ingest(path, day, items):
     return ids
 
 
+def _summary(db, day=None):
+    # This is also the home-page lookup. One consistent SELECT, no source material or personal saves.
+    target = "published_at IS NOT NULL ORDER BY day DESC LIMIT 1" if day is None else "day=?"
+    return db.execute(f"""WITH edition AS (
+            SELECT day,state,paper_state,notice,published_at FROM daily_issues WHERE {target}
+        ), lead AS (
+            SELECT coalesce(nullif(title_zh,''),original_title) AS title,tags,kind FROM daily_items
+            WHERE day=(SELECT day FROM edition) AND featured=1 AND brief_state='ready'
+            ORDER BY CASE kind WHEN 'paper' THEN 0 WHEN 'github' THEN 1 ELSE 2 END,score DESC,id LIMIT 1
+        ) SELECT e.*,l.title,l.tags,l.kind,count(i.id) AS total,count(CASE WHEN i.brief_state='ready' THEN 1 END) completed,
+            count(CASE WHEN i.kind='paper' THEN 1 END) paper,count(CASE WHEN i.kind='github' THEN 1 END) github,
+            count(CASE WHEN i.kind='news' THEN 1 END) news
+            FROM edition e LEFT JOIN lead l ON 1 LEFT JOIN daily_items i ON i.day=e.day GROUP BY e.day""",
+                      () if day is None else (day,)).fetchone()
+
+
+def teaser(db):
+    row = _summary(db)
+    if row:
+        return dict(day=row['day'], state=row['state'], counts={k: row[k] for k in KINDS},
+                    title=row['title'] or '', tags=json.loads(row['tags'] or '[]'), kind=row['kind'] or '')
+
+
 def issue(db, day):
-    row = db.execute('SELECT day,state,paper_state,notice,published_at FROM daily_issues WHERE day=?', (day,)).fetchone()
-    if not row and day != today():
+    row = _summary(db, day)
+    if not row:
+        if day == today():
+            return dict(day=day, state='waiting', paper_state='waiting', notice='', published_at=None,
+                        counts=dict.fromkeys(KINDS, 0), total=0, completed=0, lead='')
         return None
-    result = dict(row) if row else dict(day=day, state='waiting', paper_state='waiting', notice='', published_at=None)
-    counts, completed = dict.fromkeys(KINDS, 0), 0
-    for kind, n, done in db.execute("""SELECT kind,count(*),sum(brief_state='ready')
-                                     FROM daily_items WHERE day=? GROUP BY kind""", (day,)):
-        counts[kind], completed = n, completed + done
-    return dict(result, counts=counts, total=sum(counts.values()), completed=completed)
+    return dict({k: row[k] for k in ('day','state','paper_state','notice','published_at','total','completed')},
+                counts={k: row[k] for k in KINDS}, lead=row['title'] or '')
 
 
 def _card(row):

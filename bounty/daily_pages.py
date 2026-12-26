@@ -22,6 +22,19 @@ def install(app):
     path = app.config['DATABASE']
     page = Blueprint('daily', __name__, url_prefix='/daily')
 
+    @app.template_global()
+    def daily_teaser():
+        if not app.config['DAILY_ENABLED'] or not g.get('user'):
+            return None
+        if 'daily_teaser' not in g:
+            try:
+                with connect(path) as db:
+                    g.daily_teaser = daily.teaser(db)
+            except Exception:
+                # An optional headline must not take unrelated pages down.
+                g.daily_teaser = None
+        return g.daily_teaser
+
     @page.before_request
     def member():
         if not app.config['DAILY_ENABLED']:

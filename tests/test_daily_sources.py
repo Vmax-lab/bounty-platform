@@ -307,11 +307,53 @@ class Publication(Fixture):
         self.assertEqual(len(self.sent), 1)
         message = self.sent[0]
         self.assertEqual(message['at'], dict(isAtAll=False, atMobiles=[]))
-        text = message['text']['content']
+        text = message['markdown']['text']
         self.assertNotIn('@', text)
         self.assertIn('一篇论文', text)
         self.assertIn('/daily/' + DAY, text)
         self.assertNotIn('成员甲', text)
+
+    def test_five_headlines_plain_language_with_only_site_links(self):
+        items = [
+            ('paper','少量视角也能校准相机','联合调整位姿与外观，减轻杯沿重影。'),
+            ('paper','给机器人补一段触觉','夹爪打滑时用接触信号修正力度。'),
+            ('github','一键检查标定误差','开源工具把偏差最大的视角标在图上。'),
+            ('github','离线回放抓取轨迹','用同一段轨迹比较不同控制器。'),
+            ('news','抓取评测开放原始记录','可按遮挡程度重看失败案例。'),
+            ('news','第六条','在网页查看。')]
+        daily.ingest(self.path,DAY,[dict(kind=k,title=t,url='https://example.org/demo/'+str(i))
+                                    for i,(k,t,_) in enumerate(items)])
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_issues SET state='published',paper_state='ready'")
+            db.executemany("""UPDATE daily_items SET title_zh=?,summary=?,score=100-id,
+                              featured=1,brief_state='ready' WHERE id=?""",
+                           [(t,s,i) for i,(_,t,s) in enumerate(items,1)])
+            msg = run._bulletin(db, DAY, self.channel.origin)
+            self.assertEqual(msg['msgtype'], 'markdown')
+            self.assertEqual(msg['at'], dict(isAtAll=False,atMobiles=[]))
+            self.assertEqual(msg['markdown']['text'], """【結 YUI】实验室早报 · 2026-12-25
+
+[少量视角也能校准相机](https://example.org/daily/item/1)　联合调整位姿与外观，减轻杯沿重影。
+
+[一键检查标定误差](https://example.org/daily/item/3)　开源工具把偏差最大的视角标在图上。
+
+[抓取评测开放原始记录](https://example.org/daily/item/5)　可按遮挡程度重看失败案例。
+
+[给机器人补一段触觉](https://example.org/daily/item/2)　夹爪打滑时用接触信号修正力度。
+
+[离线回放抓取轨迹](https://example.org/daily/item/4)　用同一段轨迹比较不同控制器。
+
+论文 2 篇 · GitHub 2 个 · 资讯 2 条
+
+[看完整早报](https://example.org/daily/2026-12-25)""")
+            db.execute("""UPDATE daily_items SET featured=0,title_zh='](https://invalid.example/) [@全体]',
+                       summary='![label](data:bad) <u> ## @成员'""")
+            db.execute("UPDATE daily_issues SET state='partial',paper_state='failed'")
+            text = run._bulletin(db, DAY, self.channel.origin)['markdown']['text']
+            self.assertEqual(text.count(']('),6)
+            for bad in ('invalid.example','@','data:','<u>','!['):
+                self.assertNotIn(bad,text)
+            self.assertIn('补',text)
 
     def test_partial_at_eleven_continues_without_second_post(self):
         self.service.papers.side_effect = OSError('fake')
@@ -358,7 +400,7 @@ class Publication(Fixture):
         self.now += timedelta(minutes=2)
         self.make_channel().tick()
         self.assertEqual(len(self.sent), 1)
-        self.assertIn('没有新论文', self.sent[0]['text']['content'])
+        self.assertIn('没有新论文', self.sent[0]['markdown']['text'])
 
     def test_daily_error_does_not_block_task_dispatcher(self):
         self.channel.daily = Mock(side_effect=ValueError('synthetic'))
