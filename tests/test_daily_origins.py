@@ -42,7 +42,7 @@ class Sources(Fixture):
             with patch.object(collector,'_read',return_value=raw) as read:
                 rows = collector.headlines(source,now)
             host,path = read.call_args.args
-            self.assertEqual(host,'huggingface.co')
+            self.assertEqual(host,'hf-mirror.com')
             self.assertTrue(path.startswith('/api/'+kind+'?author=google&'))
             self.assertEqual(len(rows),1)
             url = 'https://huggingface.co/'+prefix+'google/test-model'
@@ -50,7 +50,7 @@ class Sources(Fixture):
             get = Mock(return_value=b'Valid training and evaluation details. '*14)
             evidence = Evidence(POLICY,get=get,sleep=lambda _:None)
             evidence.supplement(rows[0])
-            self.assertEqual(get.call_args.args[:2],('huggingface.co','/'+prefix+'google/test-model/raw/main/README.md'))
+            self.assertEqual(get.call_args.args[:2],('hf-mirror.com','/'+prefix+'google/test-model/raw/main/README.md'))
             self.assertIn('Valid training',rows[0]['text'])
             for bad in (url.replace('google/','other/'),url.replace('huggingface.co','openai.com')):
                 with self.assertRaises(ValueError):

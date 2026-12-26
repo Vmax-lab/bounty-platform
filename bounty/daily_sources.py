@@ -4,8 +4,10 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 import http.client
 import json
+import math
 import re
 import time
+import zlib
 from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
 
@@ -19,7 +21,8 @@ TOPICS = ('robotics', 'embodied-ai', 'vision-language-action', 'world-model', '3
 PUBLISHERS = ('openai','google','meta-llama','facebook','Qwen','deepseek-ai','nvidia','allenai')
 RELEASES = {f'{org} {kind}':(org,kind) for org in PUBLISHERS for kind in ('models','datasets')}
 NEWS = (*BLOGS, 'HF Papers', *(f'HF-{i}' for i in range(1,14)), *RELEASES)
-HOSTS = {'arxiv.org', 'api.github.com', 'hn.algolia.com', 'hf-mirror.com', 'api.openalex.org',
+HF_MIRROR = 'hf-mirror.com'
+HOSTS = {'arxiv.org', 'api.github.com', 'hn.algolia.com', HF_MIRROR, 'api.openalex.org',
          'huggingface.co', *BLOG_HOSTS}
 PAPER = re.compile(r'\d{4}\.\d{4,5}')
 REPO = re.compile(r'[A-Za-z0-9][-A-Za-z0-9]{0,38}/[A-Za-z0-9_.-]{1,100}')
@@ -326,6 +329,8 @@ def news(raw, source, now):
     rows = []
 
     def add(title, abstract, url, at, extra=None):
+        if source == 'Hugging Face' and url and url.startswith(f'https://{HF_MIRROR}/blog/'):
+            url = 'https://huggingface.co' + url.removeprefix(f'https://{HF_MIRROR}')
         stamp, url = _stamp(at), public_url(url)
         title = as_text(title or '', 260)
         if not title or not url or not stamp or not floor <= stamp <= now:
@@ -390,10 +395,31 @@ class Backoff(OSError):
     """Don't hold up other sources while one origin is rate limited."""
 
 
+class _SearchLimit(Backoff):
+    """GitHub supplied neither an explicit pause nor an exhausted search quota reset."""
+
+
+def _limited(reply, search):
+    retry = (reply.getheader('Retry-After') or '').strip()
+    delay = None
+    if re.fullmatch(r'[0-9]{1,10}', retry):
+        delay = int(retry)
+    elif retry and (stamp := _stamp(retry)):
+        delay = stamp.timestamp() - time.time()
+    if not search:
+        return Backoff(max(60, delay if delay is not None else 600))
+    if delay is not None:
+        return Backoff(max(1, math.ceil(delay)))
+    reset = (reply.getheader('X-RateLimit-Reset') or '').strip()
+    if (reply.getheader('X-RateLimit-Remaining') or '').strip() == '0' and re.fullmatch(r'[0-9]{1,10}', reset):
+        return Backoff(max(1, math.ceil(int(reset) - time.time())))
+    return _SearchLimit(60)
+
+
 def _get(host, path, limit):
     if host not in HOSTS or not path.startswith('/') or path.startswith('//'):
         raise ValueError('unknown feed')
-    headers = {'User-Agent': 'MissionDaily/1.0', 'Accept-Encoding': 'identity'}
+    headers = {'User-Agent': 'MissionDaily/1.0', 'Accept-Encoding': 'gzip, identity'}
     if host == 'api.github.com' and path.endswith('/readme'):
         headers['Accept'] = 'application/vnd.github.raw+json'
     connection = http.client.HTTPSConnection(host, timeout=8)
@@ -403,22 +429,33 @@ def _get(host, path, limit):
         if reply.status==404 and host=='arxiv.org' and path.startswith('/html/'):
             raise MissingHTML()
         if reply.status in (403, 429, 503):
-            retry = reply.getheader('Retry-After') or ''
-            stamp = _stamp(retry)
-            pause = int(retry) if retry.isdigit() and len(retry) < 10 else stamp.timestamp() - time.time() if stamp else 600
-            raise Backoff(max(60, pause))
-        if reply.status != 200 or reply.getheader('Content-Encoding', 'identity') != 'identity':
+            raise _limited(reply, host == 'api.github.com' and path.startswith('/search/'))
+        encoding = reply.getheader('Content-Encoding', 'identity').strip().lower()
+        if reply.status != 200 or encoding not in ('identity', 'gzip'):
             raise OSError('source unavailable')
-        body = bytearray()
+        decoder = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == 'gzip' else None
+        body, received = bytearray(), 0
         started = time.monotonic()
         while chunk := reply.read1(65536):
+            received += len(chunk)
+            if received > limit:
+                raise OSError('source budget exceeded')
+            if decoder:
+                # A single small chunk may expand beyond the entire budget. Never inflate it first.
+                chunk = decoder.decompress(chunk, limit - len(body) + 1)
+                if decoder.unused_data or decoder.unconsumed_tail:
+                    raise OSError('invalid or oversized gzip response')
             body.extend(chunk)
             # Allow for a shared 5 Mbit/s link at one quarter throughput. Only bytes
             # received buy time. Keep a hard ceiling even for the mini's larger PDFs.
-            budget = min(90, 15 + len(body) / 156_250)
+            budget = min(90, 15 + received / 156_250)
             if len(body) > limit or time.monotonic() - started > budget:
                 raise OSError('source budget exceeded')
+        if decoder and not decoder.eof:
+            raise OSError('incomplete gzip response')
         return bytes(body)
+    except zlib.error as exc:
+        raise OSError('invalid gzip response') from exc
     finally:
         connection.close()
 
@@ -435,6 +472,7 @@ def record(db, name, values):
 class Collector:
     def __init__(self, path, get=_get):
         self.path, self.get = path, get
+        self._recent = {}
 
     def _read(self, host, path, limit=2_000_000):
         # Both listings and articles use the same persistent clock, even after a worker restart.
@@ -452,7 +490,11 @@ class Collector:
                 if wait <= 0:
                     if github:
                         history.append(now)
-                    record(db, host, dict(after=now + gap, reads=history))
+                    # A successful search clears its streak. Local waits and other APIs do not.
+                    if search:
+                        last_delay = slot.pop('search_delay', 0)
+                    slot.update(after=now + gap, reads=history)
+                    record(db, host, slot)
                     break
             if wait > 7:
                 raise Backoff(wait)
@@ -462,9 +504,12 @@ class Collector:
         except Backoff as exc:
             with connect(self.path, write=True) as db:
                 slot = previous(db, host)
-                slot['after'] = max(slot['after'], time.time() + exc.args[0])
+                delay = exc.args[0]
+                if search and isinstance(exc, _SearchLimit):
+                    delay = slot['search_delay'] = min(3600, max(delay, 2 * last_delay))
+                slot['after'] = max(slot['after'], time.time() + delay)
                 record(db, host, slot)
-            raise
+            raise Backoff(delay) from exc
 
     def read(self, kind, key):
         try:
@@ -505,12 +550,17 @@ class Collector:
         start = (now - timedelta(days=14)).date().isoformat()
         q = f'topic:{topic} created:>={start} archived:false fork:false stars:>=3'
         params = urlencode(dict(q=q, sort='stars', order='desc', per_page=100))
-        data = self._read('api.github.com', '/search/repositories?' + params)
-        rows, observations = repositories(data, now, stars)
+        # Don't spend the next search slot repeating a completed half of this topic.
+        cached = self._recent.get(topic)
+        if cached is None or cached[0] != start:
+            data = self._read('api.github.com', '/search/repositories?' + params)
+            self._recent[topic] = start, *repositories(data, now, stars)
+        _, rows, observations = self._recent[topic]
         # The second search catches existing projects taking off. Old totals alone are never a signal.
         active = f'topic:{topic} created:<{start} pushed:>={start} archived:false fork:false stars:>=3'
         params = urlencode(dict(q=active, sort='stars', order='desc', per_page=100))
         older, seen = repositories(self._read('api.github.com','/search/repositories?'+params),now,stars)
+        self._recent.pop(topic)
         observations.update(seen)
         fast = {r['title'].lower():r for r in rows+older if r['stars_per_day']>=5 and (
             r['growth_basis']=='observed' or _stamp(r['published_at']).date().isoformat()>=start)}
@@ -520,7 +570,7 @@ class Collector:
         if source in RELEASES:
             publisher, kind = RELEASES[source]
             params = urlencode(dict(author=publisher,sort='createdAt',direction=-1,limit=32))
-            return releases(self._read('huggingface.co',f'/api/{kind}?'+params),source,now)
+            return releases(self._read(HF_MIRROR,f'/api/{kind}?'+params),source,now)
         if source == 'HF Papers' or source.startswith('HF-'):
             offset = 0 if source=='HF Papers' else int(source[3:])
             when = (now-timedelta(days=offset)).date()
@@ -530,7 +580,7 @@ class Collector:
             except Backoff:
                 raise
             except OSError:
-                data = self._read('hf-mirror.com',path,4_000_000)
+                data = self._read(HF_MIRROR,path,4_000_000)
             candidates = news(data,'HF Papers',now)
             return [dict(r,kind='paper',recent=True,tags=_tags(r['title']+' '+r['abstract'],False))
                     for r in candidates if r['hf_upvotes']>=10 or r['code_urls'] or r['has_project_page']]
@@ -541,4 +591,6 @@ class Collector:
             host, path = 'hn.algolia.com', '/api/v1/search?' + params
         else:
             host, path = BLOGS[source]
+            if host == 'huggingface.co':
+                host = HF_MIRROR
         return news(self._read(host, path, 4_000_000), source, now)

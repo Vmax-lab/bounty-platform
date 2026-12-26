@@ -1,6 +1,7 @@
 """A single, serial reader in the existing worker, started on the first request after fork."""
 from datetime import datetime, time as wall_time, timedelta
 import json
+import math
 from pathlib import Path
 import re
 from http.client import HTTPException
@@ -154,7 +155,7 @@ def _sources(path, day, closed):
 
 
 def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
-    from .daily_sources import previous, record
+    from .daily_sources import Backoff, previous, record
     now = int(at.timestamp())
     for key, feed in feeds.items():
         if feed['state'] == 'ready' or feed.get('after', 0) > now:
@@ -167,6 +168,7 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
             continue
         day, skip = feed['day'], feed.get('skip', 0)
         stars = None
+        delay = 600
         try:
             if kind == 'paper':
                 rows, skip = collector.papers(name, day, skip)
@@ -180,11 +182,17 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 daily.ingest(path, day, rows)
             state = 'waiting' if rows is None else 'paging' if skip else 'ready'
             feed['skip'] = skip
+            if state == 'paging':
+                delay = 0
+            elif state == 'waiting' and at < anchor + timedelta(minutes=45):
+                delay = 45
+        except Backoff as exc:
+            state = 'failed'
+            if kind == 'github':
+                delay = max(1, math.ceil(exc.args[0]))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError,
                 RecursionError, HTTPException, ParseError):
             state = 'failed'
-        # A stale listing is not a holiday. Retry the source without blocking the others.
-        delay = 0 if state == 'paging' else 45 if state == 'waiting' and at < anchor + timedelta(minutes=45) else 600
         feed.update(state=state, after=now + delay)
         with connect(path, write=True) as db:
             record(db, key, feed)
