@@ -104,6 +104,13 @@ class CentralAccounts(TeamAccounts):
         CentralAccounts.check_fresh(db)
         return db.execute('SELECT i.* ' + _GRANTED + ' AND a.id=?', (time.time(), user_id)).fetchone()
 
+    def notice_members(self):
+        """Only the fresh directory can authorize a mention. Do not provision local profiles here."""
+        with self.connection() as directory:
+            directory.execute('BEGIN')
+            self.check_fresh(directory)
+            return directory.execute('SELECT a.id,a.name,a.username ' + _GRANTED, (time.time(),)).fetchall()
+
     def roster(self, db):
         """Provision only current members. Never relink by name or delete historical owners."""
         with self.connection() as directory:
@@ -250,6 +257,9 @@ def install(app, accounts_path, config_path):
     app.extensions['team_accounts'] = accounts
     app.extensions['mission_roster'] = accounts.roster
     _profiles(app.config['DATABASE'])
+    if not app.testing:
+        from . import dingtalk_tasks
+        dingtalk_tasks.install(app, origin, accounts.notice_members)
     oauth = OAuth(app)
     client = oauth.register('central', client_id=config['clientId'], client_secret=config['clientSecret'],
         server_metadata_url=issuer+'/.well-known/openid-configuration',
@@ -302,6 +312,9 @@ def install(app, accounts_path, config_path):
     @app.errorhandler(403)
     @app.errorhandler(503)
     def account_error(error):
+        if error.code == 503 and request.endpoint in ('my_dingtalk', 'mission_api.my_dingtalk'):
+            from .api import failure
+            return failure('temporarily_unavailable', '暂时无法确认账号状态，请稍后重试。', 503)
         if request.blueprint == 'mission_api':
             from .api import http_error
             return http_error(error)

@@ -1190,7 +1190,7 @@ def create_app(config=None):
     @app.errorhandler(404)
     @app.errorhandler(413)
     def error_page(error):
-        if request.path.startswith('/api/v1/'):
+        if request.path.startswith('/api/v1/') or request.endpoint == 'my_dingtalk':
             return jsonify(ok=False, error=dict(code='http_error', message=error.description)), error.code
         return render_template('error.html', error=error), error.code
 

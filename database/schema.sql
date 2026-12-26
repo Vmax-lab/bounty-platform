@@ -41,6 +41,17 @@ CREATE TABLE IF NOT EXISTS events (
  user_id INTEGER NOT NULL REFERENCES users(id), kind TEXT NOT NULL,
  body TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS dingtalk_contacts (
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, mobile BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dingtalk_events (
+ task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL, event_id INTEGER NOT NULL, actor INTEGER NOT NULL, recipients TEXT NOT NULL,
+ state TEXT NOT NULL, created_at INTEGER NOT NULL, due INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(task_id,kind,event_id)
+);
+CREATE INDEX IF NOT EXISTS dingtalk_outbox ON dingtalk_events(due) WHERE state='queued';
+CREATE TABLE IF NOT EXISTS dingtalk_pause (id INTEGER PRIMARY KEY, until_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS honors (
  task_id INTEGER NOT NULL REFERENCES tasks(id),
  user_id INTEGER NOT NULL REFERENCES users(id),
