@@ -6,11 +6,12 @@ import time
 from . import daily, daily_digest
 from .daily_copy import _text
 from .daily_evidence import FAILURES, PROJECT, technical
-from .daily_sources import Backoff
+from .daily_sources import Backoff, MissingHTML
+from .daily_text import pdf_prose
 from .db import connect
 
-LIMITS = {'screen': 36, 'compare': 40, 'review': 1, 'decide': 120, 'edit': 1}
-PENDING = "stage IN ('screen','compare','review','decide','edit')"
+LIMITS = {'screen': 36, 'compare': 40, 'review': 1, 'pdf': 1, 'decide': 120, 'edit': 1}
+PENDING = "stage IN ('screen','compare','review','pdf','decide','edit')"
 MATERIAL = "stage IN ('source','read')"
 
 
@@ -74,6 +75,8 @@ def prepare(path, collector):
                 info['code_urls'] = item['code_urls']
             elif item['kind']=='github':
                 info['files'] = item['files']
+    except MissingHTML:
+        stage = 'pdf'
     except Backoff as pause:
         # A public quota is not a missing article. Defer once for the actual retry window.
         if row['tries']<1:
@@ -85,7 +88,7 @@ def prepare(path, collector):
             stage, delay, tries = row['stage'], int(time.time())+60, 1
         else:
             stage = 'failed'
-            info['reason'] = '未取得论文全文。' if item['kind']=='paper' else '未取得完整来源或代码目录。'
+            info['reason'] = '没拿到全文。' if item['kind']=='paper' else '未取得完整来源或代码目录。'
     state = 'failed' if stage=='failed' else 'rejected' if stage=='rejected' else 'queued'
     with connect(path,write=True) as db:
         db.execute("""UPDATE daily_items SET stage=?,brief_state=?,assessment=?,material=?,body=?,tries=?,due=?
@@ -98,6 +101,8 @@ def prepare(path, collector):
 def inputs(row):
     public = json.loads(row['meta'])
     notes = json.loads(row['assessment'])
+    if row['stage']=='pdf':
+        return dict(id=row['id'],kind=row['kind'],url=public['url'])
     if row['stage']=='decide':
         return daily_digest.ballot(row,notes)
     item = dict(id=row['id'],kind=row['kind'],title=row['original_title'],abstract=row['abstract'],
@@ -107,6 +112,8 @@ def inputs(row):
             item[name] = notes[name]
     if row['stage'] in ('review','edit'):
         item['text'] = row['body']
+        if notes.get('pdf'):
+            item['coverage'] = '仅依据 PDF 中可辨认的正文。已去掉疑似错位表格，不从表格猜测数字。'
         if row['stage']=='edit':
             item.update(review=notes['review'],grade=row['grade'],
                         evidence_notes=[notes['strength'],notes['doubt']])
@@ -127,7 +134,7 @@ def lease(db, now, ttl):
         AND (stage<>'decide' OR (d.final_window>0 AND NOT EXISTS(
             SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.stage='decide' AND x.brief_state='writing')
             AND (d.final_window=2 OR NOT EXISTS(SELECT 1 FROM daily_items x WHERE x.day=i.day
-             AND x.stage IN ('screen','compare','review','read','source')))))
+             AND x.stage IN ('screen','compare','review','pdf','read','source')))))
         ORDER BY i.day DESC,stage='edit' DESC,stage='decide' DESC,stage='compare' DESC,
                  stage='screen' DESC,review_order,i.id LIMIT 1""",(now,now,now)).fetchone()
     if not first:
@@ -154,7 +161,15 @@ def lease(db, now, ttl):
 def checked(row, phase, value, position):
     info = json.loads(row['assessment'])
     changes = dict(tries=0,due=0,brief_state='queued')
-    if phase=='review':
+    if phase=='pdf':
+        body = pdf_prose(value['text'])
+        if row['kind']!='paper' or not body:
+            info['reason'] = '没拿到全文，PDF 过短、乱码或无法提取。'
+            changes.update(stage='failed',brief_state='failed')
+        else:
+            info['pdf'] = True
+            changes.update(stage='review',material='full',body=body)
+    elif phase=='review':
         info.update(daily_digest.examine(inputs(row),value['manuscript']))
         if info['defect']!='无':
             info['reason'] = info['doubt']['reason']
@@ -163,7 +178,7 @@ def checked(row, phase, value, position):
             changes.update(stage='decide')
     elif phase=='edit':
         raw = dict(value['manuscript'],review=info['review'])
-        result = daily_digest.assess(inputs(row),raw,daily_digest.POLICY,verdict=row['grade'])
+        result = daily_digest.assess(inputs(row),raw,daily_digest.POLICY,verdict=row['grade'],named=True)
         changes.update(stage='selected',brief_state='ready',title_zh=result['title_zh'],tags=daily.encode(result['tags']),
                        score=None,summary=result['summary'],brief_json=daily.encode(result['brief']),
                        library_state='pending' if row['kind']!='news' else '')

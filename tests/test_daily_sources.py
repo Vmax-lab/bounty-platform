@@ -291,7 +291,7 @@ class Publication(Fixture):
                 row = job['items'][0]
                 item = review(row['kind'])
                 if row['kind']=='paper':
-                    item['title_zh'] = '一篇论文 @所有人'
+                    item['title_zh'] = '一篇论文：提高成功率 @所有人'
                 payload = [dict(id=row['id'],manuscript=item)]
             else:
                 self.assertIn(job['phase'],('compare','screen'))

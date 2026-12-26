@@ -118,7 +118,8 @@ def _retry(db, row, phase, now, transient=False, budget=''):
     if failed:
         if phase=='brief' and row['stage']!='legacy':
             info = json.loads(row['assessment'])
-            info['reason'] = '写作预算不足。' if budget else '未能完成审稿。'
+            info['reason'] = ('没拿到全文，PDF 取回失败。' if row['stage']=='pdf'
+                              else '写作预算不足。' if budget else '未能完成审稿。')
             updates.update(stage='failed',assessment=encode(info))
         updates.update(tries=0,budget=budget,requested_by=None)
         if row['stage']!='selected':
@@ -148,7 +149,10 @@ def _expire(db, now):
 
 def _input(row, detail):
     meta = json.loads(row['meta'])
-    return dict(id=row['id'], kind=row['kind'], title=row['original_title'], abstract=row['abstract'],
+    coverage = {}
+    if detail and json.loads(row['assessment']).get('pdf'):
+        coverage['coverage'] = '仅依据 PDF 可辨正文，略去疑似错位表格。'
+    return dict(id=row['id'], kind=row['kind'], title=row['original_title'], abstract=row['abstract'],**coverage,
                 tags=json.loads(row['tags']), text=row['body'] if detail else '',
                 material=row['material'] if detail else 'abstract', featured=bool(row['featured']),
                 on_demand=bool(row['on_demand']) if detail else False,

@@ -106,7 +106,7 @@ def check_review(row, raw):
     return reviews, omitted, source, numbers
 
 
-def assess(row, raw, policy, *, verdict=None):
+def assess(row, raw, policy, *, verdict=None, named=False):
     """The last comparison decides. Old sample replays without a verdict keep the original threshold."""
     kind = row['kind']
     reviews, omitted, source, numbers = check_review(row, raw)
@@ -122,7 +122,15 @@ def assess(row, raw, policy, *, verdict=None):
         return dict(audit, reason=min(reviews, key=lambda x:x['score'])['reason'])
     title = _sentence(raw['title_zh'], 80, numbers)
     if verdict is not None:
-        _grounded(title, _numbers(raw['cells']['one']['quote']))
+        conclusion = title
+        if named:
+            name, _, conclusion = title.partition('：')
+            if (not name.strip() or not conclusion.strip() or '：' in conclusion
+                    or any(x in title for x in ('机器人团队','建图者','视频评测者'))):
+                raise ValueError('请按名字加全角冒号和主要结论写标题。')
+            if raw['cells']['one']['text'].strip('。 ') in (title.strip('。 '),conclusion.strip('。 ')):
+                raise ValueError('一句话请补充条件或代价，避免重复标题。')
+        _grounded(conclusion, _numbers(raw['cells']['one']['quote']))
     tags = [_sentence(v, 20, numbers, False) for v in raw['tags']]
     if not 1 <= len(tags) <= 4:
         raise ValueError('请给出方向。')
@@ -143,6 +151,8 @@ def assess(row, raw, policy, *, verdict=None):
             omitted += 1
             basis, text, quote = 'uncertain', '未能核实。', ''
         cells.append(dict(key=key, label=label, text=text, basis=basis, quote=quote))
+    if named and _numbers(conclusion) and not cells[0]['quote']:
+        raise ValueError('标题数字要有一句话中的原句支持。')
     flow = chart = None
     if kind != 'news':
         f = raw['flow']

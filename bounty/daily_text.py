@@ -98,3 +98,28 @@ def excerpt(text, limit):
     for i in range(len(rows)):
         amounts[i] += min(sizes[i]-amounts[i], available-sum(amounts))
     return '\n[…]\n'.join(_clip(row, n) for row,n in zip(rows,amounts) if n)
+
+
+def pdf_prose(text):
+    """Keep intact sentences, never reconstruct a broken column or infer a missing table label."""
+    if not isinstance(text,str) or len(text)<1500 or len(text)>524288:
+        return ''
+    if sum(c=='\ufffd' or ord(c)<32 and c not in '\n\t\r\f' or '\ue000'<=c<='\uf8ff' for c in text)>len(text)//200:
+        return ''
+    lines = []
+    for raw in text.splitlines():
+        line = ' '.join(raw.split())
+        words = re.findall(r'[a-zA-Z]{2,}',line)
+        numeric = re.findall(r'\d+(?:[.,]\d+)?',line)
+        if line and (re.search(r'(?i)^table\s+[\dIVX]+',line)
+                     or numeric and (re.search(r'\S(?:\t| {4,})\S',raw) or len(words)<3 or len(numeric)>len(words)//2)):
+            if lines and lines[-1]!='[…]':
+                lines.append('[…]')
+        elif line:
+            lines.append(line)
+    text = '\n'.join(lines)
+    if (len(text)<1500 or len(re.findall(r'\b[A-Za-z]{3,}\b',text))<150
+            or sum(c.isalpha() for c in text)<len(text)*0.5):
+        return ''
+    # The private POST has the same 128 KiB ceiling as every other client.
+    return excerpt(text,90000)

@@ -361,6 +361,10 @@ def news(raw, source, now):
     return rows
 
 
+class MissingHTML(OSError):
+    """Only a confirmed article 404 permits a bounded PDF read on the mini."""
+
+
 class Backoff(OSError):
     """Don't hold up other sources while one origin is rate limited."""
 
@@ -375,6 +379,8 @@ def _get(host, path, limit):
     try:
         connection.request('GET', path, headers=headers)
         reply = connection.getresponse()
+        if reply.status==404 and host=='arxiv.org' and path.startswith('/html/'):
+            raise MissingHTML()
         if reply.status in (403, 429, 503):
             retry = reply.getheader('Retry-After') or ''
             stamp = _stamp(retry)

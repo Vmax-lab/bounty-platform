@@ -18,7 +18,7 @@ DAY = '2026-12-25'
 
 
 def review(kind='paper', score=4):
-    data = dict(title_zh='联合训练可提高成功率', tags=['机器人'], review=[
+    data = dict(title_zh='联合训练：提高抓取成功率', tags=['机器人'], review=[
         dict(reason='有直接实验依据。', quote=QUOTE,score=score) for _ in range(5)],
         cells={k:dict(text='在对照实验中改进了抓取。',basis='claim',quote=QUOTE) for k,_,_ in CELLS[kind]})
     if kind!='news':

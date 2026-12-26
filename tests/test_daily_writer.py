@@ -63,13 +63,14 @@ class Editor(Fixture):
 
     def test_live_mini_final_selection_stays_separate_from_member_content(self):
         from tests.test_daily_reading import review, QUOTE
-        from tests.test_daily_review import examined, verdict, begin_vote
+        from tests.test_daily_review import examined, begin_vote
+        from tests.test_daily_selection import answer
         from bounty import daily_review
         daily.ingest(self.path,DAY,[paper(1)])
         self.editor.evidence = Mock()
         self.model.side_effect = [completion([dict(id=1,grade='值得看',reason='有新证据。')]),
                                   completion([dict(id=1,grade='必看',reason='有强对照。')]),completion(examined()),
-                                  completion([verdict(1)]),completion(review())]
+                                  completion([answer(1,True)]),completion([answer(1,True)]),completion(review())]
         for model in ('gpt-6-luna','gpt-6.2-sol'):
             self.assertEqual(self.editor.turn(),1)
             self.assertEqual(self.model.call_args.args[0]['model'],model)

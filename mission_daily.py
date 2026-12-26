@@ -14,7 +14,9 @@ from urllib.parse import urlsplit
 
 from bounty import daily_digest, daily_review
 from bounty.daily_evidence import Evidence
-from mission_daily_judge import compare, compose_brief, decide, referee
+from mission_daily_judge import compare, compose_brief, referee
+import mission_daily_vote
+import mission_daily_pdf
 from bounty.daily_copy import BASES, BATCH, RANK_LIMIT, SECTIONS, validate
 from mission_daily_paper import compose, write_json
 from mission_daily_pool import Budget, Gate, PRICES, Pool, Unavailable, amount, encode, openai, private_json
@@ -222,7 +224,9 @@ class Editor(Writer):
         if phase in ('screen','compare','review'):
             self.pool.limits['issue'] -= min(full_cap//6,amount(1.20))
         try:
-            if phase in ('screen','compare'):
+            if phase=='pdf':
+                done = [mission_daily_pdf.read(first)]
+            elif phase in ('screen','compare'):
                 if phase=='compare' and first['kind']=='paper':
                     self.evidence.bibliography(rows,day)
                 done = compare(self.pool,rows,budget,folder,daily_digest.POLICY,coarse=phase=='screen')
@@ -230,9 +234,10 @@ class Editor(Writer):
                 done = [referee(self.pool,first,budget,folder,daily_digest.POLICY)]
             elif phase=='decide':
                 folder.mkdir(mode=0o700,exist_ok=True)
-                done = decide(self.pool,rows,budget,folder,daily_digest.POLICY)
+                done = mission_daily_vote.select(self.pool,rows,budget,folder)
             elif phase=='edit':
-                done = [compose_brief(self.pool,first,budget,folder,daily_digest.POLICY)]
+                policy = dict(daily_digest.POLICY,headline=mission_daily_vote.POLICY['headline'])
+                done = [compose_brief(self.pool,first,budget,folder,policy)]
             else:
                 self.batch(phase, rows, budget, folder, done)
         except Budget as error:
