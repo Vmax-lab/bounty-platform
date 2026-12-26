@@ -21,7 +21,8 @@ BLOGS = {
     'Google AI': ('blog.google', '/technology/ai/rss/'),
 }
 NEWS = (*BLOGS, 'Hacker News', 'HF Papers')
-HOSTS = {'arxiv.org', 'api.github.com', 'hn.algolia.com', 'hf-mirror.com', *(h for h, _ in BLOGS.values())}
+HOSTS = {'arxiv.org', 'api.github.com', 'hn.algolia.com', 'hf-mirror.com', 'api.openalex.org',
+         'blogs.nvidia.com', 'research.google', 'huggingface.co', *(h for h, _ in BLOGS.values())}
 PAPER = re.compile(r'\d{4}\.\d{4,5}')
 REPO = re.compile(r'[A-Za-z0-9][-A-Za-z0-9]{0,38}/[A-Za-z0-9_.-]{1,100}')
 PER_PAGE = 200

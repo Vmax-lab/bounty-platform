@@ -24,7 +24,7 @@
   "web_search_usd": 0.01,
   "limits_usd": {
     "paper": 2,
-    "issue": 3,
+    "issue": 8,
     "demand": 12,
     "key": 20,
     "trial": 10

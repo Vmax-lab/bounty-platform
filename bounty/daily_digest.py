@@ -1,0 +1,173 @@
+"""One-minute reads. Only the editorial verdict and a short, grounded report leave the review queue."""
+import math
+
+from . import daily
+from .daily_copy import _grounded, _normal, _numbers, _text
+
+LEVELS = ('不上', '一般', '值得看', '必看')
+BASIS = ('claim', 'experiment', 'inference', 'uncertain')
+RUBRIC = {
+    'paper': ('问题的重要性', '方法的新意', '实验的扎实程度', '结论的可信度', '可复现性'),
+    'github': ('问题的重要性', '技术差异', '可运行证据', '效果的可信度', '可复用性'),
+    'news': ('研究影响', '新信息', '一手证据', '可信度', '行动价值'),
+}
+LEAD = ('one', '一句话', 40)
+CELLS = {
+    'paper': (LEAD, ('why', '为什么选它', 60), ('problem', '卡在哪', 80), ('limits', '别全信', 80),
+              ('use', '对我们有什么用', 60), ('access', '权重与数据', 60)),
+    'github': (LEAD, ('why', '为什么火', 60), ('start', '怎么上手', 80),
+               ('license', '许可', 60), ('limits', '局限', 80)),
+    'news': (LEAD, ('what', '发生了什么', 80), ('why', '为什么重要', 80), ('limits', '还不确定的', 80)),
+}
+
+
+def links(row):
+    result = [dict(name='原文' if row['kind'] != 'github' else '仓库', url=row['url'])]
+    if row['kind'] == 'paper':
+        for url in row.get('code_urls', []):
+            url = daily.public_url(url)
+            if url and url not in {v['url'] for v in result}:
+                result.append(dict(name='代码' if url.startswith('https://github.com/') else '项目页', url=url))
+                if len(result) >= 4:
+                    break
+    return result
+
+
+def _basis(obj):
+    if obj.get('basis') not in BASIS:
+        raise ValueError('请标注来历。')
+    return obj['basis']
+
+
+def _quote(value, source):
+    q = _text(value, 360, quote=True)
+    if q and (len(q) < 4 or _normal(q) not in source):
+        raise ValueError('短引不是这篇里的连续原文。')
+    return q
+
+
+def _sentence(value, n, source, chinese=True):
+    text = _text(value, n, chinese=chinese, display=True)
+    _grounded(text, _numbers(source))
+    return text
+
+
+def _chart(raw, source):
+    if not raw or not raw.get('rows'):
+        return None
+    if not 2 <= len(raw['rows']) <= 4 or type(raw.get('higher')) is not bool:
+        raise ValueError('对比要有两到四组同一指标。')
+    rows = []
+    unit = _text(raw['unit'], 16)
+    for item in raw['rows']:
+        quote = _quote(item['quote'], source)
+        v = item['value']
+        if type(v) not in (int, float) or not math.isfinite(v) or abs(v)>1e12:
+            raise ValueError('图表数值不正确。')
+        label = _sentence(item['label'], 48, quote, False)
+        _grounded(str(v) + ('%' if unit in ('%', '％') else ''), _numbers(quote))
+        rows.append(dict(label=label, value=v, quote=quote))
+    if len({r['label'] for r in rows}) != len(rows):
+        raise ValueError('对比组重复。')
+    return dict(label=_sentence(raw['label'], 48, source, False), unit=unit, higher=raw['higher'],
+                rows=rows, basis='experiment')
+
+
+def assess(row, raw, policy):
+    """Absolute grades follow the five written reasons. A high preliminary rank never grants admission."""
+    kind = row['kind']
+    material = '\n'.join(str(row.get(k) or '') for k in
+                         ('title', 'abstract', 'text', 'comment', 'stars', 'stars_per_day', 'license'))
+    source = _normal(material)
+    if len(raw['review']) != 5:
+        raise ValueError('审稿缺项。')
+    reviews, omitted = [], 0
+    for label, criterion in zip(RUBRIC[kind], raw['review']):
+        score = criterion['score']
+        if type(score) is not int or not 0 <= score <= 4:
+            raise ValueError('每项打分范围为 0 到 4。')
+        try:
+            quote = _quote(criterion['quote'], source)
+            reason = _sentence(criterion['reason'], 140, source)
+        except ValueError:
+            quote, reason = '', '原文依据未核实。'
+            omitted += 1
+        reviews.append(dict(label=label, score=score if quote else min(1, score), reason=reason, quote=quote))
+    total = sum(x['score'] for x in reviews)
+    level = 3 if total >= policy['important'] else 2 if total >= policy['worthwhile'] else int(total >= 9)
+    if (min(x['score'] for x in reviews[2:4]) < policy['minimum_evidence']
+            or sum(bool(x['quote']) for x in reviews) < policy['minimum_quotes']):
+        level = min(level, 1)
+    audit = dict(review=reviews, grade=LEVELS[level], points=total)
+    if level < 2:
+        return dict(audit, reason=min(reviews, key=lambda x:x['score'])['reason'])
+    title = _sentence(raw['title_zh'], 80, source)
+    tags = [_sentence(v, 20, source, False) for v in raw['tags']]
+    if not 1 <= len(tags) <= 4:
+        raise ValueError('请给出方向。')
+    cells = []
+    for key, label, size in CELLS[kind]:
+        item = raw['cells'][key]
+        try:
+            text = _sentence(item['text'], size, source)
+            quote = _quote(item['quote'], source)
+            basis = _basis(item)
+            if basis in ('claim', 'experiment'):
+                _grounded(text, _numbers(quote))
+        except ValueError:
+            if key in ('one', 'why'):
+                raise ValueError('一句话或入选理由需缩短并核准引文数字。') from None
+            omitted += 1
+            basis, text, quote = 'uncertain', '未能核实。', ''
+        cells.append(dict(key=key, label=label, text=text, basis=basis, quote=quote))
+    flow = chart = None
+    if kind != 'news':
+        f = raw['flow']
+        if not 3 <= len(f['steps']) <= 5 or any(type(s['new']) is not bool for s in f['steps']):
+            raise ValueError('流程需要三到五步。')
+        steps = [dict(text=_sentence(s['text'], 65, source), new=s['new']) for s in f['steps']]
+        if kind == 'paper' and not any(s['new'] for s in steps):
+            raise ValueError('请标出新方法所在步骤。')
+        try:
+            quote = _quote(f.get('quote', ''), source)
+        except ValueError:
+            quote, omitted = '', omitted+1
+        flow = dict(input=_sentence(f['input'], 55, source), output=_sentence(f['output'], 55, source),
+                    steps=steps, basis=_basis(f), quote=quote)
+    note = ''
+    if kind == 'paper':
+        try:
+            chart = _chart(raw['chart'], source)
+            if not chart:
+                note = '论文没有给出可直接比较的同口径数据。'
+        except ValueError:
+            note, omitted = '对比数值或引文未能核实，已去掉。', omitted+1
+    brief = dict(kind=kind, cells=cells, flow=flow, chart=chart, chart_note=note, links=links(row), omitted=omitted)
+    return dict(audit, title_zh=title, tags=list(dict.fromkeys(tags)), summary=cells[0]['text'],
+                brief=brief, reason=cells[1]['text'])
+
+
+def prose(brief):
+    """Plain text for the operator's offline reading copy and the library's search index."""
+    out = []
+    for cell in brief['cells']:
+        out.append(cell['label'] + '　' + cell['text'])
+        if cell['quote']:
+            out.append('　“'+cell['quote']+'”')
+        if cell['key'] == 'problem' or (cell['key']=='why' and brief['kind']=='github'):
+            flow = brief['flow']
+            if flow:
+                out += ['输入　'+flow['input']]
+                out += [str(i)+'. '+('【新】' if s['new'] else '')+s['text'] for i,s in enumerate(flow['steps'],1)]
+                out += ['输出　'+flow['output']]
+        if cell['key'] == 'problem':
+            chart = brief['chart']
+            if chart:
+                out += ['效果　'+chart['label']+'（'+('越高越好' if chart['higher'] else '越低越好')+'）']
+                out += [f"{r['label']}　{r['value']} {chart['unit']}　“{r['quote']}”" for r in chart['rows']]
+            else:
+                out.append(brief['chart_note'])
+    out.extend(l['name']+'　'+l['url'] for l in brief['links'])
+    if brief['omitted']:
+        out.append(f"有 {brief['omitted']} 处没能核实，已去掉。")
+    return '\n'.join(out)

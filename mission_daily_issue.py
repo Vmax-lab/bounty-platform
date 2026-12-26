@@ -96,7 +96,8 @@ def export(root, day, rows, ranked, notice):
     pending = bool(notice or len(ready)<len(rows) or not ranked)
     issue = dict(day=day,counts=counts,total=len(cards),completed=len(ready),lead=leads[0]['title'] if leads else '',
                  state='partial' if pending else 'published',paper_state='ready' if counts['paper'] else 'none',
-                 published_at=None,notice=notice or ('部分摘要或复评未完成。' if pending else ''))
+                 published_at=None,notice=notice or (('部分短评未完成。' if len(ready)<len(rows) else '') +
+                                                   ('复评未完成。' if not ranked else '')))
     write_json(root,'daily-real.json',dict(issue=issue,entries=cards,picks=leads,weekly=[],previous=None,following=None))
     out = root/'daily-items-real'
     out.mkdir(mode=0o700,exist_ok=True)

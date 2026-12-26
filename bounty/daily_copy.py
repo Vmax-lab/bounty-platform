@@ -46,6 +46,9 @@ def _numbers(text):
     # Only normalize equivalent notation. Never infer % from a bare value, round, or remove minus.
     text = _normal(text).replace('−','-').replace(r'\%', '%').replace('{,}', ',')
     text = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', text)
+    # "21--35%" is a range, "near-100%" is an English compound. Neither denotes a negative value.
+    text = re.sub(r'(?<=\d)--?(?=\d)', ' ', text)
+    text = re.sub(r'\b(near|over|under|about|around)-(?=\d)', r'\1 ', text, flags=re.I)
     result = set()
     for raw in NUMBER.findall(text):
         raw = raw.replace(' ', '').lstrip('+')
