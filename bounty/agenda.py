@@ -185,7 +185,7 @@ def flow(db, viewer, args, filters, *, default_tz, at, hue):
 
 
 def crew(db, viewer, args, filters, *, default_tz, at, hue):
-    """看人：每个人手上开着的任务、这个月做完几件、最近每天推进了几次；没人接的单列。
+    """看人：每个人手上开着的任务、这个月做完几件、最近每天推进了几次。待认领和只剩离队成员的未结任务单列。
 
     任务按筛选来，进展只跟着项目筛选。看不到的私密任务连件数和进展都不算。
     """
@@ -211,13 +211,15 @@ def crew(db, viewer, args, filters, *, default_tz, at, hue):
             done.append(row['id'])
 
     everyone = {person['id']: dict(id=person['id'], name=person['name'], tasks=[], days=[], done=0) for person in roster(db)}
-    held, finished = set(), set(done)
+    held, former, finished = set(), set(), set(done)
     for row in db.execute('SELECT task_id,user_id FROM task_members ORDER BY task_id'):
         tid, uid = row['task_id'], row['user_id']
         if tid in tasks:
-            held.add(tid)
             if uid in everyone:
+                held.add(tid)
                 everyone[uid]['tasks'].append(tasks[tid])
+            else:
+                former.add(tid)
         elif tid in finished and uid in everyone:
             everyone[uid]['done'] += 1
 
@@ -240,4 +242,4 @@ def crew(db, viewer, args, filters, *, default_tz, at, hue):
     order = sorted(everyone.values(), key=lambda person: (person['id'] != viewer, -len(person['tasks']), person['name'], person['id']))
     return dict(today=today, tz=str(tz), since=since, people=[person for person in order if person['tasks']],
                 rest=[person for person in order if not person['tasks']],
-                spare=[task for tid, task in tasks.items() if task['status'] == 'open' and tid not in held])
+                spare=[task for tid, task in tasks.items() if tid not in held and (task['status'] == 'open' or tid in former)])

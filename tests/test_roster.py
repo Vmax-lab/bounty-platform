@@ -105,6 +105,27 @@ class RosterTest(unittest.TestCase):
                 self.assertEqual([p['id'] for p in cards['people'] + cards['quiet']], [twin])
         self.assertEqual(self.profiles()['new'], new)
 
+    def test_calendar_shows_unfinished_work_with_only_former_members_as_spare(self):
+        self.members()
+        uid = self.profiles()['new']
+        active = self.assign(uid).json['data']['id']
+        review = self.assign(uid).json['data']['id']
+        act(self.path, review, uid, 'submit', '已整理')
+        self.remove_accounts('orphan', 'new', 'twin')
+        data = self.browser.get('/tasks/calendar/people').json['data']
+        self.assertEqual([(t['id'], t['status']) for t in data['spare']], [(active, 'active'), (review, 'review')])
+        self.assertEqual(data['people'], [])
+        self.assertNotIn('同名', str(data))
+
+    def test_calendar_keeps_shared_work_only_under_current_members(self):
+        task, (new, twin) = self.handed_in('new', 'twin')
+        self.remove_accounts('orphan', 'new')
+        data = self.browser.get('/tasks/calendar/people').json['data']
+        self.assertEqual({p['id']: [t['id'] for t in p['tasks']] for p in data['people']},
+                         {self.owner(task): [task], twin: [task]})
+        self.assertNotIn(new, [p['id'] for p in data['rest']])
+        self.assertEqual(data['spare'], [])
+
     def test_only_unreferenced_deleted_profiles_are_pruned(self):
         self.remove_accounts('orphan')
         self.members()
