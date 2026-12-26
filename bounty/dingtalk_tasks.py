@@ -1,4 +1,5 @@
 """Public task transitions only. SQLite stores references, never rendered messages or phone numbers."""
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -50,7 +51,7 @@ def _current(db, row, active):
     from .service import members_of
     from .teams import CAN_TAKE
     task_id, event, kind = row['task_id'], row['event_id'], row['kind']
-    task = db.execute(f'''SELECT t.title,t.status,t.kind,t.parent_id,t.owner_id,r.owner_id root_owner,
+    task = db.execute(f'''SELECT t.title,t.deadline,t.status,t.kind,t.parent_id,t.owner_id,r.owner_id root_owner,
         {LATEST} latest,{CAN_TAKE} joinable {PUBLIC}
         AND NOT EXISTS (SELECT 1 FROM events WHERE task_id=t.id AND id>? AND kind='delete')''',
         (task_id, event)).fetchone()
@@ -76,11 +77,11 @@ def _current(db, row, active):
 
     targets = [uid for uid in people if uid in active]
     if targets:
-        return task['title'], targets
+        return task, targets
     # An open invitation can still be useful when the original recipients have lost access.
     if (kind == 'published' and not task['parent_id'] and task['joinable'] and not task['latest']
             and (task['kind'] == 'team' or members_of(db, task_id) != [row['actor']])):
-        return task['title'], []
+        return task, []
 
 
 def _plain(value):
@@ -98,29 +99,41 @@ def _message(db, root, origin, batch, targets, members):
         raw, login = members.get(uid, ('', ''))
         clean = _plain(raw)
         if (not clean or '…' in clean or not any(c.isalpha() for c in clean)
-                or login and re.search(r'(?<![a-z0-9_])' + re.escape(login) + r'(?![a-z0-9_])', clean, re.I)):
+                or login and clean != login and re.search(r'(?<![a-z0-9_])' + re.escape(login) + r'(?![a-z0-9_])', clean, re.I)):
             return '一位成员'
         return clean[:24]
 
-    mobiles = set()
+    from .service import TEAM_TZ
+
+    mobiles, recipients = [], []
     for uid in targets:
         try:
             number = dingtalk.read(db, root, uid)
         except (OSError, ValueError):
-            continue  # Missing key: still tell the group, without an @.
-        if number:
-            mobiles.add(number)
+            number = None
+        if not number:
+            recipients.append(name(uid))
+        elif number not in mobiles:
+            mobiles.append(number)
+            recipients.append('@' + number)
     kind = batch[0][0]['kind']
-    to = '、'.join(name(uid) for uid in targets)
-    heading = {'published': '新任务' + ('，指定给' + to if to else '，可以加入'),
-               'assigned': to + '，有任务指定给你', 'review': to + '，等你验收',
-               'returned': to + '，有修改意见，去看看'}[kind]
-    lines = [f'【結 YUI】{heading}（{len(batch)} 件）']
-    verb = {'published': '发布', 'assigned': '指定', 'review': '提交', 'returned': '·'}[kind]
-    for row, title in batch:
-        lines.append(f"{name(row['actor'])} {verb} 「{_plain(title)}」\n{origin}/tasks/{row['task_id']}")
+    count = f' {len(batch)} 个' if len(batch) > 1 else ''
+    if not targets:
+        heading = f'有{count}新任务，大家可以加入' if count else '新任务，大家可以加入'
+    else:
+        action = {'published': f'有{count}新任务给你', 'assigned': f'有{count}任务指定给你',
+                  'review': f'有{count}任务等你验收',
+                  'returned': ('有' + count if count else '') + '任务被退回，请看修改意见'}[kind]
+        heading = ' '.join([*recipients, action])
+    lines = [heading]
+    for row, task in batch:
+        lines.append(f"「{_plain(task['title'])}」")
+        if task['deadline']:
+            deadline = datetime.fromisoformat(task['deadline']).astimezone(TEAM_TZ)
+            lines.append(f'{deadline.month} 月 {deadline.day} 日 {deadline:%H:%M} 前完成')
+        lines.append(f"{origin}/tasks/{row['task_id']}")
     return dict(msgtype='text', text=dict(content='\n'.join(lines)),
-                at=dict(isAtAll=False, atMobiles=sorted(mobiles)))
+                at=dict(isAtAll=False, atMobiles=mobiles))
 
 
 def _due(db, now):
@@ -152,13 +165,13 @@ class Channel:
             if not current:
                 db.execute("UPDATE dingtalk_events SET state='cancelled' WHERE rowid=?", (row['rowid'],))
                 continue
-            title, targets = current
+            task, targets = current
             # Batch by handler, or publisher for open calls. Never defer the first item indefinitely.
             group = row['kind'], targets, None if targets else row['actor']
             if not batch:
                 chosen = group
             if group == chosen:
-                batch.append((row, title))
+                batch.append((row, task))
         if not batch:
             return
         while batch:

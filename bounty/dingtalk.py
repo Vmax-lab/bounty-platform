@@ -1,4 +1,4 @@
-"""One signed, fixed-destination group robot. Only the @ field receives a clear number."""
+"""One signed, fixed-destination group robot. Only the outbound mention uses a clear number."""
 import base64
 import hashlib
 import hmac

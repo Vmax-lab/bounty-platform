@@ -100,7 +100,13 @@ class Notices(unittest.TestCase):
         body = last['text']['content']
         for word in words:
             self.assertIn(word, body)
-        for secret in ['不放', 'alice', 'login2', '@', *NUMBERS.values()]:
+        heading, details = body.split('\n', 1)
+        self.assertEqual([part[1:] for part in heading.split() if part.startswith('@')], [NUMBERS[i] for i in ids])
+        for uid in ids:
+            self.assertEqual(body.count(NUMBERS[uid]), 1)
+            body = body.replace('@' + NUMBERS[uid], '')
+        self.assertNotIn('@', details)
+        for secret in ['不放', 'alice', 'login2', '@', '【結 YUI】', ' 件）', ' 发布 ', *NUMBERS.values()]:
             self.assertNotIn(secret, body)
 
     def test_publication_once_with_and_without_assignment(self):
@@ -110,10 +116,28 @@ class Notices(unittest.TestCase):
         self.tick(59)
         self.assertFalse(self.sent)
         self.tick(1)
-        self.check([], '发起人', '新任务', '可以加入', f'{ORIGIN}/tasks/{first}')
+        self.check([], '新任务，大家可以加入', f'{ORIGIN}/tasks/{first}')
         self.tick(20)
-        self.check([2], '发起人', '已指定', '协作人', '拆分人', f'{ORIGIN}/tasks/{second}')
+        self.check([2], '@' + NUMBERS[2] + ' 拆分人 有新任务给你', '已指定', f'{ORIGIN}/tasks/{second}')
         self.assertEqual(self.states(), [('published', 'sent', 1)] * 2)
+
+    def test_current_deadlines_and_display_name_matching_login(self):
+        with sqlite3.connect(self.directory) as db:
+            db.execute("UPDATE accounts SET username=name WHERE id='2'")
+        first = self.publish(members=[2])
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE tasks SET deadline='2099-12-30T14:00:00+00:00' WHERE id=?", (first,))
+        self.tick()
+        self.assertEqual(self.sent[-1]['text']['content'],
+                         f'协作人 有新任务给你\n「整理材料」\n12 月 30 日 22:00 前完成\n{ORIGIN}/tasks/{first}')
+        self.bind(2)
+        ids = [self.publish(members=[2], title=title) for title in ('甲', '乙', '丙')]
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE tasks SET deadline='' WHERE id IN (?,?,?)", ids)
+        self.tick()
+        self.assertEqual(self.sent[-1]['text']['content'].splitlines(), [f'@{NUMBERS[2]} 有 3 个新任务给你',
+                         '「甲」', f'{ORIGIN}/tasks/{ids[0]}', '「乙」', f'{ORIGIN}/tasks/{ids[1]}',
+                         '「丙」', f'{ORIGIN}/tasks/{ids[2]}'])
 
     def test_split_review_and_return_merge_by_handler(self):
         root = self.publish(kind='team', members=[2, 3])
@@ -126,16 +150,16 @@ class Notices(unittest.TestCase):
                                       dict(kind='light-normal', tag='实验', members=[2], note='不放说明'))
             teams.split(self.path, root, 3, dict(title='无人指定', kind='light-normal', tag='实验'))
         self.tick()
-        self.check([2], '拆分人', '指定给你', '2 件', '甲分工', '乙分工')
+        self.check([2], '有 2 个任务指定给你', '甲分工', '乙分工')
         for task in pieces:
             self.act(task, 2, 'submit')
             self.now += 5000
         self.tick(55)
-        self.check([1, 3], '协作人', '发起人', '拆分人', '等你验收', '2 件', '甲分工', '乙分工')
+        self.check([1, 3], f'@{NUMBERS[1]} @{NUMBERS[3]} 有 2 个任务等你验收', '甲分工', '乙分工')
         for task in pieces:
             self.act(task, 1, 'return', '不放退回原因')
         self.tick()
-        self.check([2], '发起人', '有修改意见，去看看', '2 件', '甲分工', '乙分工')
+        self.check([2], '有 2 个任务被退回，请看修改意见', '甲分工', '乙分工')
         self.assertEqual(len(self.sent), 3)
 
     def test_piece_review_matches_alerts_except_for_submitter(self):
@@ -175,7 +199,7 @@ class Notices(unittest.TestCase):
         self.start(['review'])
         self.tick(30)
         self.assertEqual(len(self.sent), 2)
-        self.check([3], '拆分人', '等你验收')
+        self.check([3], '有任务等你验收')
         self.assertNotIn('一位成员', self.sent[-1]['text']['content'])
 
     def test_self_joined_team_with_room_only(self):
@@ -185,7 +209,7 @@ class Notices(unittest.TestCase):
         self.publish(title='个人自办', join_self=True)
         self.tick()
         self.assertEqual(len(self.sent), 1)
-        self.check([], '新任务，可以加入', '仍有空位', '1 件')
+        self.check([], '新任务，大家可以加入', '仍有空位')
         self.assertNotIn('已经满员', self.sent[0]['text']['content'])
         self.assertNotIn('个人自办', self.sent[0]['text']['content'])
 
@@ -215,9 +239,9 @@ class Notices(unittest.TestCase):
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE identity_access SET expires=1 WHERE user_id='2'")
         self.tick()
-        self.check([], '还有位置', '可以加入', '1 件')
+        self.check([], '还有位置', '新任务，大家可以加入')
         self.tick(20)
-        self.check([3], '两人中剩一人', '原来就一人', '拆分人', '2 件')
+        self.check([3], '两人中剩一人', '原来就一人', '有 2 个新任务给你')
         self.tick(20)
         self.assertEqual(len(self.sent), 2)
         for word in ('一位成员', '满员不招', '协作人'):
@@ -286,7 +310,7 @@ class Notices(unittest.TestCase):
         self.tick()
         self.tick()
         self.assertEqual(len(self.sent), 1)
-        self.check([], '再交一次', '等你验收', '1 件')
+        self.check([], '再交一次', '有任务等你验收')
         self.assertEqual([r for r in self.states() if r[1] != 'cancelled'], [('review', 'sent', 1)])
 
     def test_transaction_rollback_and_missing_queue(self):
@@ -355,7 +379,7 @@ class Notices(unittest.TestCase):
             db.execute("UPDATE identity_access SET allowed=0 WHERE user_id='2'")
             db.execute("UPDATE accounts SET enabled=0 WHERE id='3'")
         self.tick()
-        self.check([], '发起人', '新任务，可以加入')
+        self.check([], '新任务，大家可以加入')
         self.start([])  # Even with no queue and notifications off.
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE identity_access SET expires=1 WHERE user_id='member'")
@@ -376,9 +400,10 @@ class Notices(unittest.TestCase):
         self.tick()
         message = self.sent[-1]
         self.assertEqual(message['at'], dict(isAtAll=False, atMobiles=[NUMBERS[2]]))
-        for word in ('新名字', '新标题', '一位成员', 'login2'):
+        self.assertEqual(message['text']['content'].splitlines()[0], f'@{NUMBERS[2]} 有新任务给你')
+        for word in ('新标题', 'login2'):
             self.assertIn(word, message['text']['content'])
-        for word in ('alice', '@', NUMBERS[2]):
+        for word in ('alice', '@所有人', '@全体', '一位成员', '新名字'):
             self.assertNotIn(word, message['text']['content'])
         self.assertNotIn('other.example.test', str(self.sent[-1]))
         self.assertNotIn('00000099999', str(self.sent[-1]))
@@ -404,7 +429,7 @@ class Notices(unittest.TestCase):
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE account_metadata SET value=? WHERE key='updated_at'", (str(time.time()*1000),))
         self.tick()
-        self.check([2], '协作人')
+        self.check([2], '有新任务给你')
 
     def test_paused_retry_leaves_next_burst_together_and_rechecks_phone(self):
         self.start(result='limited')
@@ -416,10 +441,10 @@ class Notices(unittest.TestCase):
         self.publish(title='第二次', members=[2])
         self.api.post(API, json=dict(mobile=None), headers=self.headers[2])
         self.tick(5)
-        self.check([], '第一次', '1 件')
+        self.check([], '第一次', '协作人 有新任务给你')
         self.publish(title='第三次', members=[2])
         self.tick(55)
-        self.check([], '第二次', '第三次', '2 件')
+        self.check([], '第二次', '第三次', '有 2 个新任务给你')
 
     def test_queued_work_and_web_creation_survive_restart(self):
         self.browser.get(PAGE)
@@ -430,7 +455,7 @@ class Notices(unittest.TestCase):
         self.assertEqual(self.states(), [('published', 'queued', 0)])
         self.start()
         self.tick()
-        self.check([], '发起人', '协作人', '整理材料')
+        self.check([], '协作人 有新任务给你', '整理材料')
         self.assertEqual(self.states(), [('published', 'sent', 1)])
 
     def test_wait_restart_rate_limit_rejection_and_expiry(self):
