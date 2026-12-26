@@ -39,6 +39,7 @@ def install(app):
         trial = config.get('rehearsal_day')
         with connect(app.config['DATABASE'],write=True) as db:
             if trial:
+                config['pages'] = False  # A pre-launch trial must not receive saves, discussions or detail requests.
                 if db.execute("SELECT 1 FROM daily_issues WHERE rehearsal=0 OR day<>? LIMIT 1",(trial,)).fetchone():
                     app.logger.warning('演练仅允许在首次正式出刊前运行。')
                     config = None
@@ -126,7 +127,7 @@ def _sources(path, day, closed):
     return result
 
 
-def _collect(path, collector, at, anchor, feeds):
+def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
     from .daily_sources import previous, record
     now = int(at.timestamp())
     for key, feed in feeds.items():
@@ -161,7 +162,7 @@ def _collect(path, collector, at, anchor, feeds):
         feed.update(state=state, after=now + delay)
         with connect(path, write=True) as db:
             record(db, key, feed)
-            if stars is not None:
+            if stars is not None and not rehearsal:
                 record(db, 'stars/' + name, stars)
         return True
     return False
@@ -288,7 +289,7 @@ def step(path, collector, config, channel, at=None):
     publish_reviewed(path,day,at,start,feeds,notify,trial)
     if daily_work.prepare_one(path,collector.read):
         return True
-    if _collect(path,collector,at,anchor,feeds):
+    if _collect(path,collector,at,anchor,feeds,rehearsal=bool(trial)):
         return True
     return daily_review.prepare(path,collector)
 
