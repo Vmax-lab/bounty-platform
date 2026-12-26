@@ -107,7 +107,7 @@
     if (done === 'drop') return {now: available ? '没填' : '没启用', line: '号码删掉了', gone: true, form: available, say: available ? '群里不会再 @ 你，消息照样有。想要时再填。' : '钉钉提醒没有启用，也没有留着你的号码。'};
     if (off && !masked) return {now: '没启用', say: '钉钉提醒还没有启用，号码没有存。'};
     if (!available) return {now: '没启用', line: masked, say: '钉钉提醒没有启用，群里不会 @ 你。留着的号码可以删掉。', acts: {drop: '删掉'}};
-    if (!masked) return {now: '没填', form: true, say: '轮到你时群里 @ 你。不填也有消息，但不响。\n号码别人看不到，随时能删。'};
+    if (!masked) return {now: '没填', form: true, say: '填一次，STARGATE 和 Mission 都会 @ 你\n号码别人看不到，随时能删。'};
     if (editing) return {now: masked, line: masked, form: true, say: '存上新的，旧的就不留了。', acts: {cancel: '不换了'}};
     return {now: masked, line: masked, say: `${done ? '存好了。' : ''}轮到你时群里会 @ 你。\n号码别人看不到，随时能删。`, acts: {change: '换号码', drop: '删掉'}};
   }

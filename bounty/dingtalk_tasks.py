@@ -10,7 +10,7 @@ import unicodedata
 
 from flask import current_app, has_app_context
 
-from . import dingtalk
+from . import dingtalk, dingtalk_contacts
 from .db import connect
 
 WINDOW = 60_000
@@ -94,9 +94,9 @@ def _plain(value):
     return ''.join(re.sub(r'(?<!\d)1(?:[ -]?\d){10}(?!\d)', '…', part) for part in parts)
 
 
-def _message(db, root, origin, batch, targets, members):
+def _message(contacts, origin, batch, targets, members):
     def name(uid):
-        raw, login = members.get(uid, ('', ''))
+        raw, login, _ = members[uid]
         clean = _plain(raw)
         if (not clean or '…' in clean or not any(c.isalpha() for c in clean)
                 or login and clean != login and re.search(r'(?<![a-z0-9_])' + re.escape(login) + r'(?![a-z0-9_])', clean, re.I)):
@@ -108,8 +108,8 @@ def _message(db, root, origin, batch, targets, members):
     mobiles, recipients = [], []
     for uid in targets:
         try:
-            number = dingtalk.read(db, root, uid)
-        except (OSError, ValueError):
+            number = contacts.read(members[uid][2])
+        except dingtalk_contacts.UNAVAILABLE:
             number = None
         if not number:
             recipients.append(name(uid))
@@ -142,8 +142,8 @@ def _due(db, now):
 
 
 class Channel:
-    def __init__(self, path, root, origin, members, enabled, send):
-        self.path, self.root, self.origin = path, root, origin
+    def __init__(self, path, contacts, origin, members, enabled, send):
+        self.path, self.contacts, self.origin = path, contacts, origin
         self.members, self.enabled, self.send = members, enabled, send
         self.clock = lambda: time.time_ns() // 1_000_000
         self.next_cleanup = 0
@@ -175,7 +175,7 @@ class Channel:
         if not batch:
             return
         while batch:
-            message = _message(db, self.root, self.origin, batch, chosen[1], members)
+            message = _message(self.contacts, self.origin, batch, chosen[1], members)
             if len(json.dumps(message, ensure_ascii=False).encode()) <= 16_384:
                 break
             if len(batch) == 1:
@@ -192,18 +192,17 @@ class Channel:
         now = self.clock()
         with connect(self.path) as db:
             due = _due(db, now)
-            if not due:
-                if now < self.next_cleanup:
-                    return
-                if not db.execute('SELECT 1 FROM dingtalk_contacts LIMIT 1').fetchone():
-                    self.next_cleanup = now + WINDOW
-                    return
+            if not due and (now < self.next_cleanup or not self.contacts.path.exists()):
+                return
         # Never wait for the directory or the robot with the business database locked.
-        active = {key: (name, login) for key, name, login in self.members()}
+        granted, accounts = self.members()
+        active = {key: (name, login, key) for key, name, login in granted}
+        try:
+            self.contacts.prune(accounts)
+        except dingtalk_contacts.UNAVAILABLE:
+            pass  # A storage outage must not prevent group messages.
         with connect(self.path, write=True) as db:
             members = {uid: active[key] for uid, key in db.execute('SELECT id,identity_id FROM users') if key in active}
-            removed = [(uid,) for uid, in db.execute('SELECT user_id FROM dingtalk_contacts') if uid not in members]
-            db.executemany('DELETE FROM dingtalk_contacts WHERE user_id=?', removed)
             now = self.clock()
             db.execute("UPDATE dingtalk_events SET state='expired' WHERE state='queued' AND created_at<=?",
                        (now - LIFETIME,))
@@ -230,10 +229,10 @@ class Channel:
 def install(app, origin, members):
     root, path = Path(app.instance_path), app.config['DATABASE']
     try:
-        channel = Channel(path, root, origin, members, *dingtalk.configure(root, origin))
-        with connect(path) as db:
-            if not channel.enabled and not db.execute('SELECT 1 FROM dingtalk_contacts LIMIT 1').fetchone():
-                return
+        contacts = app.extensions['ding_contacts']
+        channel = Channel(path, contacts, origin, members, *dingtalk.configure(root, origin))
+        if not channel.enabled and not contacts.path.exists():
+            return
     except sqlite3.Error:
         app.logger.warning('钉钉群通知暂时不可用。')
         return
