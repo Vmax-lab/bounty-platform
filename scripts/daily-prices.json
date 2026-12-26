@@ -1,0 +1,13 @@
+{
+  "as_of": "2026-12-25",
+  "source": "https://developers.openai.com/api/docs/pricing/",
+  "per_million_usd": {
+    "gpt-6-luna": {"input": 0.10, "cached": 0.01, "output": 0.50},
+    "gpt-6.2-sol": {"input": 2, "cached": 0.10, "output": 10},
+    "gpt-6.3-astra": {"input": 8, "cached": 0.40, "output": 40}
+  },
+  "long_input": 272000, "long_input_rate": 2, "long_output_rate": 1.5,
+  "web_search_usd": 0.01,
+  "limits_usd": {"paper": 2, "issue": 12, "demand": 8, "key": 20},
+  "warn_fraction": 0.8
+}
