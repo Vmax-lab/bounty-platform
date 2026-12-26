@@ -5,12 +5,16 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import re
+import time
 import sys
 import tempfile
 
-from bounty.daily_copy import _grounded, _numbers, _text
-from bounty.daily_paper import SITES, reference, validate
-from mission_daily_pool import Budget, Pool, Unavailable, day, encode
+from bounty.daily_paper import SITES, reference
+from bounty.daily_text import extract, excerpt
+from mission_daily_pool import Budget, Pool, Unavailable, encode, price
+from mission_daily_edit import relevant_text, review
+from mission_daily_schema import paper_schema, strict
 
 RESEARCH = """请实际检索已有的研究，在学术站点找直接讨论这个问题的前作，优先原论文。
 请用简短中文说明各自做法、证据和局限，每个判断都用网页搜索内置引文标出出处。缺证据则说明不确定。
@@ -36,14 +40,73 @@ interactive 只能是 illustration，替换 series 为 fn、x_min、x_max、slid
 格式例子只讲结构，不得借用示例作为事实。自检引文、数字、公式和分类后只输出 JSON。"""
 
 
-def research(pool, paper, budget):
+FORMAT += """
+按所给严格 schema 填写。图表未用的数组填 []，未用的坐标标签填空串，未用的区间填 0，未用的 fn 填 none。
+不要把正文、文献、图注或样例嵌进公式，不在公式内用分行环境。方法节优先讲实例和各步骤，给出足够原文依据。"""
+REPAIR = """
+本轮只修订用户消息中 problems 列出的块，每项只返回对应 location 和改好的 block。
+不要重写其他部分。标题、一句话结论和末尾三项都用 paragraph 交回。保留原意，逐字核对证据，
+不得用猜测补齐缺失的数字、题录或原文。材料不够时删除不确定的数值，标明不确定。
+这是局部审校轮，不另写文章或其他文字。"""
+
+
+def save(directory, name, data):
+    with tempfile.NamedTemporaryFile(dir=directory, mode='wb', delete=False) as f:
+        path = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            os.replace(path, directory / name)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def write_json(directory, name, data):
+    if directory:
+        save(directory, name, json.dumps(data, ensure_ascii=False, indent=2).encode(errors='backslashreplace'))
+
+
+def read_html(key):
+    """One fixed public arXiv endpoint. No requests to any address supplied in an article."""
+    connection = http.client.HTTPSConnection('arxiv.org', timeout=30)
+    try:
+        connection.request('GET', '/html/'+key, headers={'User-Agent':'MissionDaily/1.0', 'Accept-Encoding':'identity'})
+        reply = connection.getresponse()
+        if reply.status != 200 or 'html' not in (reply.getheader('Content-Type') or ''):
+            raise OSError()
+        raw = reply.read(5_000_001)
+        if len(raw) > 5_000_000:
+            raise OSError()
+        return extract(raw)
+    finally:
+        connection.close()
+
+
+def material(paper, fetch):
+    item = {k:paper[k] for k in ('id','kind','url','title','abstract','text','material')}
+    link = re.fullmatch(r'https://arxiv\.org/abs/(\d{4}\.\d{4,5}(?:v\d+)?)', item['url'])
+    if link:
+        try:
+            number = link[1]
+            text = fetch(number if 'v' in number else number+'v1')
+            if len(text) >= 1500:
+                return dict(item, text=text, material='full', coverage='已读取 arXiv HTML 正文')
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+    item['coverage'] = '未取得完整 HTML，仅依据已有节选' if item['text'] else '只有摘要'
+    return item
+
+
+def research(pool, paper, budget, directory=None):
+    cfg = pool.rates['paper']
     query = dict(title=paper['title'][:500], abstract=paper['abstract'][:3000])
     reply = pool.call('pro', dict(
         instructions=RESEARCH, input=encode(query).decode(),
         tools=[dict(type='web_search', search_context_size='low', filters=dict(allowed_domains=list(SITES)))],
-        tool_choice='required', include=['web_search_call.action.sources'], max_tool_calls=1,
-        max_output_tokens=2800), **budget)
+        tool_choice='required', include=['web_search_call.action.sources'], max_tool_calls=cfg['search_max_calls'],
+        max_output_tokens=cfg['search_max_output_tokens']), **budget)
     output = reply.get('output') or []
+    write_json(directory, 'search.json', dict(output=output, usage=pool.bill[-1:]))
     if not any(r.get('type') == 'web_search_call' and r.get('status') == 'completed' for r in output):
         raise Unavailable('未取得已完成的网页搜索。')
     # Only accept provider-generated URL citations. Never parse a URL from generated text.
@@ -74,95 +137,159 @@ def research(pool, paper, budget):
     return sources, notes[:24]
 
 
-def compose(pool, prompt, paper, budget):
-    sources, notes = research(pool, paper, budget)
-    context = {k: paper[k] for k in ('title','abstract','material','text')}
-    context.update(search_notes=notes, bibliography=[dict(n=i, title=r['title'])
-                                                     for i, r in enumerate(sources, 1)])
-    for attempt in range(2):
-        reply = pool.call('pro', dict(
-            messages=[dict(role='system', content=prompt+FORMAT),
-                      dict(role='user', content=encode(context).decode())],
-            response_format=dict(type='json_object'), max_completion_tokens=15000), **budget)
+def _response(reply):
+    try:
         choice = reply['choices'][0]
-        if choice.get('finish_reason') != 'stop' or choice['message'].get('refusal'):
-            raise Unavailable('未收到完整的精读。')
+        obj = json.loads(choice['message']['content'])
+        if isinstance(obj,dict) and not choice['message'].get('refusal'):
+            return obj
+    except (KeyError,IndexError,TypeError,ValueError,AttributeError,RecursionError):
+        pass
+    return {}
+
+
+def _evaluate(record, directory=None):
+    draft = _response(record['raw'])
+    base = (record['paper'], record['sources'], draft)
+    first, problems, notes, missing = review(*base)
+    if 'revision' in record:
+        data = _response(record['revision']).get('repairs')
+        allowed = {bad['location'] for bad in problems}
+        fixes = {row['location']: row.get('block') for row in data
+                 if isinstance(row,dict) and isinstance(row.get('location'),str) and row['location'] in allowed
+                 } if isinstance(data,list) else {}
+        first, problems, notes, missing = review(*base, fixes)
+    record.update(problems=problems, notes=notes, missing=missing)
+    write_json(directory,'draft-2.json' if 'revision' in record else 'draft-1.json',record)
+    return first
+
+
+def _result(record, checked):
+    if not checked:
+        raise Unavailable('精读缺少可核对的主体，原稿已保留。' + '、'.join(record['missing']))
+    title, answer = checked
+    paper = record['paper']
+    return dict(**answer, day=record['day'], title=paper['title'], title_zh=title, material=paper['material'],
+                url=paper['url'], coverage=paper.get('coverage',''), usage=record['usage'])
+
+
+def _request(prompt, context, config, locations=None):
+    return dict(messages=[dict(role='system', content=prompt+FORMAT+(REPAIR if locations else '')),
+                          dict(role='user', content=encode(context).decode())],
+                response_format=strict('repairs' if locations else 'paper', paper_schema(locations)),
+                reasoning_effort=config['reasoning_effort'],
+                max_completion_tokens=config['repair_max_completion_tokens' if locations else 'max_completion_tokens'])
+
+
+def _fit(pool, budget, paper, prompt, context):
+    """Reserve room for reasoning and the static prefix. Bound tokens conservatively with encoded bytes."""
+    cfg, rates = pool.rates['paper'], pool.rates
+    model = pool.models['pro']
+    raw = paper['text']
+    overhead = len(encode(dict(_request(prompt, dict(context,text=''), cfg), model=model,store=False)))+1536
+    remaining = pool.remaining(**budget)
+    available = remaining - price(rates,model,overhead,0,cfg['max_completion_tokens'],0)
+    token_cost = price(rates,model,1,0,0,0)
+    capacity = min(available//token_cost, rates['long_input']-overhead)
+    size = min(cfg['input_text_tokens'],capacity)
+    while size >= 0:
+        text = excerpt(raw, size)
+        coverage = paper.get('coverage','')
+        if text != raw:
+            coverage = (coverage or '原文') + '，超出预算时优先保留方法、实验和局限'
+        context.update(text=text,coverage=coverage)
+        # Include the second layer of JSON escaping for the user message itself (e.g. LaTeX).
+        exact = len(encode(dict(_request(prompt,context,cfg),model=model,store=False)))+1024
+        if exact <= overhead + capacity and (not raw or text):
+            return dict(paper, text=text, coverage=coverage)
+        if not text:
+            break
+        size -= max(64,exact-overhead-capacity)
+    raise Budget('paper')
+
+
+def compose(pool, prompt, paper, budget, issue_day, directory=None):
+    start = len(pool.bill)
+    sources, notes = research(pool, paper, budget, directory)
+    paper = {k: paper[k] for k in ('id','kind','title','abstract','material','url','text','coverage') if k in paper}
+    context = {k:paper[k] for k in ('title','abstract','material')}
+    context.update(search_notes=notes, bibliography=[dict(n=i, title=r['title']) for i,r in enumerate(sources,1)])
+    paper = _fit(pool, budget, paper, prompt, context)
+    cfg = pool.rates['paper']
+    reply = pool.call('pro', _request(prompt,context,cfg), **budget)
+    record = dict(day=issue_day, paper=paper, sources=sources, usage=pool.bill[start:], raw=reply)
+    # Persist paid output before parsing. Do not overwrite draft-1 with a local correction or another response.
+    write_json(directory,'draft-1.json',record)
+    checked = _evaluate(record,directory)
+    if record['problems'] and _response(reply):
+        locations = [p['location'] for p in record['problems']]
+        context.update(problems=record['problems'], text=relevant_text(paper,record['problems']))
         try:
-            draft = json.loads(choice['message']['content'])
-            title = _text(draft.get('title_zh'), 80, chinese=True)
-            _grounded(title, _numbers(' '.join(context[k] for k in ('title','abstract','text'))))
-            detail = draft['detail']
-            blocks = [b for s in detail['sections'] for b in s['blocks']]
-            for block in blocks + detail['quick']:
-                ids = block.get('refs', [])
-                if not isinstance(ids, list) or any(type(i) is not int or not 1 <= i <= len(sources) for i in ids):
-                    raise ValueError('文献引用只能填写提供的检索编号。')
-                if ids:
-                    block['refs'] = [sources[i-1] for i in ids]
-            if not {'formula', 'figure'} <= {b.get('type') for b in blocks}:
-                raise ValueError('请用至少一个公式和一张图解释关键机制，教学简化必须标明。')
-            result = validate(paper, dict(detail=detail, search_sources=sources))
-            return title, result
-        except (ValueError, KeyError, AttributeError, TypeError) as exc:
-            # Validator messages contain field names and constraints, never private data or rejected text.
-            reason = str(exc) if type(exc) is ValueError else '检查 JSON 字段和类型。'
-            if attempt:
-                raise Unavailable('精读仍未通过核对。' + reason) from None
-            context['revision'] = '上一稿未通过核对，请重写并修正这个问题。' + reason
+            revision = pool.call('pro',_request(prompt,context,cfg,locations),**budget)
+        except (Budget, Unavailable, OSError, http.client.HTTPException, ValueError):
+            record['repair_notice'] = '未取得局部修订，正文只保留已核实的内容。'
+            record.update(usage=pool.bill[start:])
+            write_json(directory,'draft-1.json',record)
+        else:
+            record.update(revision=revision,usage=pool.bill[start:])
+            write_json(directory,'draft-2.json',record)
+            checked = _evaluate(record,directory)
+    return _result(record, checked)
 
 
-def save(directory, name, data):
-    with tempfile.NamedTemporaryFile(dir=directory, mode='wb', delete=False) as f:
-        path = Path(f.name)
-        try:
-            f.write(data)
-            f.flush()
-            os.replace(path, directory / name)
-        finally:
-            path.unlink(missing_ok=True)
-
-
-def pilot(args, factory=Pool):
+def pilot(args, factory=Pool, fetch=read_html):
     from mission_daily_preview import render
 
-    raw = json.loads(args.raw.read_bytes())
-    papers = [r for r in raw['items'] if r['id'] == args.paper and r['kind'] == 'paper']
-    if len(papers) != 1:
-        raise Unavailable('请用原始材料里的论文 id。')
-    paper = papers[0]
-    prompt = args.prompt.read_bytes().decode('utf-8')
-    if not prompt.strip() or not (paper['text'] or paper['abstract']):
-        raise ValueError()
     args.out.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if any((args.out / n).exists() for n in ('paper.json', 'preview.html')):
+    if any((args.out/n).exists() for n in ('paper.json','preview.html','draft-1.json','draft-2.json','search.json')):
         raise Unavailable('此处已有结果。请直接打开，或换一个输出目录。')
-    pool = factory(args.pool, args.prices)
-    try:
-        issue = 'sample/' + day()
-        budget = dict(issue=issue, paper=issue+'/'+str(raw['day'])+'/'+str(args.paper))
-        title, answer = compose(pool, prompt, paper, budget)
-        result = dict(**answer, day=raw['day'], title=paper['title'], title_zh=title, material=paper['material'],
-                      url=paper['url'], usage=pool.bill)
-        save(args.out, 'paper.json', json.dumps(result, ensure_ascii=False, indent=2).encode())
-        save(args.out, 'preview.html', render(result).encode())
-        print('已写入 paper.json 和 preview.html。')
-    finally:
-        pool.close()
-        print(f'本次计费调用 {len(pool.bill)} 次，计入预算 {sum(r["usd"] for r in pool.bill):.6f} 美元。')
+    if getattr(args, 'from_draft', None):
+        record = json.loads(args.from_draft.read_bytes())
+        result = _result(record, _evaluate(record))
+    else:
+        raw = json.loads(args.raw.read_bytes())
+        papers = [r for r in raw['items'] if r['id'] == args.paper and r['kind'] == 'paper']
+        if len(papers) != 1:
+            raise Unavailable('请用原始材料里的论文 id。')
+        prompt = args.prompt.read_bytes().decode('utf-8')
+        if not prompt.strip():
+            raise ValueError()
+        pool = factory(args.pool, args.prices)
+        try:
+            if getattr(args,'trial',False):
+                budget = dict(issue='trial', paper=f'trial/{time.time_ns()}')
+            else:
+                budget = dict(issue=raw['day'], paper=str(raw['day'])+'/'+str(args.paper))
+            paper = material(papers[0], fetch)
+            if not (paper['text'] or paper['abstract']):
+                raise ValueError()
+            result = compose(pool, prompt, paper, budget, raw['day'], args.out)
+        finally:
+            pool.close()
+            print(f'本次计费调用 {len(pool.bill)} 次，计入预算 {sum(r["usd"] for r in pool.bill):.6f} 美元。')
+    write_json(args.out,'paper.json', result)
+    save(args.out,'preview.html',render(result).encode())
+    print('已写入 paper.json 和 preview.html。')
 
 
 def main():
     from mission_daily_pool import PRICES
     parser = argparse.ArgumentParser(description='从已采集的公开论文中选一篇，生成精读与离线预览')
-    parser.add_argument('--paper', type=int, required=True, help='论文 id，不是数组下标')
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--paper', type=int, help='论文 id，不是数组下标')
+    mode.add_argument('--from-draft', type=Path, help='从保留的原稿离线核对，不读密钥也不联网')
+    parser.add_argument('--trial',action='store_true',help='本地样刊，试读总账和每次试读独立设限')
     parser.add_argument('--raw', type=Path, default=Path('sample/raw.json'))
     parser.add_argument('--prompt', type=Path, default=Path('PROMPT-paper.md'))
-    parser.add_argument('--pool', type=Path, required=True, help='本机 0600 密钥池文件路径')
+    parser.add_argument('--pool', type=Path, help='本机 0600 密钥池文件路径')
     parser.add_argument('--prices', type=Path, default=PRICES)
     parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    if not args.from_draft and not args.pool:
+        parser.error('请指定 --pool 或用 --from-draft 离线核对。')
     os.umask(0o077)
     try:
-        pilot(parser.parse_args())
+        pilot(args)
     except Budget as exc:
         sys.exit('剩余预算不足，未继续调用。' + str(exc))
     except Unavailable as exc:

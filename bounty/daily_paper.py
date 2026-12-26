@@ -112,9 +112,7 @@ def _formula(row):
     return dict(latex=code, symbols=glossary, intuition=_text(row.get('intuition'), 600))
 
 
-def validate(source, item):
-    detail = _object(item.get('detail'))
-    references = [reference(r) for r in _rows(item.get('search_sources', []), 0, 24)]
+def checker(source, references):
     originals = [_normal(source.get(k, '')) for k in ('title','abstract','text')]
     numbers = _numbers(' '.join(originals))
 
@@ -153,6 +151,13 @@ def validate(source, item):
             _grounded(text, _numbers(quote))
         return obj
 
+    return block, numbers
+
+
+def validate(source, item):
+    detail = _object(item.get('detail'))
+    references = [reference(r) for r in _rows(item.get('search_sources', []), 0, 24)]
+    block, numbers = checker(source, references)
     takeaway = _text(detail.get('takeaway'), 240, chinese=True)
     _grounded(takeaway, numbers)
     sections, quick = [], []

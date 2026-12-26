@@ -169,7 +169,7 @@ def usage(bill):
 
 def render(result):
     title, detail = escape(result['title_zh']), result['detail']
-    source = '依据摘要' if result['material'] == 'abstract' else '依据论文节选'
+    source = escape(result.get('coverage') or ('依据摘要' if result['material'] == 'abstract' else '依据论文节选'))
     head = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
@@ -180,5 +180,7 @@ def render(result):
     body = ''.join(f'<h2><span>0{i}</span>{escape(s["label"])}</h2>'+''.join(map(block, s['blocks']))
                    for i, s in enumerate(detail['sections'], 1))
     end = ''.join('<h3>'+escape(b['label'])+'</h3>'+block(b) for b in detail['quick'])
+    if detail.get('review'):
+        end += '<h2>核对说明</h2>' + ''.join('<p>'+escape(s)+'</p>' for s in detail['review'])
     return (head + body + '<h2>快速核对</h2>' + end + usage(result['usage']) +
             '</main><script>'+CHART+'</script></html>')

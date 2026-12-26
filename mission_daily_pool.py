@@ -41,7 +41,7 @@ def encode(payload):
 
 
 def openai(key, path, body):
-    connection = http.client.HTTPSConnection('api.openai.com', timeout=180)
+    connection = http.client.HTTPSConnection('api.openai.com', timeout=600)
     try:
         connection.request('POST', '/v1' + path, encode(body),
                            {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
@@ -150,6 +150,19 @@ class Pool:
     def close(self):
         self.db.close()
 
+    def _bucket(self, field, value):
+        if field == 'issue' and value == 'trial':
+            # Include the original pilot, whose ledger entry predates --trial. Never reset its spend.
+            where, params, cap = "(issue='trial' OR issue LIKE 'sample/%')", (), self.limits['trial']
+        else:
+            where, params, cap = field+'=?', (value,), self.limits[field]
+        used = self.db.execute('SELECT COALESCE(SUM(cost),0) FROM calls WHERE '+where, params).fetchone()[0]
+        return used, cap
+
+    def remaining(self, *, issue, demand=False, paper=''):
+        scopes = {'issue': '' if demand else issue, 'demand': day() if demand else '', 'paper': paper}
+        return min(cap-used for k,v in scopes.items() if v for used,cap in [self._bucket(k,v)])
+
     def _reserve(self, name, cap, model, cost, issue, demand, paper):
         # A crash leaves the full reservation charged, never an unaccounted request.
         today = day()
@@ -157,9 +170,10 @@ class Pool:
         with self.db as db:
             db.execute('BEGIN IMMEDIATE')
             for field, bucket in buckets.items():
-                if bucket and db.execute('SELECT COALESCE(SUM(cost),0) FROM calls WHERE '+field+'=?',
-                                         (bucket,)).fetchone()[0]+cost > self.limits[field]:
-                    raise Budget(field)
+                if bucket:
+                    used, maximum = self._bucket(field, bucket)
+                    if used + cost > maximum:
+                        raise Budget('trial' if field == 'issue' and issue == 'trial' else field)
             used = db.execute('SELECT COALESCE(SUM(cost),0) FROM calls WHERE day=? AND alias=?',
                               (today, name)).fetchone()[0]
             if used + cost > cap:
@@ -180,9 +194,11 @@ class Pool:
             for field, bucket in {**buckets, 'key': today + '/' + name}.items():
                 if not bucket:
                     continue
-                query, params = ('day=? AND alias=?', (today, name)) if field == 'key' else (field+'=?', (bucket,))
-                used = db.execute('SELECT SUM(cost) FROM calls WHERE '+query, params).fetchone()[0]
-                limit = cap if field == 'key' else self.limits[field]
+                if field == 'key':
+                    used = db.execute('SELECT SUM(cost) FROM calls WHERE day=? AND alias=?', (today, name)).fetchone()[0]
+                    limit = cap
+                else:
+                    used, limit = self._bucket(field, bucket)
                 if (used >= self.rates['warn_fraction'] * limit and
                         db.execute('INSERT OR IGNORE INTO warnings VALUES(?,?)', (field, bucket)).rowcount):
                     print('早报预算提醒，已达预警线。', field, file=sys.stderr)
@@ -199,9 +215,9 @@ class Pool:
         # UTF-8 bytes bound uncached text tokens. Include framing plus hosted search's 128k window.
         maximum = len(encode(body)) + 1024 + (131072 if search else 0)
         output = body['max_output_tokens' if search else 'max_completion_tokens']
-        if maximum > self.rates['long_input'] or (search and body['max_tool_calls'] != 1):
+        if maximum > self.rates['long_input'] or (search and not 1 <= body['max_tool_calls'] <= self.rates['paper']['search_max_calls']):
             raise ValueError()
-        cost = price(self.rates, model, maximum, 0, output, int(search))
+        cost = price(self.rates, model, maximum, 0, output, body.get('max_tool_calls', 0))
         if self.resume > time.monotonic():
             raise Unavailable('限流等待中。')
         exhausted = False

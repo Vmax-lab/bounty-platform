@@ -69,7 +69,7 @@ class Review(unittest.TestCase):
 
     def test_pilot(self):
         with contextlib.redirect_stdout(StringIO()):
-            pilot(self.args, lambda *_: self.pool())
+            pilot(self.args, lambda *_: self.pool(), lambda _: '')
         self.assertEqual([r[1] for r in self.sent], ['/responses', '/chat/completions'])
         self.assertTrue(all(r[2]['model']=='gpt-6.3-astra' for r in self.sent))
         self.assertTrue(self.sent[-1][2]['messages'][0]['content'].startswith('原文。\r\n'))
@@ -82,6 +82,128 @@ class Review(unittest.TestCase):
             self.assertIn(token, html)
         self.assertNotIn('fake-first',html)
         self.assertNotIn(b'fake-first', (self.args.pool.parent/'daily-usage.sqlite3').read_bytes())
+
+    def test_three_defects_repair_only_bad_blocks_offline_replay(self):
+        self.args.trial = True
+        full = 'before 25, after 22\n' + ('X ' * 20000) + '\n## Methods\nA new observation.'
+        first = sample()
+        first['detail']['sections'][0]['blocks'][0].update(type='body-copy',text='未出错的独有正文。')
+        first['detail']['sections'][2]['blocks'].append(dict(type='paragraph',basis='experiment',
+                    text='错误数字 41。',quote='before 25, after 22'))
+        first['detail']['quick'][1].update(basis='claim',quote='invented citation')
+        bad = dict(type='paragraph',basis='experiment',text='修订仍有错误 41。',quote='before 25, after 22')
+        fixes = dict(repairs=[dict(location='核心直觉第3块',block=bad),
+                              dict(location='局限',block=dict(type='paragraph',basis='uncertain',text='测试范围不确定。')),
+                              dict(location='研究问题第1块',block=dict(type='paragraph',basis='claim',text='擅自篡改。'))])
+        self.replies = [self.mock('test','/responses',{}),
+                        (200,{},dict(choices=[dict(message=dict(content=json.dumps(first)))],
+                                     usage=dict(prompt_tokens=1000,completion_tokens=500))),
+                        (200,{},dict(choices=[dict(message=dict(content=json.dumps(fixes)))],
+                                     usage=dict(prompt_tokens=500,completion_tokens=200)))]
+        self.sent.clear()
+        with contextlib.redirect_stdout(StringIO()):
+            pilot(self.args,lambda *_:self.pool(),lambda _:full)
+        self.assertEqual(len(self.sent),3)
+        search, write, edit = [r[2] for r in self.sent]
+        self.assertEqual(search['max_tool_calls'],4)
+        self.assertEqual(write['reasoning_effort'],'high')
+        self.assertGreater(write['max_completion_tokens'],15000)
+        for call in (write, edit):
+            self.assertTrue(call['response_format']['json_schema']['strict'])
+        self.assertIn('A new observation.',write['messages'][1]['content'])
+        self.assertNotIn('未出错的独有正文',str(edit))
+        self.assertIn('错误数字 41',str(edit))
+        self.assertIn('invented citation',str(edit))
+        directory = self.args.out
+        for name in ('search.json','draft-1.json','draft-2.json','preview.html','paper.json'):
+            self.assertEqual((directory/name).stat().st_mode & 0o777,0o600)
+        draft = json.loads((directory/'draft-1.json').read_text())
+        self.assertEqual(json.loads(draft['raw']['choices'][0]['message']['content']),first)
+        self.assertEqual([r['location'] for r in draft['problems']],['核心直觉第3块','局限'])
+        self.assertIn('数字',draft['problems'][0]['reason'])
+        self.assertIn('短引',draft['problems'][1]['reason'])
+        result = json.loads((directory/'paper.json').read_text())
+        self.assertIn('未出错的独有正文',str(result))
+        self.assertNotIn('擅自篡改',str(result))
+        self.assertNotIn('错误 41',str(result))
+        self.assertNotIn('invented citation',str(result))
+        self.assertEqual(result['detail']['quick'][1]['text'],'测试范围不确定。')
+        html = (directory/'preview.html').read_text()
+        self.assertIn('格式已在本机修正',html)
+        self.assertIn('核心直觉第3块未通过核对',html)
+        for n in (1,2):
+            args = argparse.Namespace(out=directory/f'replay{n}',from_draft=directory/f'draft-{n}.json')
+            with contextlib.redirect_stdout(StringIO()):
+                pilot(args, self.fail, self.fail)
+            content = (args.out/'preview.html').read_text()
+            self.assertIn('移除',content)
+            if n==2:
+                self.assertEqual(html,content)
+            else:
+                self.assertIn('已标为不确定',content)
+
+    def test_invalid_response_saved_before_failing_on_missing_body(self):
+        self.replies = [self.mock('test','/responses',{}),
+                        (200,{},dict(choices=[dict(message=dict(content='unfinished'))],
+                                     usage=dict(prompt_tokens=1000,completion_tokens=500)))]
+        with self.assertRaises(Unavailable), contextlib.redirect_stdout(StringIO()):
+            pilot(self.args,lambda *_:self.pool(),lambda _: '')
+        first = json.loads((self.args.out/'draft-1.json').read_text())
+        self.assertEqual(first['raw']['choices'][0]['message']['content'],'unfinished')
+        self.assertEqual(len(first['missing']),4)
+
+    def test_trial_counts_previous_pilot_and_caps_each_run(self):
+        p = self.pool()
+        with p.db:
+            p.db.execute("INSERT INTO calls(issue, cost) VALUES('sample/2026-12-26',1070000000)")
+        self.assertEqual(p.remaining(issue='trial'),8_930_000_000)
+        self.assertEqual(p.remaining(issue='2026-12-26'),12_000_000_000)
+        self.replies = [(200,{},{}), (200,{},{})]
+        p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-1')
+        with self.assertRaises(Budget):
+            p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-1')
+        p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-2')
+        p.limits['trial'] = 3_600_000_000
+        with self.assertRaises(Budget):
+            p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-3')
+        self.assertEqual(len(self.sent),2)
+        self.assertEqual(p.remaining(issue='2026-12-26'),12_000_000_000)
+
+    def test_html_and_budgeted_sections(self):
+        from bounty.daily_text import extract, excerpt
+        text = extract(('<html><head><style>hidden</style></head><article><script>hidden</script>' +
+                        '<h2>Introduction</h2><p>' + 'filler '*8000 + '</p><h2>Method</h2>' +
+                        '<p>Keep method <math alttext="z_i">hidden</math></p>' +
+                        '<h2>Experiment</h2><p>Keep results</p><h2>Limitations</h2><p>Keep boundary</p>' +
+                        '<h2>References</h2>' + '末尾'*5000 + '</article></html>').encode())
+        self.assertNotIn('hidden', text)
+        self.assertEqual(excerpt(text,100000), text)
+        selected = excerpt(text,5000)
+        self.assertLessEqual(len(selected.encode()),5000)
+        for expected in ('Keep method','z_i','Keep results','Keep boundary'):
+            self.assertIn(expected, selected)
+
+    def test_nested_strict_schema(self):
+        from mission_daily_schema import paper_schema
+        found = set()
+        def check(schema, depth=0):
+            self.assertLessEqual(depth,10)
+            if 'anyOf' in schema:
+                for branch in schema['anyOf']:
+                    check(branch,depth)
+            elif schema['type']=='object':
+                self.assertFalse(schema['additionalProperties'])
+                self.assertEqual(schema['required'],list(schema['properties']))
+                for key,value in schema['properties'].items():
+                    if key in ('type','basis','kind') or (key=='label' and 'step' not in schema['properties']):
+                        self.assertTrue(value['enum'])
+                        found.add(key)
+                    check(value,depth+1)
+            elif schema['type']=='array':
+                check(schema['items'],depth+1)
+        check(paper_schema())
+        check(paper_schema(['局限']))
+        self.assertEqual(found,{'type','kind','label','basis'})
 
     def test_no_completed_search(self):
         self.replies.append((200, {}, dict(output=[])))
