@@ -60,6 +60,11 @@ class Fixture(unittest.TestCase):
         self.client = self.login(1)
         self.library_key = librarian.new_key(self.path, 'fake')
 
+    def old_translation(self, number):
+        # r6 omits both old abstracts from the reader API, even for the previous writer's in-flight jobs.
+        with connect(self.path) as db:
+            return db.execute("SELECT abstract_zh FROM daily_items WHERE id=?", (number,)).fetchone()[0]
+
     def login(self, uid):
         c = self.app.test_client()
         with c.session_transaction() as s:
@@ -154,7 +159,7 @@ class Pages(Fixture):
             queries = []
             db.set_trace_callback(queries.append)
             self.assertEqual(teaser(),dict(day=DAY,state='partial',counts=dict(paper=1,github=1,news=0),
-                                           title='重建',tags=['三维重建'],kind='paper'))
+                                           title='项目',tags=['三维重建'],kind='github'))
             self.assertEqual(teaser()['day'], DAY)
             self.assertEqual(len(queries), 1)
         page = self.client.get('/daily/'+DAY+'?format=json').json['data']
@@ -407,13 +412,14 @@ class Clicks(Fixture):
     def test_reads_are_free_concurrent_clicks_share_one_job_and_one_result(self):
         for client in (self.client,self.login(2)):
             data = client.get('/daily/item/1?format=json').json['data']['entry']
-            self.assertEqual(data['abstract'],paper()['abstract'])
-            self.assertEqual(data['abstract_zh'],brief(1)['abstract_zh'])
+            self.assertNotIn('abstract',data)
+            self.assertNotIn('abstract_zh',data)
+            self.assertIn('brief',data)
             self.assertTrue(data['can_generate'])
             self.assertIsNone(data['detail'])
             self.assertEqual(client.get('/daily/item/1/status').json['data']['entry'],data)
         self.assertIsNone(daily_work.next_one(self.path))
-        self.assertEqual(self.client.get('/daily/archive?q=测量&format=json').json['data']['total'],5)
+        self.assertEqual(self.client.get('/daily/archive?q=稀疏&format=json').json['data']['total'],5)
         clients = [self.login(1),self.login(2)]
         with ThreadPoolExecutor(2) as pool:
             replies = list(pool.map(lambda c:self.post('/daily/item/1/detail',client=c),clients))
@@ -480,7 +486,7 @@ class Clicks(Fixture):
             with self.assertRaises(InvalidAction):
                 send(self.path,job,rows[:4]+[invalid])
             self.assertEqual(self.card(1)['score'],80)
-            self.assertEqual(self.card(1)['abstract_zh'],brief(1)['abstract_zh'])
+            self.assertEqual(self.old_translation(1),brief(1)['abstract_zh'])
         send(self.path,job,rows)
-        self.assertEqual(self.card(1)['abstract_zh'],rows[0]['abstract_zh'])
+        self.assertEqual(self.old_translation(1),rows[0]['abstract_zh'])
         self.assertFalse(daily_work.next_one(self.path))

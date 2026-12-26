@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS daily_issues (
  day TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'waiting', paper_state TEXT NOT NULL DEFAULT 'waiting',
  notice TEXT NOT NULL DEFAULT '', published_at TEXT, selected INTEGER NOT NULL DEFAULT 0,
  sources_ready INTEGER NOT NULL DEFAULT 0,
+ curated INTEGER NOT NULL DEFAULT 0, rehearsal INTEGER NOT NULL DEFAULT 0,
  rank_state TEXT NOT NULL DEFAULT 'idle', rank_turn INTEGER NOT NULL DEFAULT 0,
  rank_tries INTEGER NOT NULL DEFAULT 0, rank_due INTEGER NOT NULL DEFAULT 0,
  push TEXT NOT NULL DEFAULT 'off', due INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0
@@ -52,6 +53,8 @@ CREATE TABLE IF NOT EXISTS daily_items (
  abstract TEXT NOT NULL, abstract_zh TEXT NOT NULL DEFAULT '', material TEXT NOT NULL DEFAULT 'pending', body TEXT NOT NULL DEFAULT '',
  title_zh TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL,
  score INTEGER, featured INTEGER NOT NULL DEFAULT 0, detail TEXT,
+ stage TEXT NOT NULL DEFAULT 'legacy', grade TEXT NOT NULL DEFAULT '', review_order INTEGER NOT NULL DEFAULT 0,
+ assessment TEXT NOT NULL DEFAULT '{}', brief_json TEXT, library_state TEXT NOT NULL DEFAULT '',
  brief_state TEXT NOT NULL DEFAULT 'queued', detail_state TEXT NOT NULL DEFAULT 'idle',
  turn INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0,
  on_demand INTEGER NOT NULL DEFAULT 0, budget TEXT NOT NULL DEFAULT '',
@@ -506,9 +509,13 @@ def initialize(path):
         db.executescript(SCHEMA)
         # Early pilot databases already have the four daily tables.
         for table, extra in (
-            ('daily_issues', {'rank_state': "TEXT NOT NULL DEFAULT 'idle'", 'rank_turn': 'INTEGER NOT NULL DEFAULT 0',
+            ('daily_issues', {'curated': 'INTEGER NOT NULL DEFAULT 0', 'rehearsal': 'INTEGER NOT NULL DEFAULT 0',
+                              'rank_state': "TEXT NOT NULL DEFAULT 'idle'", 'rank_turn': 'INTEGER NOT NULL DEFAULT 0',
                               'rank_tries': 'INTEGER NOT NULL DEFAULT 0', 'rank_due': 'INTEGER NOT NULL DEFAULT 0'}),
-            ('daily_items', {'on_demand': 'INTEGER NOT NULL DEFAULT 0', 'budget': "TEXT NOT NULL DEFAULT ''",
+            ('daily_items', {'stage': "TEXT NOT NULL DEFAULT 'legacy'", 'grade': "TEXT NOT NULL DEFAULT ''",
+                             'review_order': 'INTEGER NOT NULL DEFAULT 0', 'assessment': "TEXT NOT NULL DEFAULT '{}'",
+                             'brief_json': 'TEXT', 'library_state': "TEXT NOT NULL DEFAULT ''",
+                             'on_demand': 'INTEGER NOT NULL DEFAULT 0', 'budget': "TEXT NOT NULL DEFAULT ''",
                              'abstract_zh': "TEXT NOT NULL DEFAULT ''", 'requested_day': "TEXT NOT NULL DEFAULT ''",
                              'requested_by': 'INTEGER REFERENCES users(id) ON DELETE SET NULL'}),
         ):

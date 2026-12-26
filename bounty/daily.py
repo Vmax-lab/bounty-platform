@@ -10,10 +10,11 @@ from .db import connect
 BEIJING = timezone(timedelta(hours=8))
 KINDS = ('paper', 'github', 'news')
 PAGE = 30
-CARD = '''SELECT i.id,i.day,i.kind,i.original_title,i.title_zh,i.summary,i.tags,i.score,i.meta,
+CARD = '''SELECT i.id,i.day,i.kind,i.original_title,i.title_zh,i.summary,i.tags,i.score,i.grade,i.meta,
     i.featured,i.brief_state,i.detail_state,i.budget,s.user_id IS NOT NULL saved'''
 SAVED = ' FROM daily_items i LEFT JOIN daily_saves s ON s.item_id=i.id AND s.user_id=:me '
-RANK = 'i.score IS NULL,i.score DESC,i.id'
+RANK = 'i.score IS NULL,i.score DESC,i.review_order,i.id'
+VISIBLE = "i.stage IN ('legacy','selected')"
 
 
 def today():
@@ -165,17 +166,17 @@ def ingest(path, day, items):
 
 def _summary(db, day=None):
     # This is also the home-page lookup. One consistent SELECT, no source material or personal saves.
-    target = "published_at IS NOT NULL ORDER BY day DESC LIMIT 1" if day is None else "day=?"
+    target = "published_at IS NOT NULL AND rehearsal=0 ORDER BY day DESC LIMIT 1" if day is None else "day=?"
     return db.execute(f"""WITH edition AS (
-            SELECT day,state,paper_state,notice,published_at,rank_state FROM daily_issues WHERE {target}
+            SELECT day,state,paper_state,notice,published_at,rank_state,rehearsal FROM daily_issues WHERE {target}
         ), lead AS (
             SELECT coalesce(nullif(title_zh,''),original_title) AS title,tags,kind FROM daily_items
-            WHERE day=(SELECT day FROM edition) AND featured=1 AND brief_state='ready'
-            ORDER BY CASE kind WHEN 'paper' THEN 0 WHEN 'github' THEN 1 ELSE 2 END,score DESC,id LIMIT 1
+            WHERE day=(SELECT day FROM edition) AND featured=1 AND brief_state='ready' AND stage IN ('legacy','selected')
+            ORDER BY score DESC,review_order,id LIMIT 1
         ) SELECT e.*,l.title,l.tags,l.kind,max(i.budget='issue' OR i.budget='key' AND i.brief_state='failed') paused,count(i.id) AS total,count(CASE WHEN i.brief_state='ready' THEN 1 END) completed,
             count(CASE WHEN i.kind='paper' THEN 1 END) paper,count(CASE WHEN i.kind='github' THEN 1 END) github,
             count(CASE WHEN i.kind='news' THEN 1 END) news
-            FROM edition e LEFT JOIN lead l ON 1 LEFT JOIN daily_items i ON i.day=e.day GROUP BY e.day""",
+            FROM edition e LEFT JOIN lead l ON 1 LEFT JOIN daily_items i ON i.day=e.day AND {VISIBLE} GROUP BY e.day""",
                       () if day is None else (day,)).fetchone()
 
 
@@ -194,6 +195,8 @@ def issue(db, day):
                         counts=dict.fromkeys(KINDS, 0), total=0, completed=0, lead='')
         return None
     note = row['notice']
+    if row['rehearsal']:
+        note = '演练刊，不会推送。' + note
     if row['rank_state'] in ('failed','budget'):
         note += '复评未完成，当前按短评分排序。'
     if row['paused'] or row['rank_state'] == 'budget':
@@ -211,6 +214,8 @@ def _card(row):
                 saved=bool(row['saved']), featured=bool(row['featured']))
     if 'detail' in card:
         card['detail'] = json.loads(row['detail']) if row['detail'] else None
+        brief = card.pop('brief_json')
+        card['brief'] = json.loads(brief) if brief else None
         topic = card.pop('topic_id')
         card['talk_url'] = f'/talk/{topic}' if topic else None
     return card
@@ -218,21 +223,19 @@ def _card(row):
 
 def picks(entries, limit=5):
     selected = [entry for entry in entries if entry['featured']]
-    # The headlines should not crowd out the best repository or news story.
-    first = [next((e for e in selected if e['kind'] == kind), None) for kind in KINDS]
-    return ([e for e in first if e] + [e for e in selected if e not in first])[:limit]
+    return selected[:limit]
 
 
 def edition(db, me, day):
     current = issue(db, day)
     if not current:
         return None
-    entries = [_card(row) for row in db.execute(CARD + SAVED + f'WHERE i.day=:day ORDER BY {RANK}', dict(me=me, day=day))]
+    entries = [_card(row) for row in db.execute(CARD + SAVED + f'WHERE i.day=:day AND {VISIBLE} ORDER BY {RANK}', dict(me=me, day=day))]
     weekly = []
     when = date.fromisoformat(day)
     if when.weekday() == 6:
         weekly = [_card(row) for row in db.execute(CARD + SAVED + f"""WHERE i.kind='paper' AND i.day>=:start
-                  AND i.day<:day AND i.brief_state='ready' ORDER BY {RANK} LIMIT 10""",
+                  AND i.day<:day AND {VISIBLE} AND i.brief_state='ready' ORDER BY {RANK} LIMIT 10""",
                   dict(me=me, day=day, start=(when - timedelta(days=6)).isoformat()))]
     previous = db.execute('SELECT max(day) FROM daily_issues WHERE day<?', (day,)).fetchone()[0]
     following = db.execute('SELECT min(day) FROM daily_issues WHERE day>?', (day,)).fetchone()[0]
@@ -243,15 +246,13 @@ DEMAND_STOP = '今天的精读额度用完了，明天再来'
 
 
 def entry(db, me, item_id):
-    row = db.execute(CARD + ',i.detail,i.material,i.topic_id,i.abstract,i.abstract_zh,i.requested_day' +
-                     SAVED + 'WHERE i.id=:item', dict(me=me, item=item_id)).fetchone()
+    row = db.execute(CARD + ',i.detail,i.material,i.topic_id,i.brief_json,i.requested_day' +
+                     SAVED + 'WHERE i.id=:item AND ' + VISIBLE, dict(me=me, item=item_id)).fetchone()
     if not row:
         return None
     card = _card(row)
     day = today()
     requested = card.pop('requested_day')
-    if card['kind'] != 'paper':
-        card['abstract'] = ''
     card['can_generate'] = False
     if card['detail_state'] not in ('idle','failed'):
         return card
@@ -275,9 +276,9 @@ def archive(db, me, q='', kind='', tag='', saved=False, page=1):
     result = dict(params, entries=[], issues=[])
     args = dict(params, me=me, token=encode(tag), limit=PAGE, offset=(page - 1) * PAGE)
     if q or kind or tag or saved:
-        where = SAVED + """WHERE (NOT :saved OR s.user_id IS NOT NULL) AND (:kind='' OR i.kind=:kind)
+        where = SAVED + f"""WHERE {VISIBLE} AND (NOT :saved OR s.user_id IS NOT NULL) AND (:kind='' OR i.kind=:kind)
             AND (:tag='' OR instr(i.tags,:token)>0) AND (:q='' OR instr(lower(i.original_title || ' ' || i.title_zh
-            || ' ' || i.summary || ' ' || i.abstract_zh || ' ' || i.tags || ' ' || coalesce(i.detail,'')),lower(:q))>0)"""
+            || ' ' || i.summary || ' ' || coalesce(i.brief_json,'') || ' ' || i.tags || ' ' || coalesce(i.detail,'')),lower(:q))>0)"""
         total = db.execute('SELECT COUNT(*)' + where, args).fetchone()[0]
         result['entries'] = [_card(row) for row in db.execute(CARD + where +
             f' ORDER BY i.day DESC,{RANK} LIMIT :limit OFFSET :offset', args)]

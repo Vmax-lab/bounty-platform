@@ -339,13 +339,13 @@ class Publication(Fixture):
 
 [少量视角也能校准相机](https://example.org/daily/item/1)　联合调整位姿与外观，减轻杯沿重影。
 
-[一键检查标定误差](https://example.org/daily/item/3)　开源工具把偏差最大的视角标在图上。
-
-[抓取评测开放原始记录](https://example.org/daily/item/5)　可按遮挡程度重看失败案例。
-
 [给机器人补一段触觉](https://example.org/daily/item/2)　夹爪打滑时用接触信号修正力度。
 
+[一键检查标定误差](https://example.org/daily/item/3)　开源工具把偏差最大的视角标在图上。
+
 [离线回放抓取轨迹](https://example.org/daily/item/4)　用同一段轨迹比较不同控制器。
+
+[抓取评测开放原始记录](https://example.org/daily/item/5)　可按遮挡程度重看失败案例。
 
 论文 2 篇 · GitHub 2 个 · 资讯 2 条
 
@@ -390,9 +390,9 @@ class Publication(Fixture):
 
 [一键检查标定误差](https://example.org/daily/item/1)　开源工具把偏差最大的视角标在图上。
 
-[抓取评测开放原始记录](https://example.org/daily/item/3)　可按遮挡程度重看失败案例。
-
 [离线回放抓取轨迹](https://example.org/daily/item/2)　用同一段轨迹比较不同控制器。
+
+[抓取评测开放原始记录](https://example.org/daily/item/3)　可按遮挡程度重看失败案例。
 
 论文 0 篇 · GitHub 2 个 · 资讯 1 条
 

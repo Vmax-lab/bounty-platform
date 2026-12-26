@@ -144,7 +144,7 @@ class Editor(Fixture):
                                   completion([dict(id=n,abstract_zh='重新翻译摘要。') for n in (1,2)])]
         self.assertEqual(self.editor.turn(),2)
         self.assertNotIn(brief(1)['abstract_zh'],str(self.model.call_args))
-        self.assertEqual(self.card(1)['abstract_zh'],'重新翻译摘要。')
+        self.assertEqual(self.old_translation(1),'重新翻译摘要。')
         self.assertEqual(self.card(1)['score'],15)
         self.assertEqual(self.card(2)['score'],98)
         self.assertTrue(self.card(2)['featured'])

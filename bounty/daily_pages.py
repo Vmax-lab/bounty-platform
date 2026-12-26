@@ -1,7 +1,11 @@
 """Member pages only. The independent writer has separate endpoints in bounty.api."""
 from flask import Blueprint, abort, g, jsonify, redirect, render_template, request, url_for
 
+from markupsafe import Markup
+
 from . import daily, daily_work, talk
+from .daily_math import mathml
+from .daily_paper import BASIS, valid_link
 from .db import connect
 
 
@@ -21,6 +25,15 @@ def install(app):
     app.jinja_env.globals['daily_enabled'] = app.config['DAILY_ENABLED']
     path = app.config['DATABASE']
     page = Blueprint('daily', __name__, url_prefix='/daily')
+
+    app.jinja_env.globals.update(daily_basis=BASIS, daily_reference=valid_link)
+
+    @app.template_filter('daily_formula')
+    def formula(value, block=False):
+        try:
+            return Markup(mathml(value,'block' if block else 'inline'))
+        except ValueError:
+            return value
 
     @app.template_global()
     def daily_teaser():
@@ -56,7 +69,7 @@ def install(app):
 
     @page.get('')
     def today():
-        return issue(daily.today())
+        return issue(app.config.get('DAILY_DEMO_DAY') or daily.today())
 
     @page.get('/<day>')
     def issue(day):
@@ -79,7 +92,7 @@ def install(app):
             abort(400)
         with connect(path) as db:
             data = daily.archive(db, g.user['id'], args.get('q', '').strip()[:100], kind,
-                                 args.get('tag', '').strip()[:16], saved == '1', int(n))
+                                 args.get('tag', '').strip()[:20], saved == '1', int(n))
         return reply(data, 'daily_archive.html')
 
     @page.get('/item/<int:item_id>')
