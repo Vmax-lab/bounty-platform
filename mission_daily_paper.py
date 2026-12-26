@@ -100,13 +100,19 @@ def material(paper, fetch):
 def research(pool, paper, budget, directory=None):
     cfg = pool.rates['paper']
     query = dict(title=paper['title'][:500], abstract=paper['abstract'][:3000])
-    reply = pool.call('pro', dict(
-        instructions=RESEARCH, input=encode(query).decode(),
-        tools=[dict(type='web_search', search_context_size='low', filters=dict(allowed_domains=list(SITES)))],
-        tool_choice='required', include=['web_search_call.action.sources'], max_tool_calls=cfg['search_max_calls'],
-        max_output_tokens=cfg['search_max_output_tokens']), **budget)
-    output = reply.get('output') or []
-    write_json(directory, 'search.json', dict(output=output, usage=pool.bill[-1:]))
+    path = directory/'search.json' if directory else None
+    if path and path.is_file():
+        found = json.loads(path.read_bytes())
+        output = found['output']
+        pool.bill.extend(found['usage'])
+    else:
+        reply = pool.call('pro', dict(
+            instructions=RESEARCH, input=encode(query).decode(),
+            tools=[dict(type='web_search', search_context_size='low', filters=dict(allowed_domains=list(SITES)))],
+            tool_choice='required', include=['web_search_call.action.sources'], max_tool_calls=cfg['search_max_calls'],
+            max_output_tokens=cfg['search_max_output_tokens']), **budget)
+        output = reply.get('output') or []
+        write_json(directory, 'search.json', dict(output=output, usage=pool.bill[-1:]))
     if not any(r.get('type') == 'web_search_call' and r.get('status') == 'completed' for r in output):
         raise Unavailable('未取得已完成的网页搜索。')
     # Only accept provider-generated URL citations. Never parse a URL from generated text.
@@ -210,18 +216,30 @@ def _fit(pool, budget, paper, prompt, context):
 
 def compose(pool, prompt, paper, budget, issue_day, directory=None):
     start = len(pool.bill)
-    sources, notes = research(pool, paper, budget, directory)
-    paper = {k: paper[k] for k in ('id','kind','title','abstract','material','url','text','coverage') if k in paper}
-    context = {k:paper[k] for k in ('title','abstract','material')}
-    context.update(search_notes=notes, bibliography=[dict(n=i, title=r['title']) for i,r in enumerate(sources,1)])
-    paper = _fit(pool, budget, paper, prompt, context)
     cfg = pool.rates['paper']
-    reply = pool.call('pro', _request(prompt,context,cfg), **budget)
-    record = dict(day=issue_day, paper=paper, sources=sources, usage=pool.bill[start:], raw=reply)
-    # Persist paid output before parsing. Do not overwrite draft-1 with a local correction or another response.
-    write_json(directory,'draft-1.json',record)
+    path = next((directory/name for name in ('draft-2.json','draft-1.json')
+                 if directory and (directory/name).is_file()), None)
+    if path:
+        record = json.loads(path.read_bytes())
+        if (record['day'],record['paper']['id'],record['paper']['url']) != (issue_day,paper['id'],paper['url']):
+            raise ValueError()
+        pool.bill.extend(record['usage'])
+        paper, sources = record['paper'],record['sources']
+        notes = record.get('search_notes',[])
+        if 'revision' in record:
+            return _result(record,_evaluate(record))
+    else:
+        sources,notes = research(pool,paper,budget,directory)
+        paper = {k:paper[k] for k in ('id','kind','title','abstract','material','url','text','coverage') if k in paper}
+    context = {k:paper[k] for k in ('title','abstract','material')}
+    context.update(search_notes=notes, bibliography=[dict(n=i,title=r['title']) for i,r in enumerate(sources,1)])
+    if not path:
+        paper = _fit(pool,budget,paper,prompt,context)
+        reply = pool.call('pro',_request(prompt,context,cfg),**budget)
+        record = dict(day=issue_day,paper=paper,sources=sources,search_notes=notes,usage=pool.bill[start:],raw=reply)
+        write_json(directory,'draft-1.json',record)
     checked = _evaluate(record,directory)
-    if record['problems'] and _response(reply):
+    if record['problems'] and _response(record['raw']) and 'repair_notice' not in record:
         locations = [p['location'] for p in record['problems']]
         context.update(problems=record['problems'], text=relevant_text(paper,record['problems']))
         try:

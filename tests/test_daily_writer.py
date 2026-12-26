@@ -106,21 +106,21 @@ class Editor(Fixture):
         self.model.return_value = completion([brief(1),brief(2),dict(brief(3),summary='整理新内容。')])
         self.assertEqual(self.editor.turn(),3)
         self.assertIsNone(self.editor.turn())
-        for i in (1,2,3):
+        for i in (1,3):
             self.post(f'/daily/item/{i}/detail')
-        with connect(self.path,write=True) as db:
-            db.execute('UPDATE daily_items SET featured=1,on_demand=0 WHERE id=2')
         self.model.side_effect = [completion(sample()),completion([detail(3,'news')]),completion(sample())]
         for i in (1,3,2):
-            self.assertEqual(self.editor.turn(),1)
+            if i==2:
+                self.post('/daily/item/2/detail')
+            self.assertEqual(self.editor.turn(demand_only=True),1)
             self.assertEqual(self.card(i)['detail_state'],'ready')
         self.assertEqual([call.args[0]['model'] for call in self.model.call_args_list],
                          ['gpt-6-luna','gpt-6.3-astra','gpt-6.2-sol','gpt-6.3-astra'])
         self.assertEqual(self.actions.count('/responses'),2)
         self.assertEqual(len(list(self.editor.drafts.glob('*/draft-1.json'))),4)
         ledger = self.editor.pool.db
-        self.assertEqual(ledger.execute("SELECT count(*) FROM calls WHERE demand<>''").fetchone()[0],3)
-        self.assertEqual(ledger.execute("SELECT count(*) FROM calls WHERE issue=?",(DAY,)).fetchone()[0],3)
+        self.assertEqual(ledger.execute("SELECT count(*) FROM calls WHERE demand<>''").fetchone()[0],5)
+        self.assertEqual(ledger.execute("SELECT count(*) FROM calls WHERE issue=?",(DAY,)).fetchone()[0],1)
         for call in self.model.call_args_list:
             payload = call.args[0]
             self.assertTrue(payload['response_format']['json_schema']['strict'])
@@ -140,8 +140,11 @@ class Editor(Fixture):
         self.assertEqual(self.model.call_args.args[0]['model'],'gpt-6.2-sol')
         with connect(self.path,write=True) as db:
             db.execute("UPDATE daily_issues SET rank_due=0")
-        self.model.return_value = completion([dict(id=1,score=15),dict(id=2,score=98)])
+        self.model.side_effect = [completion([dict(id=1,score=15),dict(id=2,score=98)]),
+                                  completion([dict(id=n,abstract_zh='重新翻译摘要。') for n in (1,2)])]
         self.assertEqual(self.editor.turn(),2)
+        self.assertNotIn(brief(1)['abstract_zh'],str(self.model.call_args))
+        self.assertEqual(self.card(1)['abstract_zh'],'重新翻译摘要。')
         self.assertEqual(self.card(1)['score'],15)
         self.assertEqual(self.card(2)['score'],98)
         self.assertTrue(self.card(2)['featured'])

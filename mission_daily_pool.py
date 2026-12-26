@@ -103,8 +103,19 @@ def tokens(reply, search):
     return i, cached, o, calls
 
 
+class Gate:
+    """Workers keep separate SQLite connections but share disabled keys and provider backoff."""
+    def __init__(self):
+        self.blocked = set()
+        self.resume = 0
+
+
 class Pool:
-    def __init__(self, path, prices=PRICES, transport=openai, sleep=time.sleep):
+    @property
+    def resume(self):
+        return self.gate.resume
+
+    def __init__(self, path, prices=PRICES, transport=openai, sleep=time.sleep, gate=None):
         path = Path(path)
         cfg = private_json(path)
         if cfg['base_url'].rstrip('/') not in ('https://api.openai.com', 'https://api.openai.com/v1'):
@@ -129,8 +140,8 @@ class Pool:
             raise ValueError()
         self.transport, self.sleep = transport, sleep
         self.bill = []
-        self.blocked = set()
-        self.resume = 0
+        self.gate = gate or Gate()
+        self.blocked = self.gate.blocked
         ledger = path.with_name('daily-usage.sqlite3')
         fd = os.open(ledger, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
@@ -166,6 +177,8 @@ class Pool:
     def _reserve(self, name, cap, model, cost, issue, demand, paper):
         # A crash leaves the full reservation charged, never an unaccounted request.
         today = day()
+        if demand and demand is not True and demand != today:
+            raise Budget('demand')
         buckets = {'issue': '' if demand else issue, 'demand': today if demand else '', 'paper': paper}
         with self.db as db:
             db.execute('BEGIN IMMEDIATE')
@@ -174,6 +187,10 @@ class Pool:
                     used, maximum = self._bucket(field, bucket)
                     if used + cost > maximum:
                         raise Budget('trial' if field == 'issue' and issue == 'trial' else field)
+            if issue.startswith('sample/'):
+                used, maximum = self._bucket('issue', 'trial')
+                if used + cost > maximum:
+                    raise Budget('trial')
             used = db.execute('SELECT COALESCE(SUM(cost),0) FROM calls WHERE day=? AND alias=?',
                               (today, name)).fetchone()[0]
             if used + cost > cap:
@@ -247,11 +264,14 @@ class Pool:
                     break
                 if status == 429:
                     delay = retry_after(headers)
-                    self.resume = time.monotonic() + delay
+                    resume = time.monotonic() + delay
+                    self.gate.resume = max(resume,self.gate.resume)
                     if attempt or delay > 120:
                         raise Unavailable('限流，已按响应时间暂停。')
                     self.sleep(delay)
-                    self.resume = 0
+                    if self.gate.resume > resume:
+                        raise Unavailable('限流等待中。')
+                    self.gate.resume = 0
                     continue
                 raise Unavailable(f'模型接口返回 HTTP {int(status)}。')
         if exhausted:

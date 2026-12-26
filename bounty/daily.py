@@ -6,7 +6,6 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .db import connect
-from .service import InvalidAction
 
 BEIJING = timezone(timedelta(hours=8))
 KINDS = ('paper', 'github', 'news')
@@ -112,6 +111,7 @@ def material_text(kind, text):
 def ingest(path, day, items):
     """Import one bounded source batch. Refresh links without erasing a draft or a member's save."""
     if not valid_day(day):
+        from .service import InvalidAction
         raise InvalidAction('早报日期不对。')
     ids, changed = [], False
     with connect(path, write=True) as db:
@@ -149,8 +149,8 @@ def ingest(path, day, items):
                       encode(tags[:4]), 'full' if text else 'pending', text)
             if old:
                 db.execute("""UPDATE daily_items SET kind='paper',original_title=?,meta=?,abstract=?,tags=?,
-                    material=?,body=?,title_zh='',summary='',score=NULL,featured=0,detail=NULL,brief_state='queued',
-                    detail_state=CASE WHEN detail_state='idle' THEN 'idle' ELSE 'queued' END,turn=turn+1,
+                    material=?,body=?,title_zh='',summary='',abstract_zh='',score=NULL,featured=0,detail=NULL,brief_state='queued',
+                    detail_state=CASE WHEN requested_by IS NOT NULL THEN 'queued' ELSE 'idle' END,turn=turn+1,
                     due=0,tries=0,budget='' WHERE id=?""", (*fields, old['id']))
             else:
                 row = db.execute('''INSERT INTO daily_items(day,kind,source_key,original_title,meta,abstract,tags,material,body)
@@ -172,7 +172,7 @@ def _summary(db, day=None):
             SELECT coalesce(nullif(title_zh,''),original_title) AS title,tags,kind FROM daily_items
             WHERE day=(SELECT day FROM edition) AND featured=1 AND brief_state='ready'
             ORDER BY CASE kind WHEN 'paper' THEN 0 WHEN 'github' THEN 1 ELSE 2 END,score DESC,id LIMIT 1
-        ) SELECT e.*,l.title,l.tags,l.kind,max(i.budget<>'') paused,count(i.id) AS total,count(CASE WHEN i.brief_state='ready' THEN 1 END) completed,
+        ) SELECT e.*,l.title,l.tags,l.kind,max(i.budget='issue' OR i.budget='key' AND i.brief_state='failed') paused,count(i.id) AS total,count(CASE WHEN i.brief_state='ready' THEN 1 END) completed,
             count(CASE WHEN i.kind='paper' THEN 1 END) paper,count(CASE WHEN i.kind='github' THEN 1 END) github,
             count(CASE WHEN i.kind='news' THEN 1 END) news
             FROM edition e LEFT JOIN lead l ON 1 LEFT JOIN daily_items i ON i.day=e.day GROUP BY e.day""",
@@ -205,7 +205,8 @@ def issue(db, day):
 def _card(row):
     card = dict(row)
     card.update(json.loads(card.pop('meta')))
-    card['notice'] = '写作预算不足，暂时停在这里。' if card.pop('budget') else ''
+    budget = card.pop('budget')
+    card['notice'] = '写作预算不足，暂时停在这里。' if budget in ('issue','key') else ''
     card.update(title=card.pop('title_zh') or card['original_title'], tags=json.loads(row['tags']),
                 saved=bool(row['saved']), featured=bool(row['featured']))
     if 'detail' in card:
@@ -238,9 +239,35 @@ def edition(db, me, day):
     return dict(issue=current, entries=entries, picks=picks(entries), weekly=weekly, previous=previous, following=following)
 
 
+DEMAND_STOP = '今天的精读额度用完了，明天再来'
+
+
 def entry(db, me, item_id):
-    row = db.execute(CARD + ',i.detail,i.material,i.topic_id' + SAVED + 'WHERE i.id=:item', dict(me=me, item=item_id)).fetchone()
-    return _card(row) if row else None
+    row = db.execute(CARD + ',i.detail,i.material,i.topic_id,i.abstract,i.abstract_zh,i.requested_day' +
+                     SAVED + 'WHERE i.id=:item', dict(me=me, item=item_id)).fetchone()
+    if not row:
+        return None
+    card = _card(row)
+    day = today()
+    requested = card.pop('requested_day')
+    if card['kind'] != 'paper':
+        card['abstract'] = ''
+    card['can_generate'] = False
+    if card['detail_state'] not in ('idle','failed'):
+        return card
+    # The POST re-reads these predicates under BEGIN IMMEDIATE. No requester ID leaves this database.
+    if db.execute("SELECT 1 FROM daily_sources WHERE name='demand_stop' AND value=?", (day,)).fetchone():
+        card['notice'] = DEMAND_STOP
+    elif requested == day and row['budget'] in ('paper','demand','key'):
+        card['notice'] = DEMAND_STOP if row['budget']=='demand' else '这篇暂时没有足够的写作额度，明天再试。'
+    elif db.execute("""SELECT 1 FROM daily_items WHERE requested_by=?
+                       AND detail_state IN ('queued','fetching','writing') LIMIT 1 OFFSET 1""",(me,)).fetchone():
+        card['notice'] = '你已有 2 篇精读在排队或撰写，等其中一篇完成后再试。'
+    else:
+        card['can_generate'] = True
+        if card['brief_state']=='ready':
+            card['notice'] = ''
+    return card
 
 
 def archive(db, me, q='', kind='', tag='', saved=False, page=1):
@@ -250,7 +277,7 @@ def archive(db, me, q='', kind='', tag='', saved=False, page=1):
     if q or kind or tag or saved:
         where = SAVED + """WHERE (NOT :saved OR s.user_id IS NOT NULL) AND (:kind='' OR i.kind=:kind)
             AND (:tag='' OR instr(i.tags,:token)>0) AND (:q='' OR instr(lower(i.original_title || ' ' || i.title_zh
-            || ' ' || i.summary || ' ' || i.tags || ' ' || coalesce(i.detail,'')),lower(:q))>0)"""
+            || ' ' || i.summary || ' ' || i.abstract_zh || ' ' || i.tags || ' ' || coalesce(i.detail,'')),lower(:q))>0)"""
         total = db.execute('SELECT COUNT(*)' + where, args).fetchone()[0]
         result['entries'] = [_card(row) for row in db.execute(CARD + where +
             f' ORDER BY i.day DESC,{RANK} LIMIT :limit OFFSET :offset', args)]

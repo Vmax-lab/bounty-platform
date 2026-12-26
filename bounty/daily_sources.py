@@ -174,12 +174,86 @@ def announcements(raw, category, day, skip):
 
 
 # Do not give a fast-growing spam/list repository or a corporate announcement a slot.
-SKIP_REPO = re.compile(r'awesome[-_ ]|curated list|prompt.collection|\b(?:nsfw|uncensored|keygen|activator|'
-                       r'crack|adult|hentai|porn|undress)\b|成人|色情|破解版', re.I)
+_GH_ADULT_SPAM_TERMS = (
+    'uncensored', 'nsfw', '18+', 'adult', 'porn', 'hentai', 'erotic', 'nude', 'nudity',
+    'waifu', 'girlfriend', 'boyfriend', 'pour-adultes', 'deepnude', 'undress', 'onlyfans',
+    'hot ai photo', 'without limits', 'no filter', 'anime-ai-image', 'ai-photo-video-generator',
+    'ai-image-video-generator', 'best-video-tool', 'crack', 'keygen', 'activator', 'free-nitro',
+    '成人', '色情', '无审查', '无限制生成', '涩图',
+)
+_GH_LIST_SHELL_TERMS = (
+    'awesome-', 'awesome_', 'awesome list', 'curated list', 'collection of papers',
+    'paper-list', 'papers-list', 'reading-list', 'must-read', 'interview-questions',
+    'roadmap', 'bookmarks', 'resources-list', 'prompts-list', 'skills for coding agents',
+    'prompt-collection', 'system-prompts',
+)
+_GH_FAMOUS_CLONES = {
+    'chatdev': ('openbmb',),
+    'plandex': ('plandex-ai',),
+    'milvus': ('milvus-io',),
+    'openai-agents-sdk': ('openai',),
+    'ollama': ('ollama',),
+    'vllm': ('vllm-project',),
+    'comfyui': ('comfyanonymous',),
+    'open-webui': ('open-webui',),
+    'dify': ('langgenius',),
+    'langchain': ('langchain-ai',),
+    'transformers': ('huggingface',),
+    'llama.cpp': ('ggml-org', 'ggerganov'),
+}
+
+
+def keep_repository(repo):
+    """Apply the same spam, shell and copy filters to the sample and the live GitHub API."""
+    name = (repo.get('full_name') or repo.get('key') or repo.get('title') or '').lower()
+    if not REPO.fullmatch(name) or repo.get('archived') or repo.get('fork') or repo.get('private'):
+        return False
+    desc = repo.get('description') or repo.get('abstract') or ''
+    readme = (repo.get('readme') or repo.get('text') or '').strip()
+    text = ' '.join((name, desc, ' '.join(repo.get('topics') or []))).lower()
+    if any(term in text for term in _GH_ADULT_SPAM_TERMS + _GH_LIST_SHELL_TERMS):
+        return False
+    if re.search(r'uncensored|nsfw|18\+|porn|hentai|adult only', readme[:2500], re.I):
+        return False
+    owner, short = name.split('/')
+    if short in _GH_FAMOUS_CLONES and owner not in _GH_FAMOUS_CLONES[short]:
+        return False
+    language = (repo.get('language') or '').strip().lower()
+    if language in ('', 'n/a', 'markdown', 'html', 'css', 'tex', 'text') or not (desc.strip() or readme):
+        return False
+    stars = repo.get('stargazers_count', repo.get('stars')) or 0
+    forks = repo.get('forks_count',repo.get('forks')) or 0
+    issues = repo.get('open_issues_count',repo.get('open_issues')) or 0
+    size = repo.get('size_kb',repo.get('size'))
+    if not forks and not issues and (stars >= 200 or 'plug-in' in short or 'plugin-free' in short):
+        return False
+    if readme and len(readme) < 180 and stars >= 150 and forks < 5:
+        return False
+    return size is None or size >= (20 if stars >= 200 else 1)
+
+
 TECH = re.compile(r'\b(?:ai|ml|llms?|vlms?|gpt|cuda|openai|deepmind|pytorch|transformer|inference|'
                   r'quantization|dataset|diffusion|benchmark|deep learning|machine learning|generative|'
                   r'genai|chatgpt|gemini|open.weight|embeddings?|neural|multimodal)\b|人工智能|大模型', re.I)
-COMPANY = re.compile(r'new office|board of directors|fundraising|valuation|series [abc]\b|raises \$|上市|融资', re.I)
+COMPANY = re.compile(r'new office|opening an |office in |board of directors|fundraising|financial services|'
+                     r'finance app|tips and prompts|what artists taught us|what should companies invest|'
+                     r'washington fight|future shock|lobbying|valuation|series [abc]\b|raises \$|\bipo\b|lawsuit|'
+                     r'sues |antitrust|acquisition|partnership with|advertising|上市|融资|估值|高管|财报|商业合作', re.I)
+RESEARCH = re.compile(r'open[ -](?:source|weight)|benchmark|paper|arxiv|embedding|inference|robot|simulation|'
+                      r'world model|physicist|biomedicine|safety case|attractor|开源|论文|推理|具身|仿真', re.I)
+MODELS = re.compile(r'weights|release|introducing |agentic|guardrail|alignment|evaluation|reasoning|transformer|'
+                    r'openai|claude|deepseek|qwen|opus|研究进展|模型|基准|权重', re.I)
+
+
+def keep_news(title, summary, source):
+    if source == 'HF Papers' or source.startswith('hf-mirror'):
+        return True
+    text = title+' '+summary
+    if re.search(r'christmas carol|brass band|spacewalk|grug brained|datasette plugin|fiction books|sports', text, re.I):
+        return False
+    if RESEARCH.search(text):
+        return True
+    return not COMPANY.search(text) and bool(TECH.search(text) or MODELS.search(text) or _tags(text, False))
 
 
 def repositories(raw, now, previous):
@@ -200,10 +274,7 @@ def repositories(raw, now, previous):
             rate, basis = (stars - old[1]) * 86400 / (now.timestamp() - old[0]), 'observed'
         else:
             rate, basis = stars / max(1, (now - created).total_seconds() / 86400), 'since_creation'
-        text = ' '.join((name, repo.get('description') or '', ' '.join(repo.get('topics') or [])))
-        if (rate <= 0 or SKIP_REPO.search(text) or repo.get('size') == 0
-                or ('language' in repo and repo['language'] in (None, 'HTML', 'CSS', 'TeX', 'Markdown'))
-                or (stars >= 200 and repo.get('forks_count') == 0 and repo.get('open_issues_count') == 0)):
+        if rate <= 0 or not keep_repository(repo):
             continue
         rows.append(dict(kind='github', title=name, abstract=repo.get('description') or '',
                          url='https://github.com/' + name, source='GitHub', tags=repo.get('topics') or [],
@@ -223,9 +294,7 @@ def news(raw, source, now):
         if not title or not url or not stamp or not floor <= stamp <= now:
             return
         summary = as_text(abstract or '', 1200)
-        signals = title + ' ' + summary
-        if (COMPANY.search(title) or
-                (source == 'Hacker News' and not (TECH.search(signals) or _tags(signals, False)))):
+        if not keep_news(title, summary, source):
             return
         rows.append(dict(kind='news', title=title, abstract=summary,
                          url=url, source=source, published_at=stamp.isoformat(),

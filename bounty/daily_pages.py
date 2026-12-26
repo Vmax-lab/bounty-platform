@@ -97,8 +97,10 @@ def install(app):
     @page.post('/item/<int:item_id>/detail')
     def request_detail(item_id):
         with connect(path, write=True) as db:
-            daily_work.request_detail(db, find(db, item_id))
+            accepted = daily_work.request_detail(db, find(db, item_id), g.user['id'])
             row = find(db, item_id)
+        if accepted and 'daily_wake' in app.extensions:
+            app.extensions['daily_wake'].set()
         return changed(item_id, dict(entry=row))
 
     @page.post('/item/<int:item_id>/save')

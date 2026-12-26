@@ -112,6 +112,7 @@ class Feeds(Fixture):
         now = at()
         def repo(name, stars, age):
             return dict(full_name='example/' + name, stargazers_count=stars, license=dict(spdx_id='MIT'),
+                        description='Robot training', language='Python', forks_count=3,
                         created_at=(now - timedelta(days=age)).isoformat())
         entries = [repo('old', 800, 26), repo('new', 100, 2), repo('losing', 900, 28), repo('observed', 200, 7)]
         known = {'example/' + k: [now.timestamp() - 86400, v] for k, v in [('old', 799), ('losing', 901), ('observed', 120)]}
@@ -294,9 +295,11 @@ class Publication(Fixture):
         job = work.next_one(self.path)
         send(self.path, job, [dict(brief(1), title_zh='一篇论文 @所有人')])
         self.collect()
-        self.assertIsNone(self.state()['published_at'])
+        self.assertTrue(self.state()['published_at'])
         self.assertTrue(self.card(1)['featured'])
-        send(self.path, work.next_one(self.path), [detail(1)])
+        self.assertEqual(self.card(1)['detail_state'],'idle')
+        self.assertIsNone(work.next_one(self.path))
+        self.service.read.assert_not_called()
         self.now = at(9, 19)
         self.collect()
         self.assertEqual(self.state()['state'], 'published')
@@ -332,7 +335,7 @@ class Publication(Fixture):
             msg = run._bulletin(db, DAY, self.channel.origin)
             self.assertEqual(msg['msgtype'], 'markdown')
             self.assertEqual(msg['at'], dict(isAtAll=False,atMobiles=[]))
-            self.assertEqual(msg['markdown']['text'], """【結 YUI】实验室早报 · 2026-12-25
+            self.assertEqual(msg['markdown']['text'], """【結 YUI】实验室早报 · 12 月 25 日 周五
 
 [少量视角也能校准相机](https://example.org/daily/item/1)　联合调整位姿与外观，减轻杯沿重影。
 
@@ -347,6 +350,21 @@ class Publication(Fixture):
 论文 2 篇 · GitHub 2 个 · 资讯 2 条
 
 [看完整早报](https://example.org/daily/2026-12-25)""")
+            db.execute("UPDATE daily_issues SET state='partial'")
+            db.execute("UPDATE daily_items SET brief_state='queued' WHERE id NOT IN (1,3)")
+            text = run._bulletin(db, DAY, self.channel.origin)['markdown']['text']
+            self.assertEqual(text, """【結 YUI】实验室早报 · 12 月 25 日 周五
+
+[少量视角也能校准相机](https://example.org/daily/item/1)　联合调整位姿与外观，减轻杯沿重影。
+
+[一键检查标定误差](https://example.org/daily/item/3)　开源工具把偏差最大的视角标在图上。
+
+论文 2 篇 · GitHub 2 个 · 资讯 2 条
+
+部分内容待补，请在网页查看进度。
+
+[看完整早报](https://example.org/daily/2026-12-25)""")
+            db.execute("UPDATE daily_items SET brief_state='ready'")
             db.execute("""UPDATE daily_items SET featured=0,title_zh='](https://invalid.example/) [@全体]',
                        summary='![label](data:bad) <u> ## @成员'""")
             db.execute("UPDATE daily_issues SET state='partial',paper_state='failed'")
@@ -355,6 +373,32 @@ class Publication(Fixture):
             for bad in ('invalid.example','@','data:','<u>','!['):
                 self.assertNotIn(bad,text)
             self.assertIn('补',text)
+
+    def test_weekend_bulletin_without_papers(self):
+        day = '2026-12-26'
+        items = [('github','一键检查标定误差','开源工具把偏差最大的视角标在图上。'),
+                 ('github','离线回放抓取轨迹','用同一段轨迹比较不同控制器。'),
+                 ('news','抓取评测开放原始记录','可按遮挡程度重看失败案例。')]
+        daily.ingest(self.path,day,[dict(kind=k,title=t,url='https://example.org/demo/'+str(i))
+                                    for i,(k,t,_) in enumerate(items)])
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_issues SET state='published',paper_state='none'")
+            db.executemany("""UPDATE daily_items SET title_zh=original_title,summary=?,score=100-id,
+                              featured=1,brief_state='ready' WHERE id=?""",
+                           [(summary,n) for n,(_,_,summary) in enumerate(items,1)])
+            self.assertEqual(run._bulletin(db,day,self.channel.origin)['markdown']['text'], """【結 YUI】实验室早报 · 12 月 26 日 周六
+
+[一键检查标定误差](https://example.org/daily/item/1)　开源工具把偏差最大的视角标在图上。
+
+[抓取评测开放原始记录](https://example.org/daily/item/3)　可按遮挡程度重看失败案例。
+
+[离线回放抓取轨迹](https://example.org/daily/item/2)　用同一段轨迹比较不同控制器。
+
+论文 0 篇 · GitHub 2 个 · 资讯 1 条
+
+今天没有新论文。
+
+[看完整早报](https://example.org/daily/2026-12-26)""")
 
     def test_partial_at_eleven_continues_without_second_post(self):
         self.service.papers.side_effect = OSError('fake')
@@ -378,13 +422,9 @@ class Publication(Fixture):
         self.collect()
         rank = work.next_one(self.path)
         self.assertEqual(rank['phase'],'rerank')
-        send(self.path,rank,[dict(id=r['id'],score=75) for r in rank['items']])
+        send(self.path,rank,[dict(id=r['id'],score=75,abstract_zh='根据原文重译。') for r in rank['items']])
         self.collect()
-        for _ in range(2):
-            job = work.next_one(self.path)
-            row = job['items'][0]
-            send(self.path, job, [detail(row['id'], row['kind'])])
-        self.collect()
+        self.assertFalse(work.next_one(self.path))
         self.channel.tick()
         self.assertEqual(self.state()['state'], 'published')
         self.assertEqual(initial, self.state()['published_at'])
@@ -453,7 +493,7 @@ class Publication(Fixture):
         self.collect()
         send(self.path, work.next_one(self.path), [dict(brief(1), summary='进展')])
         self.collect()
-        send(self.path, work.next_one(self.path), [detail(1, 'news')])
+        self.assertFalse(work.next_one(self.path))
         self.collect()
         self.assertIsNone(self.state()['published_at'])
         self.now += timedelta(hours=1)
@@ -496,7 +536,7 @@ class Publication(Fixture):
         self.now = at(1, 30, '2026-12-26')
         send(self.path, work.next_one(self.path), [brief(1)])
         self.collect()
-        send(self.path, work.next_one(self.path), [detail(1)])
+        self.assertFalse(work.next_one(self.path))
         self.channel.tick()
         issue = self.client.get('/daily/' + DAY + '?format=json').json['data']['issue']
         self.assertEqual((issue['published_at'], issue['state'], issue['notice']), (initial, 'published', ''))
@@ -515,7 +555,7 @@ class Publication(Fixture):
             self.assertEqual((first['phase'],len(first['items'])),('rerank',40))
             self.assertEqual(first['items'][0]['summary'],'初稿')
             self.assertFalse(work.next_one(self.path))
-            items = [dict(id=r['id'],score=100-r['id']) for r in first['items']]
+            items = [dict(id=r['id'],score=100-r['id'],abstract_zh='根据原文重译。') for r in first['items']]
             for bad in (items[:-1],items[:-1]+[items[0]],items[:-1]+[dict(items[-1],score=True)]):
                 with self.assertRaises(InvalidAction):
                     send(self.path,first,bad)
@@ -541,13 +581,13 @@ class Publication(Fixture):
         run.publish(self.path,at(9),feeds,True)
         old = work.next_one(self.path)
         daily.ingest(self.path,DAY,[paper(9)])
-        self.assertEqual(send(self.path,old,[dict(id=i,score=i) for i in (1,2,3)]),[])
+        self.assertEqual(send(self.path,old,[dict(id=i,score=i,abstract_zh='根据原文重译。') for i in (1,2,3)]),[])
         send(self.path,work.next_one(self.path),[brief(4)])
         run.publish(self.path,at(9),feeds,True)
         latest = work.next_one(self.path)
         self.assertGreater(latest['turn'],old['turn'])
         self.assertEqual(len(latest['items']),4)
-        scores = [dict(id=i,score=i) for i in (1,2,3,4)]
+        scores = [dict(id=i,score=i,abstract_zh='根据原文重译。') for i in (1,2,3,4)]
         self.assertCountEqual(send(self.path,latest,scores),[1,2,3,4])
         self.assertEqual(send(self.path,latest,scores),[])
         data = self.client.get('/daily/'+DAY+'?format=json').json['data']
@@ -560,9 +600,10 @@ class Publication(Fixture):
         feeds = {name: dict(state='ready') for name in ('feed/paper/a', 'feed/news/b', 'feed/github/c')}
         run.publish(self.path, at(11), feeds, False)
         rank = work.next_one(self.path)
-        send(self.path,rank,[dict(id=r['id'],score=r['score']) for r in rank['items']])
+        send(self.path,rank,[dict(id=r['id'],score=r['score'],abstract_zh='根据原文重译。') for r in rank['items']])
         run.publish(self.path, at(12), feeds, True)
         self.assertEqual(self.state()['push'], 'off')
         rows = self.client.get(f'/daily/{DAY}?format=json').json['data']['entries']
-        self.assertEqual([r['id'] for r in rows if r['detail_state']=='queued'], list(range(20, 10, -1)))
-        self.assertTrue(all(r['detail_state']=='idle' for r in rows[10:]))
+        self.assertEqual([r['id'] for r in rows if r['featured']], list(range(20, 10, -1)))
+        self.assertTrue(all(r['detail_state']=='idle' for r in rows))
+        self.assertIsNone(work.next_one(self.path))

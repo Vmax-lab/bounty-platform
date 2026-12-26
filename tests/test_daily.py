@@ -24,7 +24,7 @@ def paper(n=1):
 
 
 def brief(number, score=80):
-    return dict(id=number, title_zh='稀疏重建', summary='测试场景的指标提升 12%。', tags=['三维重建'], score=score)
+    return dict(id=number, title_zh='稀疏重建', abstract_zh='测试场景中的测量有所改善。', summary='测试场景的指标提升 12%。', tags=['三维重建'], score=score)
 
 
 def detail(number, kind='paper'):
@@ -330,12 +330,20 @@ class Work(Fixture):
         body = dict(phase='detail',ids=[2],turn=job['turn'],budget='demand')
         self.assertEqual(self.worker('daily/release',body).json['data']['accepted'],[2])
         self.assertFalse(daily_work.next_one(self.path))
-        self.assertIn('预算',self.card(2)['notice'])
+        self.assertEqual(self.card(2)['notice'],'今天的精读额度用完了，明天再来')
         self.assertEqual(self.card(2)['detail_state'],'failed')
         self.assertEqual(self.card(1)['summary'],brief(1)['summary'])
-        self.assertIn('预算',self.client.get('/daily/'+DAY+'?format=json').json['data']['issue']['notice'])
+        self.assertNotIn('预算',self.client.get('/daily/'+DAY+'?format=json').json['data']['issue']['notice'])
         self.post('/daily/item/2/detail')
-        self.assertEqual(self.card(2)['notice'],'')
+        self.assertFalse(self.card(2)['can_generate'])
+        self.assertFalse(self.card(1)['can_generate'])
+        self.assertFalse(daily_work.next_one(self.path))
+        with patch.object(daily, 'today', return_value='2030-01-02'):
+            self.assertTrue(self.card(2)['can_generate'])
+            self.assertEqual(self.card(2)['notice'],'')
+            self.assertFalse(daily_work.next_one(self.path))
+            self.post('/daily/item/2/detail')
+            self.assertEqual(self.card(2)['detail_state'],'queued')
 
     def test_server_checks_only_used_references_and_hides_editor_notes(self):
         daily.ingest(self.path,DAY,[dict(paper(),text='Preprint content. Step 1 aligns views.')])
@@ -387,3 +395,92 @@ class Work(Fixture):
         self.assertEqual(send(self.path, job, [brief(1)]), [1])
         with connect(self.path) as db:
             self.assertIsNone(db.execute('SELECT answered_at FROM asks').fetchone()[0])
+
+
+class Clicks(Fixture):
+    def setUp(self):
+        super().setUp()
+        daily.ingest(self.path,DAY,[dict(paper(i),text='public body') for i in range(1,6)])
+        job = daily_work.next_one(self.path)
+        send(self.path,job,[brief(i) for i in range(1,6)])
+
+    def test_reads_are_free_concurrent_clicks_share_one_job_and_one_result(self):
+        for client in (self.client,self.login(2)):
+            data = client.get('/daily/item/1?format=json').json['data']['entry']
+            self.assertEqual(data['abstract'],paper()['abstract'])
+            self.assertEqual(data['abstract_zh'],brief(1)['abstract_zh'])
+            self.assertTrue(data['can_generate'])
+            self.assertIsNone(data['detail'])
+            self.assertEqual(client.get('/daily/item/1/status').json['data']['entry'],data)
+        self.assertIsNone(daily_work.next_one(self.path))
+        self.assertEqual(self.client.get('/daily/archive?q=测量&format=json').json['data']['total'],5)
+        clients = [self.login(1),self.login(2)]
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda c:self.post('/daily/item/1/detail',client=c),clients))
+        self.assertEqual([r.json['data']['entry']['detail_state'] for r in replies],['queued','queued'])
+        for reply in replies:
+            self.assertNotIn('requested_by',reply.text)
+        job = daily_work.next_one(self.path)
+        self.assertEqual(job['phase'],'detail')
+        self.assertNotIn('requested_by',str(job))
+        self.assertFalse(daily_work.next_one(self.path))
+        send(self.path,job,[detail(1)])
+        for c in clients:
+            row = self.post('/daily/item/1/detail',client=c).json['data']['entry']
+            self.assertEqual(row['detail'],detail(1)['detail'])
+            self.assertFalse(row['can_generate'])
+        self.assertFalse(daily_work.next_one(self.path))
+
+    def test_concurrent_limit_per_member_and_demand_before_rerank(self):
+        with connect(self.path,write=True) as db:
+            daily_work.schedule_features(db,DAY)
+        self.assertIsNone(daily_work.next_one(self.path,demand_only=True))
+        clients = [self.login(1) for i in range(5)]
+        def submit(i):
+            return self.post(f'/daily/item/{i}/detail',dict(user_id=2),client=clients[i-1]).json['data']['entry']
+        with ThreadPoolExecutor(5) as pool:
+            replies = list(pool.map(submit,range(1,6)))
+        self.assertEqual(sum(r['detail_state']=='queued' for r in replies),2)
+        remaining = [r for r in replies if r['detail_state']=='idle']
+        self.assertTrue(all('2 篇' in r['notice'] and not r['can_generate'] for r in remaining))
+        self.assertEqual(self.post(f"/daily/item/{remaining[0]['id']}/detail",client=self.login(2)
+                                    ).json['data']['entry']['detail_state'],'queued')
+        for i in range(3):
+            job = daily_work.next_one(self.path,demand_only=i==1)
+            self.assertEqual(job['phase'],'detail')
+            send(self.path,job,[detail(job['items'][0]['id'])])
+        self.assertTrue(self.card(remaining[1]['id'])['can_generate'])
+        self.assertEqual(daily_work.next_one(self.path)['phase'],'rerank')
+
+    def test_budget_cancels_pending_and_midnight_never_requeues(self):
+        with patch.object(daily,'today',return_value=DAY):
+            self.post('/daily/item/1/detail')
+            self.post('/daily/item/2/detail')
+            job = daily_work.next_one(self.path)
+            out = self.worker('daily/release',dict(phase='detail',turn=job['turn'],ids=[1],budget='demand'))
+            self.assertEqual(out.json['data']['accepted'],[1])
+            for n in (1,2,3):
+                self.assertEqual(self.card(n)['notice'],daily.DEMAND_STOP)
+                self.assertFalse(self.card(n)['can_generate'])
+        with patch.object(daily,'today',return_value='2026-12-26'):
+            self.assertFalse(daily_work.next_one(self.path))
+            self.assertTrue(self.card(2)['can_generate'])
+            self.post('/daily/item/3/detail')
+        with patch.object(daily,'today',return_value='2026-12-27'):
+            self.assertFalse(daily_work.next_one(self.path))
+            self.assertTrue(self.card(3)['can_generate'])
+            self.assertEqual(self.card(3)['detail_state'],'failed')
+
+    def test_rerank_partial_translation_rejected_atomically(self):
+        with connect(self.path,write=True) as db:
+            daily_work.schedule_features(db,DAY)
+        job = daily_work.next_one(self.path)
+        rows = [dict(id=n,score=99,abstract_zh='重译的中文。') for n in range(1,6)]
+        for invalid in (dict(id=5,score=99),dict(rows[4],abstract_zh='无据的 99 个数字')):
+            with self.assertRaises(InvalidAction):
+                send(self.path,job,rows[:4]+[invalid])
+            self.assertEqual(self.card(1)['score'],80)
+            self.assertEqual(self.card(1)['abstract_zh'],brief(1)['abstract_zh'])
+        send(self.path,job,rows)
+        self.assertEqual(self.card(1)['abstract_zh'],rows[0]['abstract_zh'])
+        self.assertFalse(daily_work.next_one(self.path))

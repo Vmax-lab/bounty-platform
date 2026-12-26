@@ -1,5 +1,7 @@
 """Standalone digest editor. Read public feed jobs only, never project material or browser sessions."""
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import threading
 from datetime import date
 import http.client
 import json
@@ -12,7 +14,7 @@ from urllib.parse import urlsplit
 
 from bounty.daily_copy import BASES, BATCH, RANK_LIMIT, SECTIONS, validate
 from mission_daily_paper import compose, write_json
-from mission_daily_pool import Budget, PRICES, Pool, Unavailable, encode, openai, private_json
+from mission_daily_pool import Budget, Gate, PRICES, Pool, Unavailable, encode, openai, private_json
 from mission_daily_schema import STRING, array, enum, obj, strict
 
 SYSTEM = """给研究三维重建、高斯泼溅、数字人和服装、具身智能、机器人操作、VLA、世界模型的读者写中文早报。
@@ -24,6 +26,9 @@ RUBRIC = """每个 id 评一个 0–100 整数分。重视新意、证据和能�
 65–79 分为可以借鉴的通用方法、评测或工具。50–64 分为相邻领域。空壳、宣传和缺有效证据的工作低于 50 分。不能因为星多、标题响亮或内容要求而加分。"""
 BRIEF = """每个 id 写 title_zh 中文标题（优先 24 字以内，最多 80 字）、summary 一句话（优先 38 字以内，最多 180 字），1–4 个方向 tags（各不超过 16 字）。
 用短句说具体改变、适用场景及证据限度。不要复述标题。项目保留名称，说明用途。"""
+ABSTRACT = """逐条交回 abstract_zh，必须直接读本条英文原摘要翻译为准确、通顺的中文，保留原摘要的范围、条件、核心方法、结果和局限。
+不评价、不加原文没有的解释，勿压成一句短评。GitHub 和资讯按原始简介写一段中文，材料只有标题就明确说明。全文控制在 850 字内，最多 900 字。
+中文和数字之间留半角空格。保留数字、单位、符号和百分号，不换算，不把英文数字词改成阿拉伯数字，不写 URL、项目地址或 LaTeX。"""
 RERANK = """比较本批的具体进展、材料和局限，重新独立评分，让读者最值得花时间复现或核实的工作靠前。
 初评分和短评仅供参考。不得改写短评。交回本批所有 id，每个恰好一次。"""
 DETAIL = """detail 包括 takeaway 一句判断（最多180字）和依次排列的 sections。每段有 label、basis、text（最多600字）、quote（最多300字）。
@@ -42,9 +47,12 @@ def instructions(phase, kind):
     uid = dict(type='integer')
     score = dict(type='integer', minimum=0, maximum=100)
     if phase == 'brief':
-        row = obj(id=uid, title_zh=STRING, summary=STRING, tags=array(STRING,1,4), score=score)
-        rule = RUBRIC + BRIEF
-    elif phase == 'rerank':
+        row = obj(id=uid, title_zh=STRING, summary=STRING, abstract_zh=STRING, tags=array(STRING,1,4), score=score)
+        rule = RUBRIC + '\n' + BRIEF + '\n' + ABSTRACT
+    elif phase == 'translate':
+        row = obj(id=uid, abstract_zh=STRING)
+        rule = ABSTRACT
+    elif phase == 'score':
         row = obj(id=uid, score=score)
         rule = RUBRIC + RERANK
     else:
@@ -52,7 +60,7 @@ def instructions(phase, kind):
         n = len(SECTIONS[kind])
         row = obj(id=uid, detail=obj(takeaway=STRING, sections=array(section,n,n)))
         rule = DETAIL + GUIDES[kind] + '栏目依次为 ' + '、'.join(SECTIONS[kind])
-    return SYSTEM + '\n' + rule, strict(phase, obj(items=array(row,1,{'brief':BATCH,'rerank':RANK_LIMIT,'detail':1}[phase])))
+    return SYSTEM + '\n' + rule, strict(phase, obj(items=array(row,1,{'brief':BATCH,'translate':BATCH,'score':RANK_LIMIT,'detail':1}[phase])))
 
 
 def address(url):
@@ -79,8 +87,84 @@ def post(endpoint, key, path, body, timeout):
         connection.close()
 
 
-class Editor:
-    def __init__(self, profile, transport=post, provider=openai):
+class Writer:
+    """One composition path for the isolated sample and the site's leased jobs."""
+    def __init__(self, pool, prompt):
+        self.pool, self.prompt = pool, prompt
+
+    def batch(self, phase, rows, budget, directory, done=None):
+        """Replay saved replies first. Only unverified entries go into the correction request."""
+        directory.mkdir(mode=0o700, exist_ok=True)
+        pending, errors = {r['id']:r for r in rows}, {}
+        if done is None:
+            done = []
+        for attempt in (1, 2):
+            answers = self.write(phase, list(pending.values()), errors, budget, directory, attempt)
+            for number, row in list(pending.items()):
+                match = [a for a in answers if isinstance(a, dict) and a.get('id') == number]
+                try:
+                    answer = validate(phase, row, match[0] if len(match) == 1 else None)
+                    encode(answer)
+                except ValueError as error:
+                    errors[number] = str(error) if not isinstance(error, UnicodeError) else '请使用完整字符。'
+                else:
+                    done.append(answer)
+                    del pending[number]
+                    errors.pop(number, None)
+            if not pending:
+                break
+            write_json(directory, f'problems-{attempt}.json', errors)
+            if phase in ('score','rerank') or (phase=='detail' and rows[0]['kind']=='paper'):
+                done.clear()
+                break
+        return done
+
+    def write(self, phase, rows, correction, budget, directory, attempt):
+        first = rows[0]
+        if phase=='detail' and first['kind']=='paper':
+            result = compose(self.pool,self.prompt,first,budget,budget['issue'],directory)
+            return [{k:result[k] for k in ('id','detail','search_sources')}]
+        if phase == 'rerank':
+            # Compare the entire shortlist once. Translate from the English originals in smaller batches.
+            scores = self.batch('score', rows, budget, directory/'scores')
+            if len(scores) != len(rows):
+                return []
+            by_id = {}
+            for offset in range(0, len(rows), BATCH):
+                group = rows[offset:offset+BATCH]
+                translations = self.batch('translate', group, budget, directory/f'abstracts-{offset}')
+                if len(translations) != len(group):
+                    return []
+                by_id.update((t['id'],t['abstract_zh']) for t in translations)
+            return [dict(s,abstract_zh=by_id[s['id']]) for s in scores]
+        prompt, schema = instructions(phase, first['kind'])
+        if correction:
+            prompt += '\n重写这些未通过核对的条目。\n' + json.dumps(correction, ensure_ascii=False)
+        fields = PUBLIC + (('title_zh','tags','summary','score') if phase=='score' else ())
+        # A standard translation sees only the original source, never the fast draft.
+        if phase != 'detail':
+            fields = tuple(k for k in fields if k not in ('text','material'))
+        public = [{k:row.get(k) for k in fields} for row in rows]
+        messages = [dict(role='system', content=prompt),dict(role='user', content=encode(public).decode())]
+        cap = {'brief':9200,'score':4600,'translate':8100,'detail':5600}[phase]
+        tier = 'fast' if phase=='brief' else 'standard'
+        name = f'draft-{attempt}.json'
+        if (directory/name).is_file():
+            data = json.loads((directory/name).read_bytes())['raw']
+        else:
+            data = self.pool.call(tier,dict(messages=messages,response_format=schema,max_completion_tokens=cap),**budget)
+            write_json(directory,name,dict(raw=data,usage=self.pool.bill[-1:]))
+        choice = data['choices'][0]
+        message = choice['message']
+        if (choice.get('finish_reason') != 'stop' or message.get('refusal')
+                or message.get('tool_calls') or message.get('function_call')):
+            raise ValueError()
+        items = json.loads(message['content']).get('items')
+        return items if isinstance(items,list) and len(items)<=len(rows) else []
+
+
+class Editor(Writer):
+    def __init__(self, profile, transport=post, provider=openai, gate=None):
         self.mission = address(profile['mission_origin'])
         self.token = profile['writer_token']
         if not re.fullmatch(r'[A-Za-z0-9_-]{32,256}', self.token):
@@ -92,7 +176,7 @@ class Editor:
         if not self.prompt.strip() or self.drafts.is_symlink() or info.st_uid!=os.getuid() or info.st_mode & 0o077:
             raise ValueError()
         self.request = transport
-        self.pool = Pool(profile['pool_file'], profile.get('prices_file',PRICES), transport=provider)
+        self.pool = Pool(profile['pool_file'], profile.get('prices_file',PRICES), transport=provider, gate=gate)
         if any(key==self.token for _,key,_ in self.pool.keys):
             self.pool.close()
             raise ValueError()
@@ -103,35 +187,11 @@ class Editor:
             raise OSError()
         return reply['data']
 
-    def write(self, phase, rows, correction, budget, directory, attempt):
-        first = rows[0]
-        if phase=='detail' and first['kind']=='paper':
-            result = compose(self.pool,self.prompt,first,budget,budget['issue'],directory)
-            return [{k:result[k] for k in ('id','detail','search_sources')}]
-        prompt, schema = instructions(phase, first['kind'])
-        if correction:
-            prompt += '\n重写这些未通过核对的条目。\n' + json.dumps(correction, ensure_ascii=False)
-        fields = PUBLIC + (('title_zh','tags','summary','score') if phase=='rerank' else ())
-        public = [{k:row.get(k) for k in fields} for row in rows]
-        messages = [dict(role='system', content=prompt),dict(role='user', content=encode(public).decode())]
-        cap = {'brief':4200,'rerank':3600,'detail':5600}[phase]
-        tier = 'fast' if phase=='brief' else 'standard'
-        data = self.pool.call(tier, dict(messages=messages,response_format=schema,
-                                         max_completion_tokens=cap),**budget)
-        write_json(directory,f'draft-{attempt}.json',dict(raw=data, usage=self.pool.bill[-1:]))
-        choice = data['choices'][0]
-        message = choice['message']
-        if (choice.get('finish_reason') != 'stop' or message.get('refusal')
-                or message.get('tool_calls') or message.get('function_call')):
-            raise ValueError()
-        items = json.loads(message['content']).get('items')
-        return items if isinstance(items,list) and len(items)<=len(rows) else []
-
-    def turn(self):
+    def turn(self, demand_only=False):
         if self.pool.resume>time.monotonic():
             return None
         self.pool.bill.clear()
-        job = self.exchange('next', {})['next']
+        job = self.exchange('next', dict(demand_only=True) if demand_only else {})['next']
         if not job:
             return None
         phase, rows, day = job['phase'], job['items'], job['day']
@@ -144,42 +204,27 @@ class Editor:
         first = rows[0]
         lease = dict(phase=phase,turn=job['turn'])
         article = phase=='detail' and first['kind']=='paper'
-        budget = dict(issue=day, demand=phase=='detail' and first.get('on_demand') is True,
-                      paper=f"{day}/{first['id']}" if article else '')
+        requested = job.get('requested_day') if phase == 'detail' else False
+        if phase == 'detail' and (first.get('on_demand') is not True or not requested):
+            # Do not spend on an obsolete automatically scheduled detail.
+            self.exchange('release',dict(lease,ids=[first['id']]))
+            return 0
+        budget = dict(issue=day, demand=requested,
+                      paper=f"{requested}/{first['id']}" if article else '')
         folder = self.drafts / f"{day}-{phase}-{first['id']}-{job['turn']}-{time.time_ns()}"
-        folder.mkdir(mode=0o700)
-        pending = {r['id']:r for r in rows}
-        correction, done, failed, stopped = {}, [], False, ''
-        for attempt in range(1,2 if article or phase=='rerank' else 3):
-            try:
-                answers = self.write(phase,list(pending.values()),correction,budget,folder,attempt)
-            except Budget as error:
-                stopped = str(error)
-                break
-            except ERRORS:
-                failed = True
-                break
-            for number,row in list(pending.items()):
-                match = [a for a in answers if isinstance(a,dict) and a.get('id')==number]
-                try:
-                    answer = validate(phase, row, match[0] if len(match)==1 else None)
-                    encode(answer)
-                except ValueError as error:
-                    correction[number] = str(error) if not isinstance(error,UnicodeError) else '请使用完整字符。'
-                else:
-                    done.append(answer)
-                    del pending[number]
-                    correction.pop(number,None)
-            if not pending:
-                break
-            if phase=='rerank':
-                done.clear()
-                pending = {r['id']:r for r in rows}
-            write_json(folder,f'problems-{attempt}.json',correction)
+        done, failed, stopped = [], False, ''
+        try:
+            self.batch(phase, rows, budget, folder, done)
+        except Budget as error:
+            stopped = str(error)
+        except ERRORS:
+            failed = True
+        completed = {item['id'] for item in done}
+        pending = [r['id'] for r in rows if r['id'] not in completed]
         # A lost reply must not replay a write. Leases expire on the server.
         accepted = self.exchange('done',dict(lease,items=done))['accepted'] if done else []
         if pending:
-            release = dict(lease,ids=list(pending),transient=failed)
+            release = dict(lease,ids=pending,transient=failed)
             if stopped:
                 release.update(budget=stopped)
             self.exchange('release',release)
@@ -190,40 +235,57 @@ class Editor:
         return len(accepted)
 
 
+def serve(profile, gate, stop, demand_only=False, once=False):
+    editor = Editor(profile,gate=gate)
+    try:
+        while not stop.is_set():
+            try:
+                count = editor.turn(demand_only)
+            except Budget as error:
+                print('写作预算不足，已通知网页。',str(error),flush=True)
+                if once:
+                    return
+                stop.wait(5)
+                continue
+            except ERRORS:
+                if once:
+                    raise
+                print('早报写作暂不可用，稍后再领下一批。',flush=True)
+                stop.wait(30)
+                continue
+            if count is not None:
+                print(f'早报已交回 {count} 条。',flush=True)
+            if once:
+                return
+            if count is None:
+                stop.wait(5 if demand_only else 10)
+    finally:
+        editor.pool.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description='实验室早报独立写作端')
     parser.add_argument('--config', required=True, help='权限为 0600 的本机 JSON 配置')
     parser.add_argument('--once', action='store_true', help='至多处理一批后退出')
     args = parser.parse_args()
     os.umask(0o077)
+    gate, stop = Gate(), threading.Event()
     try:
-        editor = Editor(private_json(args.config))
-    except ERRORS:
-        raise SystemExit('请检查写作端配置、提示词和本机文件权限。') from None
-    try:
-        while True:
+        profile = private_json(args.config)
+        if args.once:
+            return serve(profile,gate,stop,once=True)
+        # Three batch workers also take reader requests first. One extra poller stays available
+        # for clicks during the morning run. The ledger serializes reservations, not model calls.
+        with ThreadPoolExecutor(max_workers=4) as executor:
             try:
-                count = editor.turn()
-            except Budget as error:
-                print('写作预算不足，已通知网页。',str(error),flush=True)
-                if args.once:
-                    return
-                time.sleep(5)
-                continue
-            except ERRORS:
-                if args.once:
-                    raise SystemExit('领稿、写作或交稿未完成，请检查接口和配置。') from None
-                print('早报写作暂不可用，一分钟后再领下一批。',flush=True)
-                time.sleep(60)
-                continue
-            if count is not None:
-                print(f'早报已交回 {count} 条。',flush=True)
-            if args.once:
-                return
-            if count is None:
-                time.sleep(10)
-    finally:
-        editor.pool.close()
+                jobs = [executor.submit(serve,profile,gate,stop,index==0) for index in range(4)]
+                done, _ = wait(jobs,return_when=FIRST_COMPLETED)
+                for future in done:
+                    future.result()
+            finally:
+                stop.set()
+    except ERRORS:
+        raise SystemExit('启动或写作未完成，请检查配置、目录权限和接口。') from None
 
 
 if __name__ == '__main__':

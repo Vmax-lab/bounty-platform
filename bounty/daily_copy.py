@@ -4,6 +4,7 @@ import unicodedata
 
 BATCH = 6
 RANK_LIMIT = 40
+FEATURES = (('paper', 10), ('github', 2), ('news', 2))
 SECTIONS = {
     'paper': ('研究问题', '已有工作', '核心直觉', '方法'),
     'github': ('用途', '可用性', '上手', '许可', '局限'),
@@ -69,10 +70,18 @@ def validate(phase, source, item):
     material = [source['title'], source['abstract']]
     if kind == 'github':
         material.extend(str(source[k]) for k in ('stars', 'stars_per_day', 'license') if source.get(k) is not None)
-    if phase == 'rerank':
+    if phase in ('brief', 'rerank', 'translate'):
+        abstract = _text(item.get('abstract_zh'), 900, chinese=True, display=True)
+        _grounded(abstract, _numbers(' '.join(material)))
+        if phase == 'translate':
+            return dict(id=number, abstract_zh=abstract)
+    if phase in ('rerank', 'score'):
         if type(item.get('score')) is not int or not 0 <= item['score'] <= 100:
             raise ValueError('复评分数需要 0 到 100 的整数。')
-        return dict(id=number,score=item['score'])
+        result = dict(id=number, score=item['score'])
+        if phase == 'rerank':
+            result['abstract_zh'] = abstract
+        return result
     if phase == 'brief':
         title = _text(item.get('title_zh'), 80, chinese=True, display=True)
         summary = _text(item.get('summary'), 180, chinese=True, display=True)
@@ -81,7 +90,7 @@ def validate(phase, source, item):
             raise ValueError('请提供方向标签和 0 到 100 的相关程度。')
         tags = list(dict.fromkeys(_text(t, 16) for t in tags))
         _grounded(' '.join([title, summary, *tags]), _numbers(' '.join(material)))
-        return dict(id=number, title_zh=title, summary=summary, tags=tags, score=score)
+        return dict(id=number, title_zh=title, summary=summary, abstract_zh=abstract, tags=tags, score=score)
 
     if kind == 'paper':
         from .daily_paper import validate as validate_paper

@@ -161,7 +161,7 @@ class Review(unittest.TestCase):
         with p.db:
             p.db.execute("INSERT INTO calls(issue, cost) VALUES('sample/2026-12-26',1070000000)")
         self.assertEqual(p.remaining(issue='trial'),8_930_000_000)
-        self.assertEqual(p.remaining(issue='2026-12-26'),12_000_000_000)
+        self.assertEqual(p.remaining(issue='2026-12-26'),3_000_000_000)
         self.replies = [(200,{},{}), (200,{},{})]
         p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-1')
         with self.assertRaises(Budget):
@@ -171,7 +171,7 @@ class Review(unittest.TestCase):
         with self.assertRaises(Budget):
             p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-3')
         self.assertEqual(len(self.sent),2)
-        self.assertEqual(p.remaining(issue='2026-12-26'),12_000_000_000)
+        self.assertEqual(p.remaining(issue='2026-12-26'),3_000_000_000)
 
     def test_html_and_budgeted_sections(self):
         from bounty.daily_text import extract, excerpt

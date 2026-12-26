@@ -24,8 +24,8 @@
   "web_search_usd": 0.01,
   "limits_usd": {
     "paper": 2,
-    "issue": 12,
-    "demand": 8,
+    "issue": 3,
+    "demand": 12,
     "key": 20,
     "trial": 10
   },
@@ -37,5 +37,28 @@
     "search_max_output_tokens": 4800,
     "search_max_calls": 4,
     "repair_max_completion_tokens": 5600
+  },
+  "forecast": {
+    "fast": "gpt-6-luna",
+    "standard": "gpt-6.2-sol",
+    "brief": [
+      4300,
+      0,
+      3700,
+      0
+    ],
+    "rerank": [
+      21000,
+      0,
+      2000,
+      0
+    ],
+    "translate": [
+      3900,
+      0,
+      3200,
+      0
+    ],
+    "margin": 1.6
   }
 }

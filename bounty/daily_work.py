@@ -2,8 +2,9 @@
 import json
 import time
 
+from . import daily
 from .daily import encode, material_text
-from .daily_copy import BATCH, RANK_LIMIT, SECTIONS, validate
+from .daily_copy import BATCH, FEATURES, RANK_LIMIT, SECTIONS, validate
 from .db import connect
 from .service import InvalidAction
 
@@ -29,10 +30,16 @@ def schedule_features(db, day):
 
 
 def _candidates(db, day):
-    rows = db.execute("""SELECT id,kind,original_title AS title,title_zh,summary,tags,score,substr(abstract,1,800) abstract
+    rows = db.execute("""SELECT id,kind,original_title AS title,title_zh,summary,tags,score,abstract,meta
                          FROM daily_items WHERE day=? AND brief_state='ready' ORDER BY score DESC,id LIMIT ?""",
                       (day,RANK_LIMIT))
-    return [dict(row,tags=json.loads(row['tags'])) for row in rows]
+    result = []
+    for row in rows:
+        item = dict(row,tags=json.loads(row['tags']))
+        meta = json.loads(item.pop('meta'))
+        item.update({k:meta[k] for k in ('license','stars','stars_per_day','growth_basis')})
+        result.append(item)
+    return result
 
 
 def _rank_retry(db, row, now, transient=False, budget=False):
@@ -65,28 +72,42 @@ def _finish_rank(db,data,records,release,now):
                      AND rank_state='writing' AND rank_due>?""", (ids[0],now)).fetchone()
     if not row or row['rank_turn']!=data['turn']:
         return dict(accepted=[])
-    if sorted(ids)!=sorted(i['id'] for i in _candidates(db,row['day'])):
+    candidates = {i['id']:i for i in _candidates(db,row['day'])}
+    if sorted(ids)!=sorted(candidates):
         raise InvalidAction('复评须一次交回同一批全部条目。')
     if release:
         _rank_retry(db,row,now,data.get('transient') is True,data.get('budget') in BUDGETS)
     else:
-        if any(type(r.get('score')) is not int or not 0<=r['score']<=100 for r in records):
-            raise InvalidAction('请用 0 到 100 的整数复评。')
-        db.executemany('UPDATE daily_items SET score=? WHERE id=?', [(r['score'],r['id']) for r in records])
+        try:
+            checked = [validate('rerank',candidates[r['id']],r) for r in records]
+        except ValueError as error:
+            raise InvalidAction(str(error)) from None
+        db.executemany('UPDATE daily_items SET score=?,abstract_zh=? WHERE id=?',
+                       [(r['score'],r['abstract_zh'],r['id']) for r in checked])
         db.execute("UPDATE daily_issues SET rank_state='ready' WHERE day=?", (row['day'],))
         select_features(db,row['day'])
         _late_copy(db,row['day'])
     return dict(accepted=ids)
 
 
-def request_detail(db, row):
-    if row['detail_state'] not in ('idle', 'failed'):
-        return
-    # If the short review is being written, keep its current lease.
-    db.execute("""UPDATE daily_items SET detail_state='queued',on_demand=1,budget='',
+def request_detail(db, row, me):
+    if not row['can_generate']:
+        return False
+    # Keep a concurrent brief's lease intact. Its successful return unlocks the detail.
+    db.execute("""UPDATE daily_items SET detail_state='queued',on_demand=1,budget='',requested_by=?,requested_day=?,
         brief_state=CASE WHEN brief_state='failed' THEN 'queued' ELSE brief_state END,
         tries=CASE WHEN brief_state='failed' THEN 0 ELSE tries END,
-        due=CASE WHEN brief_state='failed' THEN 0 ELSE due END WHERE id=?""", (row['id'],))
+        due=CASE WHEN brief_state='failed' THEN 0 ELSE due END WHERE id=?""", (me,daily.today(),row['id']))
+    return True
+
+
+def _cancel_pending(db, where, args, budget=''):
+    # Only withdraw detail requests. Briefs can still be in flight for these same items.
+    db.execute(f"""UPDATE daily_items SET detail_state='failed',requested_by=NULL,
+            due=CASE WHEN brief_state='ready' THEN 0 ELSE due END,
+            tries=CASE WHEN brief_state='ready' THEN 0 ELSE tries END,
+            body='',material='pending',budget=?
+            WHERE detail_state IN ('queued','fetching') AND {where}""", (budget,*args))
 
 
 def _retry(db, row, phase, now, transient=False, budget=''):
@@ -94,7 +115,11 @@ def _retry(db, row, phase, now, transient=False, budget=''):
     wait = 60 * row['tries'] if transient else 10
     updates = {phase + '_state': 'failed' if failed else 'queued', 'due': 0 if failed else now + wait}
     if failed:
-        updates.update(tries=0, body='', material='pending', budget=budget)
+        updates.update(tries=0, body='', material='pending', budget=budget, requested_by=None)
+        if budget=='demand' and phase=='detail' and row['requested_day']==daily.today():
+            db.execute("INSERT OR REPLACE INTO daily_sources(name,value) VALUES('demand_stop',?)",
+                       (row['requested_day'],))
+            _cancel_pending(db, 'requested_day=?', (row['requested_day'],), 'demand')
         if row['detail_state'] != 'idle':
             updates['detail_state'] = 'failed'
     _update(db, row['id'], updates)
@@ -107,9 +132,11 @@ def _update(db, number, changes):
 
 
 def _expire(db, now):
-    for row in db.execute(f"""SELECT id,brief_state,detail_state,tries FROM daily_items WHERE {DUE}
+    for row in db.execute(f"""SELECT id,brief_state,detail_state,tries,requested_day FROM daily_items WHERE {DUE}
                            AND (brief_state='writing' OR detail_state='writing')""", (now,)).fetchall():
         _retry(db, row, 'brief' if row['brief_state'] == 'writing' else 'detail', now, transient=True)
+    # A request waiting past Beijing midnight must be initiated again, even after an outage.
+    _cancel_pending(db, '(requested_day<>? OR requested_by IS NULL)', (daily.today(),))
 
 
 def _input(row, detail):
@@ -121,38 +148,47 @@ def _input(row, detail):
                 **{k: meta[k] for k in ('source', 'url', 'authors', 'stars', 'stars_per_day', 'growth_basis', 'license')})
 
 
-def next_one(path):
+def next_one(path, demand_only=False):
     now = int(time.time())
+    # Cheap idle checks avoid a write transaction per poll. A dedicated poller leaves batch work alone.
+    extra = " AND detail_state IN ('queued','fetching','writing')" if demand_only else ''
     with connect(path) as db:
-        if (not db.execute('SELECT 1 FROM daily_items WHERE ' + DUE + ' LIMIT 1', (now,)).fetchone()
-                and not db.execute('SELECT 1 FROM daily_issues WHERE ' + RANK_DUE + ' LIMIT 1',(now,)).fetchone()):
+        if (not db.execute('SELECT 1 FROM daily_items WHERE ' + DUE + extra + ' LIMIT 1', (now,)).fetchone()
+                and (demand_only or not db.execute('SELECT 1 FROM daily_issues WHERE '+RANK_DUE+' LIMIT 1',(now,)).fetchone())):
             return None
     with connect(path, write=True) as db:
         _expire(db, now)
-        ranking = _next_rank(db, now)
-        if ranking:
-            return ranking
         rows = db.execute(f"""SELECT * FROM daily_items WHERE {DUE} AND brief_state='ready'
-            AND detail_state='queued' AND material<>'pending' ORDER BY on_demand DESC,day DESC,score DESC,id LIMIT 1""", (now,)).fetchall()
+            AND detail_state='queued' AND material<>'pending' ORDER BY id LIMIT 1""", (now,)).fetchall()
         phase = 'detail' if rows else 'brief'
         if not rows:
             rows = db.execute(f"""SELECT * FROM daily_items WHERE {DUE} AND brief_state='queued'
-                ORDER BY detail_state='queued' DESC,day DESC,id LIMIT ?""", (now, BATCH)).fetchall()
+                AND detail_state='queued' ORDER BY id LIMIT ?""",(now,BATCH)).fetchall()
+        if not rows:
+            if demand_only:
+                return None
+            ranking = _next_rank(db, now)
+            if ranking:
+                return ranking
+            rows = db.execute(f"""SELECT * FROM daily_items WHERE {DUE} AND brief_state='queued'
+                ORDER BY day DESC,id LIMIT ?""", (now, BATCH)).fetchall()
             if not rows:
                 return None
-            rows = [r for r in rows if r['day'] == rows[0]['day']]
+        rows = [r for r in rows if r['day'] == rows[0]['day']]
         turn = max(r['turn'] for r in rows) + 1
         lease = 3*LEASE if phase=='detail' and rows[0]['kind']=='paper' else LEASE
         db.executemany(f"UPDATE daily_items SET {phase}_state='writing',turn=?,due=?,tries=tries+1 WHERE id=?",
                        [(turn, now + lease, r['id']) for r in rows])
-        return dict(day=rows[0]['day'], phase=phase, turn=turn, items=[_input(r, phase == 'detail') for r in rows])
+        job = dict(day=rows[0]['day'], phase=phase, turn=turn, items=[_input(r, phase == 'detail') for r in rows])
+        if phase == 'detail':
+            job['requested_day'] = rows[0]['requested_day']
+        return job
 
 
 def select_features(db, day):
     db.execute('UPDATE daily_items SET featured=0 WHERE day=? AND featured=1', (day,))
-    for kind, limit in (('paper', 10), ('github', 2), ('news', 2)):
-        db.execute("""UPDATE daily_items SET featured=1,
-            detail_state=CASE WHEN detail_state='idle' THEN 'queued' ELSE detail_state END
+    for kind, limit in FEATURES:
+        db.execute("""UPDATE daily_items SET featured=1
             WHERE id IN (SELECT id FROM daily_items WHERE day=? AND kind=? AND brief_state='ready'
                          ORDER BY score DESC,id LIMIT ?)""", (day, kind, limit))
     db.execute('UPDATE daily_issues SET selected=1 WHERE day=?', (day,))
@@ -167,9 +203,7 @@ def _late_copy(db, day):
         return
     if not row['selected'] and not schedule_features(db, day):
         return
-    db.execute("""UPDATE daily_issues SET state='published',notice='' WHERE day=?
-        AND NOT EXISTS(SELECT 1 FROM daily_items WHERE day=? AND featured=1 AND detail_state<>'ready')""",
-        (day, day))
+    db.execute("UPDATE daily_issues SET state='published',notice='' WHERE day=?", (day,))
 
 
 def _check(row, phase, item):
@@ -178,9 +212,10 @@ def _check(row, phase, item):
     except ValueError as error:
         raise InvalidAction(str(error)) from None
     if phase == 'brief':
-        return dict(title_zh=clean['title_zh'], summary=clean['summary'], tags=encode(clean['tags']),
+        return dict(title_zh=clean['title_zh'], summary=clean['summary'], abstract_zh=clean['abstract_zh'],
+                    tags=encode(clean['tags']),
                     score=clean['score'], brief_state='ready', tries=0, due=0)
-    return dict(detail=encode(clean['detail']), detail_state='ready', body='', tries=0, due=0)
+    return dict(detail=encode(clean['detail']), detail_state='ready', body='', tries=0, due=0, requested_by=None, budget='')
 
 
 def finish(path, data, release=False):
@@ -224,7 +259,7 @@ def prepare_one(path, read):
     with connect(path) as db:
         candidate = db.execute(f"""SELECT id FROM daily_items WHERE {DUE} AND brief_state='ready'
             AND detail_state IN ('queued','fetching') AND material='pending'
-            ORDER BY on_demand DESC,day DESC,score DESC,id LIMIT 1""", (now,)).fetchone()
+            AND requested_day=? AND requested_by IS NOT NULL ORDER BY id LIMIT 1""", (now,daily.today())).fetchone()
     if not candidate:
         return False
     with connect(path, write=True) as db:

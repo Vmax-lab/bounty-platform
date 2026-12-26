@@ -47,6 +47,7 @@ def install(app):
     if notify:
         channel.daily = deliver
     started, lock = False, threading.Lock()
+    wake = app.extensions['daily_wake'] = threading.Event()
 
     def run():
         from .daily_sources import Collector
@@ -60,7 +61,8 @@ def install(app):
                 time.sleep(60)
             else:
                 if not busy:
-                    time.sleep(10)
+                    wake.wait(10)
+                    wake.clear()
 
     @app.before_request
     def start_after_fork():
@@ -165,10 +167,8 @@ def publish(path, at, feeds, notify):
         selected = row['selected']
         if not selected and available and not pending and (checked and collected or cutoff):
             selected = daily_work.schedule_features(db, day)
-        missing = db.execute("""SELECT 1 FROM daily_items WHERE day=? AND featured=1 AND detail_state<>'ready'
-                                LIMIT 1""", (day,)).fetchone()
         sources_ready = checked and collected and other
-        complete = bool(count and selected and sources_ready and not pending and not failed and not missing)
+        complete = bool(count and selected and sources_ready and not pending and not failed)
         # On a cold start after the deadline, probe all feeds before sending an empty digest.
         send = not row['published_at'] and ((cutoff and (checked or available)) or (paper == 'ready' and complete))
         notes = []
@@ -178,12 +178,12 @@ def publish(path, at, feeds, notify):
             notes.append('还在等今天的论文公告。')
         if not other:
             notes.append('项目或资讯还在收集。')
-        if pending or missing:
-            notes.append('短评或重点详解还在补。')
+        if pending:
+            notes.append('短评和摘要还在补。')
         elif available and not selected:
             notes.append('正在复评本期精选。')
         if failed:
-            notes.append('部分短评未能写完，点开条目可以重试。')
+            notes.append('部分短评和摘要未能写完。')
         if not count and checked:
             notes.append('暂时没有可展示的条目。')
         if row['published_at'] or send:
@@ -208,8 +208,7 @@ def step(path, collector, config, channel, at=None):
     feeds = _sources(path, at.date().isoformat(), anchor is None)
     # Evaluate deadlines before a possibly slow feed retry. Each successful step loops immediately.
     publish(path, at, feeds, bool(channel and 'daily' in channel.enabled))
-    progress = _collect(path, collector, at, anchor, feeds)
-    return daily_work.prepare_one(path, collector.read) or progress
+    return daily_work.prepare_one(path, collector.read) or _collect(path, collector, at, anchor, feeds)
 
 
 def _headline(raw, limit):
@@ -227,7 +226,9 @@ def _headline(raw, limit):
 def _bulletin(db, day, origin):
     issue = daily.issue(db, day)
     counts = issue['counts']
-    heading = f'【結 YUI】实验室早报 · {day}'
+    when = datetime.fromisoformat(day)
+    weekday = '一二三四五六日'[when.weekday()]
+    heading = f'【結 YUI】实验室早报 · {when.month} 月 {when.day} 日 周{weekday}'
     parts = [heading]
     rows = [dict(r) for r in db.execute("""SELECT id,kind,title_zh,summary,featured FROM daily_items
         WHERE day=? AND brief_state='ready' ORDER BY featured DESC,score DESC,id""", (day,))]
@@ -246,7 +247,6 @@ def _bulletin(db, day, origin):
         notes.append('论文还在补')
     if issue['state'] == 'partial':
         notes.append('部分内容待补，请在网页查看进度')
-    when = datetime.fromisoformat(day)
     if when.weekday() == 6 and db.execute("""SELECT 1 FROM daily_items WHERE kind='paper'
             AND day>=? AND day<? AND brief_state='ready' LIMIT 1""",
             ((when.date() - timedelta(days=6)).isoformat(), day)).fetchone():

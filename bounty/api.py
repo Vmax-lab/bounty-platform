@@ -1068,7 +1068,10 @@ def tidy_release(doc_id):
 @api.post('/daily/next')
 def daily_next():
     from . import daily_work
-    return ok(dict(next=daily_work.next_one(database())))
+    demand = payload().get('demand_only', False)
+    if type(demand) is not bool:
+        raise InvalidAction('请指定是否只领取成员点的稿件。')
+    return ok(dict(next=daily_work.next_one(database(), demand_only=demand)))
 
 
 @api.post('/daily/done')
