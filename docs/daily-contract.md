@@ -38,11 +38,11 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
 | POST /daily/item/<item_id>/talk | daily.discuss | 无参数，显式“发起讨论”。每条共用一个寄合话题，已有则直达。JSON 返回 `{url}`。已有 `entry.talk_url` 时可直接用 GET 链接 |
 | GET /daily/archive | daily.archive | daily_archive.html，往期、搜索和我的收藏，见下 |
 
-当天 `entries` 给全部入选的轻量卡片（默认按推荐顺序），可在本地按 kind、tags、score 筛选。首屏精选 `picks`、周日回顾 `weekly` 也是卡片数组，允许与正文重复。不在列表内下发原文和详解。各卡片共用下面字段。日期导航用 `previous` 和 `following` 两个日期或 null。往期不带筛选时按期分页，带任一筛选改为按条目分页，参数 `q`、`kind=paper|github|news`、`tag`、`saved=1`、`page`（从 1 开始），每页 30。返回 `{q,kind,tag,saved,page,pages,total,issues,entries}`，未使用的数组为空，saved 为布尔值。issue 对象同下。
+当天 `entries` 给全部入选的轻量卡片（默认按推荐顺序），可在本地按 kind、tags、grade 筛选。首屏精选 `picks`、周日回顾 `weekly` 也是卡片数组，允许与正文重复。不在列表内下发原文和详解。各卡片共用下面字段。日期导航用 `previous` 和 `following` 两个日期或 null。往期不带筛选时按期分页，带任一筛选改为按条目分页，参数 `q`、`kind=paper|github|news`、`tag`、`saved=1`、`page`（从 1 开始），每页 30。返回 `{q,kind,tag,saved,page,pages,total,issues,entries}`，未使用的数组为空，saved 为布尔值。issue 对象同下。
 
 ## 3. 一期与状态
 
-- 只有达到「必看」或「值得看」的稿子会进入列表、精选和往期。数量不固定，可以是零。按服务端顺序展示，`picks` 取前五条。卡片的 `grade` 表示档位，`score` 是五项总分折百分制，`summary` 是简读第一格，`featured` 仅标精选。每个已写好精读的条目在列表标「已有精读」。`tags` 为方向数组，不限于最初几种。日期、数字未知可为 null。
+- 只有达到「必看」或「值得看」的稿子会进入列表、精选和往期。数量不固定，可以是零。按服务端顺序展示，`picks` 取前五条。卡片的 `grade` 表示档位，`score` 为兼容旧样例保留，正式两遍终审返回 null，旧样例可有数值，界面不按分数排序或过滤，`summary` 是简读第一格，`featured` 仅标精选。每个已写好精读的条目在列表标「已有精读」。`tags` 为方向数组，不限于最初几种。日期、数字未知可为 null。
 - `issue.state` 分为 waiting 等当日来源、writing 正在审稿、partial 部分已发、published 已发布。只统计入选稿件。优先显示非空 `issue.notice`。完整期空类别可写「今天没有特别值得看的」。没有当天新论文也可以有近两周好文章。别把抓取失败当作休刊。未有精选时 `lead` 为空。
 - `paper_state` 为 ready 已取到、none 无新公告、waiting 等更新、failed 有来源失败。正文显示 `entry.notice`，包括余额不足、正在排队和休刊原因。成员操作独立于群通知，界面不自行发送通知。
 
