@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from . import private as privacy
 from .db import connect, roster
-from .dingtalk_tasks import capture
+from .dingtalk_tasks import capture, reviewers
 from .honors import COLD_DAYS, IMPORTANCE, URGENCY, cold_bonus, medal_key
 
 # Suggested starter tags only: teams add their own tags and projects freely, nothing is limited to this list.
@@ -235,7 +235,7 @@ def create_task(path, user_id, data, tz=None):
             projects.claim(db, user_id, project)
             if private and inside is None:   # 给新项目发的第一个大任务：它定了谁能看，项目就跟着
                 projects.lead_with(db, user_id, task_id, viewers)
-        if people or not data.get('join_self'):
+        if kind == 'team' or people or not data.get('join_self'):
             capture(db, 'published', task_id, user_id, event or 0, [p['id'] for p in people])
         return task_id
 
@@ -418,9 +418,8 @@ def act(path, task_id, user_id, action, body='', credit=None, people=(), via='we
                 return finish(db, task, user_id, alone=True)
             db.execute("UPDATE tasks SET status='review' WHERE id=?", (task_id,))
             db.execute("UPDATE extensions SET status='closed' WHERE task_id=? AND status='pending'", (task_id,))
-            checker = (parent or task)['owner_id']
-            if checker != user_id:
-                capture(db, 'review', task_id, user_id, event, [checker])
+            checkers = reviewers(task['owner_id'], (parent or task)['owner_id'], user_id)
+            capture(db, 'review', task_id, user_id, event, checkers)
             return 'review'
         elif action in ('accept', 'return'):
             if not (owner or lead) or status != 'review':

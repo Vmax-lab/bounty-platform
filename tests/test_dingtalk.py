@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 from werkzeug.exceptions import ServiceUnavailable
 
 from app import create_app
-from bounty import archive, dingtalk, dingtalk_tasks as notices, private, service, stages, teams
+from bounty import alerts, archive, dingtalk, dingtalk_tasks as notices, private, service, stages, teams
 from bounty.db import connect, initialize
 from deploy import backup
 import mission_cli
@@ -131,12 +131,115 @@ class Notices(unittest.TestCase):
             self.act(task, 2, 'submit')
             self.now += 5000
         self.tick(55)
-        self.check([1], '协作人', '发起人', '等你验收', '2 件', '甲分工', '乙分工')
+        self.check([1, 3], '协作人', '发起人', '拆分人', '等你验收', '2 件', '甲分工', '乙分工')
         for task in pieces:
             self.act(task, 1, 'return', '不放退回原因')
         self.tick()
         self.check([2], '发起人', '有修改意见，去看看', '2 件', '甲分工', '乙分工')
         self.assertEqual(len(self.sent), 3)
+
+    def test_piece_review_matches_alerts_except_for_submitter(self):
+        self.start(['review'])
+        root = self.publish(kind='team', members=[2, 3])
+        for uid in NUMBERS:
+            self.bind(uid)
+        for splitter, submitter in [(3, 1), (3, 2), (3, 3), (1, 2)]:
+            with self.subTest(splitter=splitter, submitter=submitter):
+                with self.app.app_context():
+                    piece = teams.split(self.path, root, splitter, dict(title='交付', kind='light-normal', tag='实验'))
+                self.act(piece, submitter, 'submit')
+                with connect(self.path) as db:
+                    expected = [uid for uid in NUMBERS if uid != submitter and any(
+                        item['kind'] == 'review' and item['task_id'] == piece for item in alerts.task_items(db, uid))]
+                    row = db.execute("SELECT recipients FROM dingtalk_events WHERE kind='review' AND task_id=?",
+                                     (piece,)).fetchone()
+                self.tick()
+                self.assertEqual(json.loads(row[0]) if row else [], expected)
+                self.check(expected, '等你验收', f'/tasks/{piece}')
+
+    def test_review_refreshes_roles_and_grants_before_retry(self):
+        self.start(['review'], result='rejected')
+        for uid in NUMBERS:
+            self.bind(uid)
+        root = self.publish(kind='team', members=[2, 3])
+        with self.app.app_context():
+            piece = teams.split(self.path, root, 1, dict(title='重查', kind='light-normal', tag='实验'))
+        self.act(piece, 2, 'submit')
+        self.tick()
+        self.check([1], '等你验收')
+        # Stored recipients alone are insufficient when a pending share has a different reviewer now.
+        with connect(self.path, write=True) as db:
+            db.execute('UPDATE tasks SET owner_id=3 WHERE id=?', (piece,))
+        with sqlite3.connect(self.directory) as db:
+            db.execute("UPDATE identity_access SET allowed=0 WHERE user_id='member'")
+        self.start(['review'])
+        self.tick(30)
+        self.assertEqual(len(self.sent), 2)
+        self.check([3], '拆分人', '等你验收')
+        self.assertNotIn('一位成员', self.sent[-1]['text']['content'])
+
+    def test_self_joined_team_with_room_only(self):
+        self.publish(title='仍有空位', kind='team', join_self=True, team_size=2)
+        full = self.publish(title='已经满员', kind='team', join_self=True, team_size=2)
+        self.act(full, 2, 'join')
+        self.publish(title='个人自办', join_self=True)
+        self.tick()
+        self.assertEqual(len(self.sent), 1)
+        self.check([], '新任务，可以加入', '仍有空位', '1 件')
+        self.assertNotIn('已经满员', self.sent[0]['text']['content'])
+        self.assertNotIn('个人自办', self.sent[0]['text']['content'])
+
+    def test_no_active_handlers_cancel_assignment_review_and_return(self):
+        self.start(['assigned', 'review', 'returned'])
+        root = self.publish(kind='team', members=[2, 3])
+        with self.app.app_context():
+            teams.split(self.path, root, 1, dict(title='分工', kind='light-normal', tag='实验', members=[2]))
+        other = self.publish(members=[3])
+        self.act(other, 3, 'submit')
+        back = self.publish(members=[2])
+        self.act(back, 2, 'submit')
+        self.act(back, 1, 'return')
+        with sqlite3.connect(self.directory) as db:
+            db.execute("UPDATE accounts SET enabled=0 WHERE id='2'")
+            db.execute("UPDATE identity_access SET allowed=0 WHERE user_id='member'")
+        self.tick()
+        self.assertFalse(self.sent)
+        self.assertEqual(self.states(), [(kind, 'cancelled', 0) for kind in ('assigned', 'review', 'review', 'returned')])
+
+    def test_filter_inactive_before_batching_and_fallback_only_when_joinable(self):
+        self.bind(3)
+        self.publish(title='还有位置', kind='team', members=[2], join_self=True, team_size=3)
+        self.publish(title='满员不招', kind='team', members=[2], join_self=True, team_size=2)
+        self.publish(title='两人中剩一人', members=[2, 3])
+        self.publish(title='原来就一人', members=[3])
+        with sqlite3.connect(self.directory) as db:
+            db.execute("UPDATE identity_access SET expires=1 WHERE user_id='2'")
+        self.tick()
+        self.check([], '还有位置', '可以加入', '1 件')
+        self.tick(20)
+        self.check([3], '两人中剩一人', '原来就一人', '拆分人', '2 件')
+        self.tick(20)
+        self.assertEqual(len(self.sent), 2)
+        for word in ('一位成员', '满员不招', '协作人'):
+            self.assertNotIn(word, str(self.sent))
+
+    def test_titles_keep_counts_dates_codes_and_other_members_login_words(self):
+        self.publish(title='2026-12-26 清洗 100000 条 AI 评测数据', members=[2])
+        self.publish(title='码130101限流任务，编号123456789012', members=[2])
+        self.publish(title='2026-12-26 1000000 条', members=[2])
+        self.publish(title='批次 1 2026-12-27 10:00', members=[2])
+        with sqlite3.connect(self.directory) as db:
+            db.execute("UPDATE accounts SET username='ai' WHERE id='3'")
+            db.execute("UPDATE accounts SET name='Ai Lin' WHERE id='2'")
+        self.tick()
+        self.check([], '2026-12-26 清洗 100000 条 AI 评测数据', '码130101限流任务', '123456789012', 'Ai Lin',
+                   '2026-12-26 1000000 条', '批次 1 2026-12-27 10:00')
+
+    def test_phone_shapes_in_titles(self):
+        for number in ('+44 0000-000000', '10000000000', '100 0000-0000', '100-0000 0000'):
+            self.publish(title='联系 ' + number + ' 完成核对')
+        self.tick()
+        self.assertEqual(self.sent[0]['text']['content'].count('联系 … 完成核对'), 4)
 
     def test_no_private_self_phase_comment_or_historical_push(self):
         self.start([])
@@ -252,7 +355,7 @@ class Notices(unittest.TestCase):
             db.execute("UPDATE identity_access SET allowed=0 WHERE user_id='2'")
             db.execute("UPDATE accounts SET enabled=0 WHERE id='3'")
         self.tick()
-        self.check([], '发起人')
+        self.check([], '发起人', '新任务，可以加入')
         self.start([])  # Even with no queue and notifications off.
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE identity_access SET expires=1 WHERE user_id='member'")
@@ -271,7 +374,12 @@ class Notices(unittest.TestCase):
             db.execute("UPDATE accounts SET name='新名字' WHERE id='2'")
             db.execute("UPDATE accounts SET name=username WHERE id='member'")
         self.tick()
-        self.check([2], '新名字', '新标题', '一位成员')
+        message = self.sent[-1]
+        self.assertEqual(message['at'], dict(isAtAll=False, atMobiles=[NUMBERS[2]]))
+        for word in ('新名字', '新标题', '一位成员', 'login2'):
+            self.assertIn(word, message['text']['content'])
+        for word in ('alice', '@', NUMBERS[2]):
+            self.assertNotIn(word, message['text']['content'])
         self.assertNotIn('other.example.test', str(self.sent[-1]))
         self.assertNotIn('00000099999', str(self.sent[-1]))
         for path in ('/me', '/members', '/tasks', '/inbox', '/news'):

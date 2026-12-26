@@ -40,12 +40,17 @@ def capture(db, kind, task_id, actor, event_id, recipients):
         current_app.logger.warning('钉钉群通知暂时无法登记。')
 
 
-def _current(db, row):
+def reviewers(owner, root_owner, submitter):
+    # Both roles in alerts.CHECKER can review a share. Exclude the submitter and deduplicate.
+    return sorted({owner, root_owner} - {submitter})
+
+
+def _current(db, row, active):
     from .alerts import LATEST
     from .service import members_of
     from .teams import CAN_TAKE
     task_id, event, kind = row['task_id'], row['event_id'], row['kind']
-    task = db.execute(f'''SELECT t.title,t.status,t.parent_id,r.owner_id checker,
+    task = db.execute(f'''SELECT t.title,t.status,t.kind,t.parent_id,t.owner_id,r.owner_id root_owner,
         {LATEST} latest,{CAN_TAKE} joinable {PUBLIC}
         AND NOT EXISTS (SELECT 1 FROM events WHERE task_id=t.id AND id>? AND kind='delete')''',
         (task_id, event)).fetchone()
@@ -53,52 +58,58 @@ def _current(db, row):
         return
     people = json.loads(row['recipients'])
     if kind == 'review':
-        if task['status'] == 'review' and task['latest'] == event and people == [task['checker']]:
-            return task['title'], people
-        return
-    if not people:
-        if (kind == 'published' and not task['parent_id'] and task['joinable'] and not task['latest']
-                and members_of(db, task_id) != [row['actor']]):
-            return task['title'], []
-        return
-    if task['status'] != 'active' or (task['latest'] or 0) > event:
-        return
-    if kind == 'returned' and task['latest'] != event:
-        return
-    # Leaving and then rejoining (even in the same second) does not reinstate an assignment.
-    still_in = {m[0] for m in db.execute('''SELECT user_id FROM task_members m WHERE task_id=?
-        AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id=m.task_id AND e.user_id=m.user_id
-                        AND e.kind='leave' AND e.id>?)''', (task_id, event))}
-    current = [uid for uid in people if uid in still_in]
-    if current:
-        return task['title'], current
+        if task['status'] != 'review' or task['latest'] != event:
+            return
+        people = reviewers(task['owner_id'], task['root_owner'], row['actor'])
+    elif people:
+        if task['status'] != 'active' or (task['latest'] or 0) > event:
+            return
+        if kind == 'returned' and task['latest'] != event:
+            return
+        # Leaving and then rejoining does not reinstate an assignment.
+        still_in = {m[0] for m in db.execute('''SELECT user_id FROM task_members m WHERE task_id=?
+            AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id=m.task_id AND e.user_id=m.user_id
+                            AND e.kind='leave' AND e.id>?)''', (task_id, event))}
+        people = [uid for uid in people if uid in still_in]
+        if not people:
+            return
+
+    targets = [uid for uid in people if uid in active]
+    if targets:
+        return task['title'], targets
+    # An open invitation can still be useful when the original recipients have lost access.
+    if (kind == 'published' and not task['parent_id'] and task['joinable'] and not task['latest']
+            and (task['kind'] == 'team' or members_of(db, task_id) != [row['actor']])):
+        return task['title'], []
 
 
-def _plain(value, logins):
+def _plain(value):
     text = unicodedata.normalize('NFKC', value)
     text = ' '.join(''.join(' ' if unicodedata.category(c).startswith('C') else c for c in text).split())
     text = re.sub(r'(?i)(?:\w+://|www\.)\S+|\S*@\S*', '…', text)
-    text = re.sub(r'(?:\d[ .()+/-]*){6,}', '…', text)
-    return logins.sub('…', text)
+    text = re.sub(r'\+ ?\d(?:[ -]?\d){5,14}(?!\d)', '…', text)
+    # Keep an ISO date from combining with a nearby count or time into an 11-digit number.
+    parts = re.split(r'((?<![\d-])(?:19|20)\d{2}-\d{1,2}-\d{1,2}(?![\d-]))', text)
+    return ''.join(re.sub(r'(?<!\d)1(?:[ -]?\d){10}(?!\d)', '…', part) for part in parts)
 
 
-def _message(db, root, origin, batch, targets, names, logins):
+def _message(db, root, origin, batch, targets, members):
     def name(uid):
-        raw = names.get(uid, '')
-        clean = _plain(raw, logins)
-        if not clean or '…' in clean or not any(c.isalpha() for c in clean):
+        raw, login = members.get(uid, ('', ''))
+        clean = _plain(raw)
+        if (not clean or '…' in clean or not any(c.isalpha() for c in clean)
+                or login and re.search(r'(?<![a-z0-9_])' + re.escape(login) + r'(?![a-z0-9_])', clean, re.I)):
             return '一位成员'
         return clean[:24]
 
     mobiles = set()
     for uid in targets:
-        if uid in names:
-            try:
-                number = dingtalk.read(db, root, uid)
-            except (OSError, ValueError):
-                continue  # Missing key: still tell the group, without an @.
-            if number:
-                mobiles.add(number)
+        try:
+            number = dingtalk.read(db, root, uid)
+        except (OSError, ValueError):
+            continue  # Missing key: still tell the group, without an @.
+        if number:
+            mobiles.add(number)
     kind = batch[0][0]['kind']
     to = '、'.join(name(uid) for uid in targets)
     heading = {'published': '新任务' + ('，指定给' + to if to else '，可以加入'),
@@ -107,7 +118,7 @@ def _message(db, root, origin, batch, targets, names, logins):
     lines = [f'【結 YUI】{heading}（{len(batch)} 件）']
     verb = {'published': '发布', 'assigned': '指定', 'review': '提交', 'returned': '·'}[kind]
     for row, title in batch:
-        lines.append(f"{name(row['actor'])} {verb} 「{_plain(title, logins)}」\n{origin}/tasks/{row['task_id']}")
+        lines.append(f"{name(row['actor'])} {verb} 「{_plain(title)}」\n{origin}/tasks/{row['task_id']}")
     return dict(msgtype='text', text=dict(content='\n'.join(lines)),
                 at=dict(isAtAll=False, atMobiles=sorted(mobiles)))
 
@@ -127,7 +138,7 @@ class Channel:
             db.executemany("UPDATE dingtalk_events SET state='cancelled' WHERE kind=? AND state='queued'",
                            [(kind,) for kind in dingtalk.KINDS if kind not in enabled])
 
-    def _claim(self, db, now, names, logins):
+    def _claim(self, db, now, members):
         if not _due(db, now):
             return
         batch = []
@@ -137,7 +148,7 @@ class Channel:
             # A delayed retry must not take the first item of a newer burst before its window closes.
             if row['due'] > now and (not batch or row['attempts'] or row['created_at'] > batch[0][0]['created_at'] + WINDOW):
                 continue
-            current = _current(db, row) if row['kind'] in self.enabled else None
+            current = _current(db, row, members) if row['kind'] in self.enabled else None
             if not current:
                 db.execute("UPDATE dingtalk_events SET state='cancelled' WHERE rowid=?", (row['rowid'],))
                 continue
@@ -151,7 +162,7 @@ class Channel:
         if not batch:
             return
         while batch:
-            message = _message(db, self.root, self.origin, batch, chosen[1], names, logins)
+            message = _message(db, self.root, self.origin, batch, chosen[1], members)
             if len(json.dumps(message, ensure_ascii=False).encode()) <= 16_384:
                 break
             if len(batch) == 1:
@@ -175,18 +186,15 @@ class Channel:
                     self.next_cleanup = now + WINDOW
                     return
         # Never wait for the directory or the robot with the business database locked.
-        directory = self.members()
-        active = {key: name for key, name, _ in directory}
-        aliases = '|'.join(re.escape(login) for _, _, login in directory if login)
-        logins = re.compile(r'(?<![a-z0-9_])(?:' + (aliases or '(?!)') + r')(?![a-z0-9_])', re.I)
+        active = {key: (name, login) for key, name, login in self.members()}
         with connect(self.path, write=True) as db:
-            names = {uid: active[key] for uid, key in db.execute('SELECT id,identity_id FROM users') if key in active}
-            removed = [(uid,) for uid, in db.execute('SELECT user_id FROM dingtalk_contacts') if uid not in names]
+            members = {uid: active[key] for uid, key in db.execute('SELECT id,identity_id FROM users') if key in active}
+            removed = [(uid,) for uid, in db.execute('SELECT user_id FROM dingtalk_contacts') if uid not in members]
             db.executemany('DELETE FROM dingtalk_contacts WHERE user_id=?', removed)
             now = self.clock()
             db.execute("UPDATE dingtalk_events SET state='expired' WHERE state='queued' AND created_at<=?",
                        (now - LIFETIME,))
-            claim = self._claim(db, now, names, logins)
+            claim = self._claim(db, now, members)
         self.next_cleanup = now + WINDOW
         if not claim:
             return
