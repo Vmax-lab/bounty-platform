@@ -1,4 +1,4 @@
-# 早报页面：给前端的接口约定（r3）
+# 早报页面：给前端的接口约定（r4）
 
 页面只需要下面这些。例子都是虚构数据。论文详解的结构在 12-26 改过，现有的 `templates/daily_item.html` 还是旧结构，要按第 2 节重做。
 
@@ -10,6 +10,7 @@
 
 - 仅已登录的 Mission 成员。开关关时隐藏入口，页面 404。网页沿用现有 Cookie 与 csrf。GET 加 `?format=json` 或 `Accept: application/json` 时返回 `{"ok":true,"data":页面对象}`。下载原文、生成内容和投递都不在网页请求内执行。
 - POST 用表单 `csrf` 或现有 meta 中的 `X-CSRF-Token`，异步请求带 `Accept: application/json`。下表中的“条目”都是完整的详情条目；无 JS 表单写完 303 回详情，寄合转到讨论。未登录、会话过期或非 JSON 错误时让人刷新登录，写失败别自动重放。
+- 群简报标题直达 `/daily/item/<id>`。后端已登记登录回跳，前端请在 `static/login-return.js` 放行 `/daily`、`/daily/YYYY-MM-DD`、`/daily/item/<纯数字>` 和 `/daily/archive`（仅保留 q、kind、tag、saved、page），测试登录后回原页及过滤外站参数。
 - 日期 `day` 固定北京时间 YYYY-MM-DD。时间带时区。数字未知为 null，数组无内容为 []，缺文字为 ""。所有条目 ID 为正整数。下表的 `<day>`、`<item_id>` 也是 url_for 参数名。
 
 | 方法与路径 | Flask endpoint | 数据或效果 |
@@ -44,7 +45,8 @@
     },
     "completed": 3,
     "total": 3,
-    "notice": ""
+    "notice": "",
+    "lead": "回放机器人轨迹的轻量工具"
   },
   "previous": "2026-12-24",
   "following": null,
@@ -77,7 +79,8 @@
       "saved": true,
       "brief_state": "ready",
       "detail_state": "ready",
-      "featured": true
+      "featured": true,
+      "notice": ""
     }
   ],
   "weekly": [],
@@ -110,7 +113,8 @@
       "saved": true,
       "brief_state": "ready",
       "detail_state": "ready",
-      "featured": true
+      "featured": true,
+      "notice": ""
     },
     {
       "id": 41,
@@ -143,7 +147,8 @@
       "saved": false,
       "brief_state": "ready",
       "detail_state": "queued",
-      "featured": false
+      "featured": false,
+      "notice": ""
     },
     {
       "id": 43,
@@ -177,13 +182,21 @@
       "saved": false,
       "brief_state": "ready",
       "detail_state": "idle",
-      "featured": false
+      "featured": false,
+      "notice": ""
     }
   ]
 }
 ```
 
-### 论文精读结构 r3（替换原论文六节，其他类别继续沿用 r1）
+### 论文精读结构 r4（四节、图表和核对提示）
+
+**请前端按 12-26 试读的结果补齐以下处理。**
+
+- 方法节中段落块增加可选 `heading`，最多 48 字，按阶段显示为小标题。空串或缺省不占位置。标题、结论、各段、图题、图说和速查的中文与数字之间保留一个半角空格。原文短引、文献标题、数学式以及程序标识符保持原样。
+- `detail.omitted` 为没能核实而去掉的块数，缺省为 0。大于 0 时，文末只写「有 N 处没能核实，已去掉」。读者不显示核对流水、账单、token、原始响应或未采用的搜索题录。单条 `entry.notice` 非空就显示，例如写作预算不足暂停；期次仍读 `issue.notice`。
+- 柱图、曲线、散点、分布、交互图的纵轴用整齐的刻度。百分率图由 `y_label` 标明 %，0–100 轴依次显示 0、25、50、75、100，不把数值再乘 100。其他数值按 1、2、5 乘十的整数次幂选步长，覆盖实际范围，保留负数，不裁掉数据。每个分类横轴标签都要可见，尤其手机上的 10、500。可换行或在图内横向滚动，不能隔一个跳一个，也不能让整页横向溢出。连续坐标用等距刻度。图型按机制选，不需要集齐。
+- 写作端发回的复核细节只留在写作机。每篇可收到 `heading`、`omitted` 以外的既有 r3 字段。样例中学术地址用虚构编号，不代表真实引用。
 
 正文仍是 `entry.detail`，没写完仍为 null。写好时为 `{takeaway,sections,quick}`。四节依次是研究问题、已有工作、核心直觉、方法。每节有 `label` 和按显示顺序排列的 `blocks`，第一块必须是段落。图和公式在块所在位置显示。末尾 `quick` 是关键数字、局限、代码与数据三条短判断。前端按类型读允许的字段，纯文本转义，不能执行内容中的代码、图形描述或链接。例中的数据、论文、检索命中均为合成，不是公开研究结论。
 
@@ -217,7 +230,8 @@
     },
     "completed": 3,
     "total": 3,
-    "notice": ""
+    "notice": "",
+    "lead": "回放机器人轨迹的轻量工具"
   },
   "entry": {
     "id": 41,
@@ -310,7 +324,7 @@
               "refs": [
                 {
                   "title": "Example Study of Calibrated Views",
-                  "url": "https://example.org/research/calibrated-views"
+                  "url": "https://arxiv.org/abs/0000.00000"
                 }
               ]
             },
@@ -470,7 +484,8 @@
               "basis": "claim",
               "text": "以文中的室内杯子为例，输入从不同方向拍下的杯子照片和初始相机位姿。把杯沿投到各张照片，反复调整位姿和外观，再从留出的视角渲染杯沿，和实际照片对照。",
               "quote": "We use photos of a cup and initial poses, refine poses and appearance, and render a held-out view.",
-              "refs": []
+              "refs": [],
+              "heading": "先对齐杯沿，再调整外观"
             },
             {
               "type": "figure",
@@ -550,10 +565,12 @@
           "quote": "",
           "refs": []
         }
-      ]
+      ],
+      "omitted": 0
     },
     "material": "full",
-    "talk_url": null
+    "talk_url": null,
+    "notice": ""
   }
 }
 ```
