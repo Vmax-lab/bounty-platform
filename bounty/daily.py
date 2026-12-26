@@ -205,6 +205,10 @@ def issue(db, day):
                         counts=dict.fromkeys(KINDS, 0), total=0, completed=0, lead='')
         return None
     note = row['notice']
+    held = db.execute("""SELECT count(*) FROM daily_items WHERE day=? AND brief_state IN ('queued','writing')
+                         AND json_extract(assessment,'$.hold') IS NOT NULL""", (row['day'],)).fetchone()[0]
+    if held:
+        note += f'{held} 篇还没定稿。'
     if row['rehearsal']:
         note = '演练刊，不会推送。' + note
     if row['rank_state'] in ('failed','budget'):

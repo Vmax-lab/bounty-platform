@@ -191,7 +191,8 @@ def next_one(path, demand_only=False):
         rows = [r for r in rows if r['day'] == rows[0]['day']]
         turn = max(r['turn'] for r in rows) + 1
         lease = 3*LEASE if phase=='detail' and rows[0]['kind']=='paper' else LEASE
-        db.executemany(f"UPDATE daily_items SET {phase}_state='writing',turn=?,due=?,tries=tries+1 WHERE id=?",
+        db.executemany(f"""UPDATE daily_items SET {phase}_state='writing',turn=?,due=?,tries=tries+1,
+                        assessment=json_remove(assessment,'$.hold') WHERE id=?""",
                        [(turn, now + lease, r['id']) for r in rows])
         job = dict(day=rows[0]['day'], phase=phase, turn=turn, items=[_input(r, phase == 'detail') for r in rows])
         if phase == 'detail':
@@ -259,13 +260,12 @@ def renew(path, data):
             # Independent batches can legitimately have the same turn on the same day.
             where += f" AND id IN ({','.join('?'*len(ids))})"
             args.extend(ids)
+        where += " AND json_extract(assessment,'$.hold') IS NULL"
         current = {r[0] for r in db.execute('SELECT id FROM daily_items WHERE ' + where, args)}
         if current != set(ids):
             return dict(active=False)
         if hold:
-            # Recheck for an operator-restored raw reply later. The local paid-step record persists.
-            db.execute('UPDATE daily_items SET due=?,turn=turn+1,tries=max(0,tries-1) WHERE ' + where,
-                       [now + daily_review.FINAL_LEASE, *args])
+            daily_review.park(db, where, args, min(ids), now)
         elif phase == 'decide':
             db.execute('UPDATE daily_items SET due=? WHERE ' + where, [now + daily_review.FINAL_LEASE, *args])
         return dict(active=True)

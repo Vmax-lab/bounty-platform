@@ -24,6 +24,30 @@ def strict(name, schema):
     return dict(type='json_schema', json_schema=dict(name=name, strict=True, schema=schema))
 
 
+def complete(value, schema):
+    """Apply the requested shape before saving. Evidence and content checks still run per stage."""
+    if 'anyOf' in schema:
+        return any(complete(value, option) for option in schema['anyOf'])
+    kind = schema['type']
+    if kind == 'object':
+        if not isinstance(value, dict):
+            return False
+        # The paper editor accepts missing empty layout slots on older, otherwise usable blocks.
+        if 'refs' in schema['properties']:
+            value = dict(heading='', quote='', refs=[]) | value
+        if value.get('type') == 'figure' and value.get('kind') != 'interactive':
+            value = dict(fn='none', sliders=[], x_min=0, x_max=0, steps=[]) | value
+        return all(key in value and complete(value[key], schema['properties'][key]) for key in schema['required'])
+    if kind == 'array':
+        return (isinstance(value, list) and schema.get('minItems', 0) <= len(value) <= schema.get('maxItems', len(value))
+                and all(complete(item, schema['items']) for item in value))
+    if kind == 'string':
+        return isinstance(value, str) and ('enum' not in schema or value in schema['enum'])
+    if kind == 'boolean':
+        return type(value) is bool
+    return type(value) is int or (kind == 'number' and type(value) is float)
+
+
 def paper_schema(locations=None):
     attribution = dict(basis=enum(*BASIS), quote=STRING, refs=array(dict(type='integer', minimum=1, maximum=24), 0, 5))
     paragraph = obj(type=enum('paragraph'), heading=STRING, text=STRING, **attribution)

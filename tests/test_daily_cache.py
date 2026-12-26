@@ -9,7 +9,8 @@ import sys
 import time
 from unittest.mock import Mock, patch
 
-from bounty import daily, daily_work
+from bounty import daily, daily_rehearsal, daily_run, daily_work
+from tests.test_daily_sources import at
 from bounty.db import connect
 import mission_daily as writer
 import mission_daily_cache as checkpoints
@@ -97,6 +98,89 @@ class Reuse(WritingFixture):
         with connect(self.path, write=True) as db:
             db.execute("UPDATE daily_items SET turn=turn+1,due=0,brief_state='queued'")
 
+    def test_json_server_error_without_output_retains_budget_but_allows_bounded_retry(self):
+        self.stage(count=3)
+        error = dict(error=dict(type='server_error'))
+        self.model.return_value = (503, error)
+        with self.assertRaises(OSError):
+            self.editor.turn()
+        db = self.editor.pool.db
+        self.assertGreater(db.execute('SELECT cost FROM calls WHERE inputs IS NULL').fetchone()[0], 0)
+        self.assertEqual(db.execute('SELECT count(*) FROM paid_steps').fetchone()[0], 0)
+        self.restart()
+        self.model.side_effect = self.vote
+        self.assertIsNone(self.editor.turn())
+        self.now += 61
+        self.assertEqual(self.editor.turn(), 3)
+        self.assertEqual(self.charges(), 2)
+        self.assertEqual(self.model.call_count, 3)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='edit'").fetchone()[0], 3)
+
+    def test_repeated_server_errors_stop_at_the_existing_attempt_limit(self):
+        self.stage(count=1)
+        self.model.return_value = (500, dict(error=dict(type='server_error')))
+        for attempt in range(1, daily_work.MAX_TRIES + 1):
+            with self.assertRaises(OSError):
+                self.editor.turn()
+            self.now += 60 * attempt + 1
+        self.assertIsNone(self.editor.turn())
+        self.assertEqual(self.model.call_count, daily_work.MAX_TRIES)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT stage FROM daily_items').fetchone()[0], 'failed')
+
+    def test_empty_replies_never_become_drafts_and_the_same_input_recovers(self):
+        def empty(text):
+            return 200, dict(choices=[dict(finish_reason='stop', message=dict(content=text))])
+
+        for n, bad in enumerate(((500, {}), (503, {}), (504, {}), (502, dict(error='unavailable')),
+                                 (503, None), (200, {}), (200, dict(choices=[])), (200, None),
+                                 empty('{}'), empty('{"items":[]}'), empty('{"items":[{"id":11}]}'),
+                                 empty(json.dumps(dict(items=[answer(12, False)] * 2)))), 1):
+            with self.subTest(code=bad[0], case=n):
+                item, = daily.ingest(self.path, DAY, [paper(n)])
+                with connect(self.path, write=True) as db:
+                    db.execute('UPDATE daily_issues SET final_window=2')
+                    db.execute("""UPDATE daily_items SET stage='decide',material='full',body=?,assessment=?
+                                  WHERE id=?""", (QUOTE, daily.encode(examined()), item))
+                self.model.side_effect = [bad, completion([answer(item, False)]), completion([answer(item, False)])]
+                before = set(self.editor.drafts.rglob('vote.json'))
+                with self.assertRaises(OSError):
+                    self.editor.turn()
+                self.assertEqual(set(self.editor.drafts.rglob('vote.json')), before)
+                self.restart()
+                self.now += 61
+                self.assertEqual(self.editor.turn(), 1)
+                self.assertEqual(self.charges(), n * 2)
+
+    def test_unmetered_errors_and_invalid_replies_do_not_leave_paid_steps(self):
+        db = self.editor.pool.db
+        payload = dict(messages=[dict(role='system'), dict(role='user')], max_completion_tokens=40)
+        for status, reply in ((500, {}), (502, []), (503, dict(error={})), (504, completion([])[1] | {'usage':None}),
+                              (200, []), (200, {}), (200, dict(error='unavailable')),
+                              (200, dict(choices=[dict(finish_reason='stop', message=dict(content='{'))]))):
+            with self.subTest(status=status):
+                self.model.return_value = status, reply
+                with self.assertRaises(writer.Unavailable):
+                    self.editor.pool.call('fast', payload, issue=DAY, step='temporary')
+                self.assertEqual(db.execute('SELECT count(*) FROM paid_steps').fetchone()[0], 0)
+        self.assertEqual(db.execute('SELECT count(*) FROM calls WHERE cost>0').fetchone()[0], 8)
+
+    def test_valid_unmetered_or_metered_error_response_cannot_be_bought_twice(self):
+        payload = dict(messages=[dict(role='system'), dict(role='user')], max_completion_tokens=40)
+        for n, response in enumerate(((502, dict(usage=dict(prompt_tokens=20, completion_tokens=1))),
+                                      (200, dict(choices=completion([answer(1, True)])[1]['choices'])))):
+            step = 'synthetic-' + str(n)
+            self.model.return_value = response
+            if response[0] == 200:
+                self.editor.pool.call('fast', payload, issue=DAY, step=step)
+            else:
+                with self.assertRaises(writer.PaidStep):
+                    self.editor.pool.call('fast', payload, issue=DAY, step=step)
+            with self.assertRaises(writer.PaidStep):
+                self.editor.pool.call('fast', payload, issue=DAY, step=step)
+            self.assertEqual(self.model.call_count, n + 1)
+
     def fail_first_checkpoint(self):
         self.stage(count=5)
         self.model.side_effect = self.vote
@@ -119,6 +203,48 @@ class Reuse(WritingFixture):
         self.assertIn('已暂停', log.getvalue())
         self.assertNotIn(self.api_key, log.getvalue())
         self.assertEqual((self.charges(), len(self.votes)), (1, 1))
+
+    def test_metered_empty_edit_is_locatable_and_does_not_hold_the_edition(self):
+        with connect(self.path, write=True) as db:
+            db.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('daily_items',40)")
+        self.stage('edit', count=2)
+        self.model.side_effect = [(503, dict(usage=dict(prompt_tokens=31, completion_tokens=0))), completion(review())]
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            self.assertEqual(self.editor.turn(), 0)
+        self.assertFalse(list(self.editor.drafts.rglob('edit-1.json')))
+        self.assertEqual(self.editor.turn(), 1)
+        self.assertIsNone(self.editor.turn())
+        self.assertEqual(self.model.call_count, 2)
+        daily_run.publish_reviewed(self.path, DAY, at(9, 41), at(), {}, True, False)
+        status = daily_rehearsal.status(Path(self.path), DAY)
+        for output in (log.getvalue(), status):
+            self.assertIn('edit', output)
+            self.assertIn('条目 41', output)
+            self.assertNotIn('条目 42', output)
+            self.assertNotIn(self.key, output)
+            self.assertNotIn('checked-', output)
+        self.assertIn('账目 1', log.getvalue())
+        with connect(self.path) as db:
+            report = daily.issue(db, DAY)
+            self.assertEqual(report['state'], 'published')
+            self.assertIn('1 篇还没定稿', report['notice'])
+            for value in ('41', '账目', 'edit', '核对'):
+                self.assertNotIn(value, report['notice'])
+            self.assertEqual([r['id'] for r in daily.edition(db, 1, DAY)['entries']], [42])
+            self.assertEqual(db.execute('SELECT push FROM daily_issues').fetchone()[0], 'queued')
+
+    def test_held_decision_does_not_block_or_join_an_independent_lease(self):
+        self.fail_first_checkpoint()
+        next(self.editor.drafts.rglob('vote.json')).unlink()
+        self.assert_paused()
+        ident, = daily.ingest(self.path, DAY, [paper(99)])
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET stage='decide',body=?,assessment=? WHERE id=?",
+                       (QUOTE, daily.encode(examined()), ident))
+        self.assertEqual(self.editor.turn(), 1)
+        self.assertEqual(self.votes[-2:], [[ident], [ident]])
+        self.assertEqual(self.charges(), 3)
+        self.assertIn('条目 1', daily_rehearsal.status(Path(self.path), DAY))
 
     def test_missing_paid_vote_stops_until_operator_restores_original_raw_reply(self):
         self.fail_first_checkpoint()
@@ -168,7 +294,10 @@ class Reuse(WritingFixture):
 
     def test_first_bad_review_does_not_block_rechecking_an_already_paid_correction(self):
         self.stage('review')
-        self.model.side_effect = [completion({}), completion(examined())]
+        # A complete but misquoted draft goes to correction. Empty replies stop before disk.
+        bad = examined()
+        bad['strength']['quote'] = 'This sentence does not occur in the paper.'
+        self.model.side_effect = [completion(bad), completion(examined())]
         with patch.object(checkpoints.Checkpoints, 'save', side_effect=OSError('disk full')), self.assertRaises(OSError):
             self.editor.turn()
         self.assertEqual(self.charges(), 2)
@@ -229,6 +358,36 @@ class Reuse(WritingFixture):
             self.assertEqual(self.editor.turn(), 0)
         self.assertIn('已暂停', log.getvalue())
         self.assertEqual(self.charges(), 1)
+
+    def test_held_vote_isolated_to_one_comparison_group_and_recovers_without_rebuy(self):
+        self.stage(count=120)
+        problem = []
+        def missing(body):
+            problem.extend(r['id'] for r in ballot(body))
+            return 503, dict(usage=dict(prompt_tokens=1, completion_tokens=0))
+        initial = True
+        def respond(body):
+            nonlocal initial
+            if initial:
+                initial = False
+                return missing(body)
+            return completion([answer(r['id'], False) for r in ballot(body)])
+        self.model.side_effect = respond
+        with patch('sys.stderr', new_callable=io.StringIO):
+            self.assertEqual(self.editor.turn(), 80)
+        self.assertEqual(len(problem), 40)
+        self.assertEqual(self.charges(), 5)
+        with connect(self.path) as db:
+            self.assertEqual(set(problem), {r[0] for r in db.execute("SELECT id FROM daily_items WHERE stage='decide'")})
+        # Restore the original first round. Only the second round for this group is still missing.
+        step = self.editor.pool.db.execute('SELECT step FROM paid_steps WHERE call_id=1').fetchone()[0]
+        (self.editor.drafts / step).write_text(json.dumps(completion([answer(i, False) for i in problem])[1]))
+        self.restart()
+        self.now += 1799
+        self.assertIsNone(self.editor.turn())
+        self.now += 2
+        self.assertEqual(self.editor.turn(), 40)
+        self.assertEqual(self.charges(), 6)
 
     def test_two_slow_rounds_still_finish_once(self):
         self.stage()

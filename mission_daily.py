@@ -174,6 +174,11 @@ class Writer:
         return items if isinstance(items,list) and len(items)<=len(rows) else []
 
 
+def log_hold(day, phase, ids, error):
+    print(f'早报 {day} {phase} 条目 {",".join(map(str, ids))} 已暂停。'
+          f'请人工核对本机账目 {error.args[0]} 和原始回包。', file=sys.stderr, flush=True)
+
+
 class Editor(Writer):
     def __init__(self, profile, transport=post, provider=openai, gate=None):
         self.mission = address(profile['mission_origin'])
@@ -210,6 +215,8 @@ class Editor(Writer):
         policies = [daily_digest.POLICY, mission_daily_vote.POLICY]
         if phase == 'detail':
             policies.extend((self.prompt, self.pool.rates['paper']))
+        if phase == 'decide' and isinstance(job.get('source_digest'), list):
+            return self.grouped_vote(job, dict(budget, before_charge=renew), policies)
         key = identity(self.mission.geturl(), job, policies, self.pool.models)
         checks = Checkpoints(self.drafts, key, self.pool)
         folder = checks.root
@@ -238,6 +245,33 @@ class Editor(Writer):
                 return [checks.run('review', lambda: referee(self.pool, rows[0], budget, folder, daily_digest.POLICY))]
             policy = dict(daily_digest.POLICY, headline=mission_daily_vote.POLICY['headline'])
             return [checks.run('edit', lambda: compose_brief(self.pool, rows[0], budget, folder, policy))]
+
+    def grouped_vote(self, job, budget, policies):
+        """One edition lease, one independent lock and replay scope per group of at most 40."""
+        digests = job['source_digest']
+        groups, ranked, held = [], [], []
+        for i, digest in enumerate(digests):
+            rows = job['items'][i::len(digests)]
+            part = dict(job, items=rows, source_digest=digest)
+            key = identity(self.mission.geturl(), part, policies, self.pool.models)
+            checks = Checkpoints(self.drafts, key, self.pool)
+            votes = mission_daily_vote.rounds(self.pool, rows, dict(budget, checkpoints=checks),
+                                               checks.root, checkpoints=checks)
+            groups.append((checks, votes, [row['id'] for row in rows]))
+        while groups:
+            checks, votes, ids = groups.pop(0)
+            try:
+                with checks.locked():
+                    result = next(votes)
+            except PaidStep as error:
+                log_hold(job['day'], 'decide', ids, error)
+                held.extend(dict(id=n, hold=min(ids)) for n in ids)
+            else:
+                if result is None:
+                    groups.append((checks, votes, ids))
+                else:
+                    ranked.extend(result)
+        return [item for _, item in sorted(ranked)] + held
 
     def turn(self, demand_only=False):
         if self.pool.resume>time.monotonic():
@@ -279,8 +313,9 @@ class Editor(Writer):
         except LostLease:
             return 0
         except PaidStep as error:
-            print(f'早报 {day} {phase} 已暂停。请人工核对本机账目 {error.args[0]} 和原始回包。', file=sys.stderr, flush=True)
-            self.exchange('renew', dict(lease, day=day, ids=[r['id'] for r in rows], hold=True))
+            ids = [r['id'] for r in rows]
+            if self.exchange('renew', dict(lease, day=day, ids=ids, hold=True)).get('active'):
+                log_hold(day, phase, ids, error)
             return 0
         except Budget as error:
             stopped = str(error)

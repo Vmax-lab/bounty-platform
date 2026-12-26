@@ -105,6 +105,26 @@ def price(config, model, inputs, cached, outputs, searches):
                   searches * Decimal(str(config['web_search_usd'])))
 
 
+def usable_result(reply, search, body):
+    """Check the provider envelope before a writer can cache it as a draft."""
+    if search:
+        output = reply.get('output')
+        return (isinstance(output, list) and all(isinstance(r, dict) for r in output)
+                and any(r.get('type') == 'web_search_call' and r.get('status') == 'completed' for r in output))
+    try:
+        choice = reply['choices'][0]
+        message = choice['message']
+        if (choice.get('finish_reason') != 'stop' or message.get('refusal')
+                or message.get('tool_calls') or message.get('function_call')):
+            return False
+        from mission_daily_schema import complete
+        draft = json.loads(message['content'])
+        schema = body.get('response_format', {}).get('json_schema', {}).get('schema')
+        return isinstance(draft, dict) and bool(draft) and (not schema or complete(draft, schema))
+    except (ValueError, TypeError, IndexError, KeyError, AttributeError, RecursionError):
+        return False
+
+
 def tokens(reply, search):
     data = reply.get('usage') or {}
     key = 'input_tokens' if search else 'prompt_tokens'
@@ -226,7 +246,7 @@ class Pool:
         row, buckets, today, name, cap = hold
         cost = price(self.rates, model, *usage) if usage else reserved
         with self.db as db:
-            # No reply on a broken connection: preserve the conservative budget reservation.
+            # Transport failures and explicit server errors keep the full reservation.
             # A completed response, even with missing usage, must not be bought again.
             if rejected or unanswered:
                 db.execute('DELETE FROM paid_steps WHERE call_id=?', (row,))
@@ -275,19 +295,27 @@ class Pool:
                 if not hold:
                     exhausted = True
                     break
-                rejected, usage, status = False, None, None
+                rejected, usage, usable, metered = False, None, False, False
                 try:
                     status, headers, response = self.transport(key, path, body)
                     if not isinstance(response, dict):
                         raise Unavailable('接口响应不完整。')
-                    rejected = status in (400, 401, 403, 404, 422, 429) and not response.get('usage')
-                    if not rejected:
+                    metered = isinstance(response.get('usage'), dict) and bool(response['usage'])
+                    usable = status == 200 and usable_result(response, search, body)
+                    rejected = status in (400, 401, 403, 404, 422, 429) and not metered
+                    if metered:
                         usage = tokens(response, search)
                 finally:
-                    self._settle(hold, model, cost, usage, rejected, unanswered=status is None)
+                    self._settle(hold, model, cost, usage, rejected, unanswered=not (metered or usable))
+                if step and not usable:
+                    if metered:
+                        self.check_step(step)
+                    if not rejected:
+                        raise Unavailable('接口没有返回可用的稿件。')
                 if status == 200:
                     return response
-                code = (response.get('error') or {}).get('code')
+                error = response.get('error')
+                code = error.get('code') if isinstance(error, dict) else None
                 if status in (401, 403) or (status == 429 and code == 'insufficient_quota'):
                     self.blocked.add((day(), name, model))
                     break

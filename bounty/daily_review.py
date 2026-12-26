@@ -130,26 +130,30 @@ def inputs(row):
 
 def lease(db, now, ttl):
     # Final comparison spans all kinds. Keep one lease per edition and leave time for the editors.
-    first = db.execute(f"""SELECT i.day,i.stage,i.kind FROM daily_items i JOIN daily_issues d ON d.day=i.day
+    first = db.execute(f"""SELECT i.day,i.stage,i.kind,json_extract(i.assessment,'$.hold')
+        FROM daily_items i JOIN daily_issues d ON d.day=i.day
         WHERE {PENDING} AND i.due<=? AND i.brief_state='queued'
         AND (stage<>'compare' OR NOT EXISTS(
             SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.kind=i.kind AND x.stage IN ('screen','source')
+              AND json_extract(x.assessment,'$.hold') IS NULL
               AND (x.brief_state='writing' OR x.due<=?)) OR
             (SELECT count(*) FROM daily_items x WHERE x.day=i.day AND x.kind=i.kind
              AND x.stage='compare' AND x.brief_state='queued' AND x.due<=?)>=40)
         AND (stage<>'decide' OR (d.final_window>0 AND NOT EXISTS(
-            SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.stage='decide' AND x.brief_state='writing')
+            SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.stage='decide' AND x.brief_state='writing'
+              AND json_extract(x.assessment,'$.hold') IS NULL)
             AND (d.final_window=2 OR NOT EXISTS(SELECT 1 FROM daily_items x WHERE x.day=i.day
-             AND x.stage IN ('screen','compare','review','pdf','read','source')))))
+             AND x.stage IN ('screen','compare','review','pdf','read','source')
+             AND json_extract(x.assessment,'$.hold') IS NULL))))
         ORDER BY i.day DESC,stage='edit' DESC,stage='decide' DESC,stage='compare' DESC,
                  stage='screen' DESC,review_order,i.id LIMIT 1""",(now,now,now)).fetchone()
     if not first:
         return None
-    day, phase, kind = first
+    day, phase, kind, hold = first
     columns = 'id,kind,original_title,meta,turn,assessment,stage' if phase=='decide' else '*'
     rows = db.execute(f"""SELECT {columns} FROM daily_items WHERE day=? AND stage=? AND (kind=? OR stage='decide')
-                  AND brief_state='queued' AND due<=? ORDER BY review_order,id LIMIT ?""",
-                      (day,phase,kind,now,LIMITS[phase]))
+                  AND brief_state='queued' AND due<=? AND json_extract(assessment,'$.hold') IS ?
+                  ORDER BY review_order,id LIMIT ?""", (day,phase,kind,now,hold,LIMITS[phase]))
     batch, size, turn = [], 0, 1
     for row in rows:
         item = inputs(row)
@@ -161,18 +165,22 @@ def lease(db, now, ttl):
         turn = max(turn,row['turn']+1)
     if phase == 'decide':
         ttl = FINAL_LEASE
-    db.executemany("""UPDATE daily_items SET turn=?,brief_state='writing',due=?,tries=tries+1 WHERE id=?""",
+    db.executemany("""UPDATE daily_items SET turn=?,brief_state='writing',due=?,tries=tries+1,
+                   assessment=json_remove(assessment,'$.hold') WHERE id=?""",
                    [(turn,now+ttl,item['id']) for item in batch])
     job = dict(phase=phase, day=day, turn=turn, items=batch)
     if phase in PAID:
         # Include unabridged source material in the cache key even for short ballots.
         # Stream after sorting so we never load 120 full articles into memory.
         ids = [item['id'] for item in batch]
-        digest = hashlib.blake2b(digest_size=24)
+        # Keep each balanced voting group independently recoverable if another needs a human.
+        count = (len(ids) + 39) // 40 if phase == 'decide' else 1
+        digests = [hashlib.blake2b(digest_size=24) for _ in range(count)]
+        by_id = {n: digests[i % count] for i, n in enumerate(ids)}
         for source in db.execute(f"""SELECT id,source_key,abstract,body FROM daily_items
                                      WHERE id IN ({','.join('?'*len(ids))}) ORDER BY id""", ids):
-            digest.update(daily.encode(tuple(source)).encode())
-        job['source_digest'] = digest.hexdigest()
+            by_id[source['id']].update(daily.encode(tuple(source)).encode())
+        job['source_digest'] = [d.hexdigest() for d in digests] if count > 1 else digests[0].hexdigest()
     return job
 
 
@@ -232,7 +240,8 @@ def group(db, records, turn, release, now):
     if any(type(n) is not int or not 0<n<2**63 for n in ids):
         raise InvalidAction('终审条目编号不对。')
     active = [r[0] for r in db.execute("""SELECT id FROM daily_items WHERE stage='decide' AND turn=?
-        AND brief_state='writing' AND due>? AND day=(SELECT day FROM daily_items WHERE id=?)""",(turn,now,ids[0]))]
+        AND brief_state='writing' AND due>? AND json_extract(assessment,'$.hold') IS NULL
+        AND day=(SELECT day FROM daily_items WHERE id=?)""",(turn,now,ids[0]))]
     if not active:
         return False
     if sorted(ids)!=sorted(active):
@@ -256,6 +265,13 @@ def _repositories(db, day, repos):
     db.executemany('UPDATE daily_items SET due=? WHERE id=?', [(midnight, n) for n in ids])
 
 
+def park(db, where, args, cohort, now):
+    # The original input and turn stay isolated from newly arriving candidates.
+    db.execute("""UPDATE daily_items SET due=?,turn=turn+1,tries=max(0,tries-1),
+                  assessment=json_set(assessment,'$.hold',?) WHERE """ + where,
+               [now + FINAL_LEASE, cohort, *args])
+
+
 def finish(db, data, records, release, now, retry, update):
     from .service import InvalidAction
     if data['phase']=='decide' and not group(db,records,data['turn'],release,now):
@@ -267,8 +283,16 @@ def finish(db, data, records, release, now, retry, update):
             raise InvalidAction('审稿条目编号不对。')
         seen.add(n)
         row = db.execute("""SELECT * FROM daily_items WHERE id=? AND stage=? AND brief_state='writing'
-                     AND turn=? AND due>?""",(n,data['phase'],data['turn'],now)).fetchone()
+                     AND turn=? AND due>? AND json_extract(assessment,'$.hold') IS NULL""",
+                             (n,data['phase'],data['turn'],now)).fetchone()
         if not row:
+            continue
+        if not release and data['phase'] == 'decide' and 'hold' in v:
+            # group() checked the entire lease. Commit completed votes and parked groups atomically.
+            cohort = v['hold']
+            if type(cohort) is not int or cohort not in {r['id'] for r in records}:
+                raise InvalidAction('请核对待处理的终审分组。')
+            park(db, 'id=?', [n], cohort, now)
             continue
         if release:
             retry(db,row,'brief',now,data.get('transient') is True,data.get('budget',''))
@@ -306,4 +330,5 @@ def select(db, day):
     # A reply after midnight may finish yesterday's page, never queue another message.
     db.execute("""UPDATE daily_issues SET selected=1,state='published',notice='' WHERE day=? AND state='partial'
                AND sources_ready AND published_at IS NOT NULL AND NOT EXISTS(
-                 SELECT 1 FROM daily_items WHERE day=? AND brief_state IN ('writing','queued','failed'))""",(day,day))
+                 SELECT 1 FROM daily_items WHERE day=? AND brief_state IN ('writing','queued','failed')
+                 AND json_extract(assessment,'$.hold') IS NULL)""",(day,day))

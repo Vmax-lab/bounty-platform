@@ -27,11 +27,16 @@ def status(path, day):
                                 AND library_state<>'' GROUP BY library_state ORDER BY library_state""",(day,))
         feeds = db.execute("""SELECT json_extract(value,'$.state'),count(*) FROM daily_sources
                               WHERE name LIKE 'feed/%' AND json_extract(value,'$.day')=? GROUP BY 1 ORDER BY 1""",(day,))
+        held = db.execute("""SELECT id,CASE WHEN detail_state IN ('queued','writing') THEN 'detail' ELSE stage END
+                             FROM daily_items WHERE day=? AND json_extract(assessment,'$.hold') IS NOT NULL
+                             AND (brief_state IN ('queued','writing') OR detail_state IN ('queued','writing'))
+                             ORDER BY id""", (day,))
         def counts(rows):
             return '，'.join('/'.join(str(k) for k in row[:-1])+' '+str(row[-1]) for row in rows) or '无'
         return '\n'.join((f"{day} {'演练' if trial else '正式'} {issue}，论文 {papers}，终审窗口 {window}",
                           f"发布 {published or '未发布'}，推送 {push}，尝试 {attempts} 次",
-                          '来源 '+counts(feeds),'条目 '+counts(stages),'入库 '+counts(storage)))
+                          '来源 '+counts(feeds),'条目 '+counts(stages),'入库 '+counts(storage),
+                          *(f'等人核对 {phase} 条目 {n}' for n, phase in held)))
 
 
 def inspect(path, day, origin, *, discard=False):

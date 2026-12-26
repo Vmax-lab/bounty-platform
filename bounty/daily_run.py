@@ -260,7 +260,8 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
         if row and row['state']=='published':
             return
         stats = db.execute("""SELECT count(*) n,sum(stage='selected') accepted,
-            sum(brief_state IN ('queued','writing')) pending,sum(brief_state='failed') failed,
+            sum(brief_state IN ('queued','writing') AND json_extract(assessment,'$.hold') IS NULL) pending,
+            sum(brief_state='failed') failed,
             sum(budget IN ('issue','key') AND brief_state='failed') stopped,
             sum(kind='paper' AND NOT coalesce(json_extract(assessment,'$.recent'),0)) new_papers
             FROM daily_items WHERE day=?""",(day,)).fetchone()

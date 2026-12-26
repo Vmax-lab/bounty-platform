@@ -52,7 +52,7 @@ def vote(pool, budget, folder, rows, policy):
     return votes
 
 
-def select(pool, rows, budget, root, policy=POLICY, *, record=False, checkpoints=None):
+def rounds(pool, rows, budget, root, policy=POLICY, *, record=False, checkpoints=None):
     """Send neither prior votes nor admission scores. A 41-item set splits into 21 and 20."""
     candidates = {r['id']:r for r in rows}
     if not rows or len(candidates)!=len(rows):
@@ -84,6 +84,7 @@ def select(pool, rows, budget, root, policy=POLICY, *, record=False, checkpoints
                 votes = collect()
             for v in votes:
                 trail[v['id']].append(v)
+        yield None  # When multiple groups are active, finish this pass for all before the next one.
     results = []
     for n,all_votes in trail.items():
         win = sum(r['passes'] for r in all_votes)>=2
@@ -98,4 +99,9 @@ def select(pool, rows, budget, root, policy=POLICY, *, record=False, checkpoints
         if record:
             decision['votes'] = all_votes
         results.append((order,decision))
+    yield results
+
+
+def select(*args, **kwargs):
+    results = next(result for result in rounds(*args, **kwargs) if result is not None)
     return [d for _,d in sorted(results)]
