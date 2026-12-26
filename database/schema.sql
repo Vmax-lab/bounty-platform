@@ -19,6 +19,7 @@
 --   honors.bonus INTEGER NOT NULL DEFAULT 0
 --   honors.stage INTEGER NOT NULL DEFAULT 0 (0: the finished-task medal, 1+: medals for stage results; the primary key becomes task_id,user_id,stage)
 --   users.title_key TEXT, users.notes_seen_at TEXT, users.play_seen TEXT NOT NULL DEFAULT ''
+--   team_auth.py gives shared account profiles a unique identity_id and makes users.id AUTOINCREMENT
 --   game_runs.mode TEXT NOT NULL DEFAULT 'normal'
 --   builds.view INTEGER NOT NULL DEFAULT 0 (older flat builds are converted to stacked parts at the same time)
 
@@ -40,9 +41,6 @@ CREATE TABLE IF NOT EXISTS events (
  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
  user_id INTEGER NOT NULL REFERENCES users(id), kind TEXT NOT NULL,
  body TEXT NOT NULL, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS dingtalk_contacts (
- user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, mobile BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS dingtalk_events (
  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

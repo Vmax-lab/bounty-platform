@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from werkzeug.exceptions import ServiceUnavailable
 
 from app import create_app
@@ -34,6 +35,8 @@ class Notices(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.directory = root / 'directory.sqlite'
+        self.shared = root / 'dingtalk-contacts.sqlite'
+        self.key = root / 'dingtalk-contacts.key'
         directory(self.directory)
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE accounts SET name='发起人'")
@@ -66,7 +69,8 @@ class Notices(unittest.TestCase):
                          deadline=(datetime.now(timezone.utc) + timedelta(days=3)).isoformat())
 
     def start(self, kinds=dingtalk.KINDS, result='sent'):
-        self.channel = notices.Channel(self.path, self.root, ORIGIN, self.accounts.notice_members, kinds,
+        self.channel = notices.Channel(self.path, self.app.extensions['ding_contacts'], ORIGIN,
+                                       self.accounts.notice_members, kinds,
                                        lambda message: self.sent.append(message) or result)
         self.channel.clock = lambda: self.now
         self.app.extensions['dingtalk'] = self.channel
@@ -100,7 +104,13 @@ class Notices(unittest.TestCase):
         body = last['text']['content']
         for word in words:
             self.assertIn(word, body)
-        for secret in ['不放', 'alice', 'login2', '@', *NUMBERS.values()]:
+        heading, details = body.split('\n', 1)
+        self.assertEqual([part[1:] for part in heading.split() if part.startswith('@')], [NUMBERS[i] for i in ids])
+        for uid in ids:
+            self.assertEqual(body.count(NUMBERS[uid]), 1)
+            body = body.replace('@' + NUMBERS[uid], '')
+        self.assertNotIn('@', details)
+        for secret in ['不放', 'alice', 'login2', '@', '【結 YUI】', ' 件）', ' 发布 ', *NUMBERS.values()]:
             self.assertNotIn(secret, body)
 
     def test_publication_once_with_and_without_assignment(self):
@@ -110,10 +120,74 @@ class Notices(unittest.TestCase):
         self.tick(59)
         self.assertFalse(self.sent)
         self.tick(1)
-        self.check([], '发起人', '新任务', '可以加入', f'{ORIGIN}/tasks/{first}')
+        self.check([], '新任务，大家可以加入', f'{ORIGIN}/tasks/{first}')
         self.tick(20)
-        self.check([2], '发起人', '已指定', '协作人', '拆分人', f'{ORIGIN}/tasks/{second}')
+        self.check([2], '@' + NUMBERS[2] + ' 拆分人 有新任务给你', '已指定', f'{ORIGIN}/tasks/{second}')
         self.assertEqual(self.states(), [('published', 'sent', 1)] * 2)
+
+    def test_daily_and_tasks_share_a_slot_but_only_tasks_read_and_mention_contacts(self):
+        from bounty import daily, daily_run
+        self.now = int(datetime(2026, 12, 25, 4, tzinfo=timezone.utc).timestamp() * 1000)
+        self.channel.daily = daily_run.deliver
+        self.bind(2)
+        task = self.publish(members=[2])
+        day = '2026-12-25'
+        daily.ingest(self.path, day, [dict(kind='paper', title='Synthetic',
+                                         url='https://arxiv.org/abs/2612.00001', source='arXiv')])
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_items SET title_zh='实验：验证对照 @全员', summary='合成数据。',
+                          stage='selected',brief_state='ready',featured=1""")
+            db.execute("""UPDATE daily_issues SET state='published',paper_state='ready',
+                          published_at='2026-12-25T09:10:00+08:00',push='queued'""")
+        contacts = self.app.extensions['ding_contacts']
+        with patch.object(contacts, 'read', wraps=contacts.read) as read, \
+                patch.object(self.channel, 'members', wraps=self.channel.members) as members:
+            self.tick(60)
+            self.assertEqual(len(self.sent), 1)
+            self.assertEqual(self.sent[0]['msgtype'], 'markdown')
+            self.assertEqual(self.sent[0]['at'], dict(isAtAll=False, atMobiles=[]))
+            self.assertIn('实验：验证对照', self.sent[0]['markdown']['text'])
+            self.assertNotIn('@', self.sent[0]['markdown']['text'])
+            self.assertNotIn(NUMBERS[2], str(self.sent[0]))
+            read.assert_not_called()
+            members.assert_not_called()
+            # A change in the shared store before the task gets its turn must take effect.
+            contacts.save('2', NUMBERS[3])
+            self.tick(19)
+            self.assertEqual(len(self.sent), 1)
+            self.tick(1)
+            read.assert_called_once_with('2')
+        self.assertEqual(len(self.sent), 2)
+        self.check([3], '@' + NUMBERS[3] + ' 有新任务给你', f'{ORIGIN}/tasks/{task}')
+        self.assertEqual(self.states(), [('published', 'sent', 1)])
+
+    def test_daily_alone_does_not_enable_contact_registration_or_restore_local_storage(self):
+        self.start(('daily',))
+        user = self.headers[2]
+        self.assertFalse(self.api.get(API, headers=user).json['data']['available'])
+        self.assertEqual(self.api.post(API, json=dict(mobile=NUMBERS[2]), headers=user).status_code, 409)
+        self.app.extensions['ding_contacts'].save('2', NUMBERS[3])
+        self.assertEqual(self.api.get(API, headers=user).json['data'], dict(available=False, masked='•••• 0003'))
+        self.assertFalse((self.root / 'dingtalk.key').exists())
+        self.assertTrue(self.shared.exists())
+
+    def test_current_deadlines_and_display_name_matching_login(self):
+        with sqlite3.connect(self.directory) as db:
+            db.execute("UPDATE accounts SET username=name WHERE id='2'")
+        first = self.publish(members=[2])
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE tasks SET deadline='2099-12-30T14:00:00+00:00' WHERE id=?", (first,))
+        self.tick()
+        self.assertEqual(self.sent[-1]['text']['content'],
+                         f'协作人 有新任务给你\n「整理材料」\n12 月 30 日 22:00 前完成\n{ORIGIN}/tasks/{first}')
+        self.bind(2)
+        ids = [self.publish(members=[2], title=title) for title in ('甲', '乙', '丙')]
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE tasks SET deadline='' WHERE id IN (?,?,?)", ids)
+        self.tick()
+        self.assertEqual(self.sent[-1]['text']['content'].splitlines(), [f'@{NUMBERS[2]} 有 3 个新任务给你',
+                         '「甲」', f'{ORIGIN}/tasks/{ids[0]}', '「乙」', f'{ORIGIN}/tasks/{ids[1]}',
+                         '「丙」', f'{ORIGIN}/tasks/{ids[2]}'])
 
     def test_split_review_and_return_merge_by_handler(self):
         root = self.publish(kind='team', members=[2, 3])
@@ -126,16 +200,16 @@ class Notices(unittest.TestCase):
                                       dict(kind='light-normal', tag='实验', members=[2], note='不放说明'))
             teams.split(self.path, root, 3, dict(title='无人指定', kind='light-normal', tag='实验'))
         self.tick()
-        self.check([2], '拆分人', '指定给你', '2 件', '甲分工', '乙分工')
+        self.check([2], '有 2 个任务指定给你', '甲分工', '乙分工')
         for task in pieces:
             self.act(task, 2, 'submit')
             self.now += 5000
         self.tick(55)
-        self.check([1, 3], '协作人', '发起人', '拆分人', '等你验收', '2 件', '甲分工', '乙分工')
+        self.check([1, 3], f'@{NUMBERS[1]} @{NUMBERS[3]} 有 2 个任务等你验收', '甲分工', '乙分工')
         for task in pieces:
             self.act(task, 1, 'return', '不放退回原因')
         self.tick()
-        self.check([2], '发起人', '有修改意见，去看看', '2 件', '甲分工', '乙分工')
+        self.check([2], '有 2 个任务被退回，请看修改意见', '甲分工', '乙分工')
         self.assertEqual(len(self.sent), 3)
 
     def test_piece_review_matches_alerts_except_for_submitter(self):
@@ -175,7 +249,7 @@ class Notices(unittest.TestCase):
         self.start(['review'])
         self.tick(30)
         self.assertEqual(len(self.sent), 2)
-        self.check([3], '拆分人', '等你验收')
+        self.check([3], '有任务等你验收')
         self.assertNotIn('一位成员', self.sent[-1]['text']['content'])
 
     def test_self_joined_team_with_room_only(self):
@@ -185,7 +259,7 @@ class Notices(unittest.TestCase):
         self.publish(title='个人自办', join_self=True)
         self.tick()
         self.assertEqual(len(self.sent), 1)
-        self.check([], '新任务，可以加入', '仍有空位', '1 件')
+        self.check([], '新任务，大家可以加入', '仍有空位')
         self.assertNotIn('已经满员', self.sent[0]['text']['content'])
         self.assertNotIn('个人自办', self.sent[0]['text']['content'])
 
@@ -215,9 +289,9 @@ class Notices(unittest.TestCase):
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE identity_access SET expires=1 WHERE user_id='2'")
         self.tick()
-        self.check([], '还有位置', '可以加入', '1 件')
+        self.check([], '还有位置', '新任务，大家可以加入')
         self.tick(20)
-        self.check([3], '两人中剩一人', '原来就一人', '拆分人', '2 件')
+        self.check([3], '两人中剩一人', '原来就一人', '有 2 个新任务给你')
         self.tick(20)
         self.assertEqual(len(self.sent), 2)
         for word in ('一位成员', '满员不招', '协作人'):
@@ -286,7 +360,7 @@ class Notices(unittest.TestCase):
         self.tick()
         self.tick()
         self.assertEqual(len(self.sent), 1)
-        self.check([], '再交一次', '等你验收', '1 件')
+        self.check([], '再交一次', '有任务等你验收')
         self.assertEqual([r for r in self.states() if r[1] != 'cancelled'], [('review', 'sent', 1)])
 
     def test_transaction_rollback_and_missing_queue(self):
@@ -332,14 +406,14 @@ class Notices(unittest.TestCase):
 
     def test_key_backup_and_damaged_ciphertext(self):
         self.bind(1)
-        key = self.root / 'dingtalk.key'
-        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        key = self.key
+        self.assertEqual(key.stat().st_mode & 0o777, 0o660)
         target = backup.publish(self.root, self.root.parent)
         self.assertEqual({p.name for p in target.iterdir()}, {'bounty.sqlite3', 'secret.key'})
         self.assertNotIn(NUMBERS[1].encode(), (target / 'bounty.sqlite3').read_bytes())
         self.assertNotIn(key.read_bytes(), (target / 'bounty.sqlite3').read_bytes())
-        with connect(self.path, write=True) as db:
-            db.execute('INSERT INTO dingtalk_contacts SELECT 2,mobile FROM dingtalk_contacts WHERE user_id=1')
+        with sqlite3.connect(self.shared) as db:
+            db.execute("INSERT INTO contacts SELECT '2',mobile FROM contacts WHERE identity_id='member'")
         self.assertEqual(self.api.get(API, headers=self.headers[2]).status_code, 503)  # wrong recipient
         key.unlink()
         self.assertEqual(self.browser.get(PAGE).status_code, 503)
@@ -347,7 +421,7 @@ class Notices(unittest.TestCase):
         self.assertFalse(key.exists())
         self.assertEqual(self.api.post(API, headers=self.headers[1], json=dict(mobile=None)).status_code, 200)
 
-    def test_withdrawn_access_never_mentions_or_retains_contact(self):
+    def test_only_global_deactivation_erases_shared_contacts(self):
         for uid in NUMBERS:
             self.bind(uid)
         self.publish(members=[2, 3])
@@ -355,13 +429,56 @@ class Notices(unittest.TestCase):
             db.execute("UPDATE identity_access SET allowed=0 WHERE user_id='2'")
             db.execute("UPDATE accounts SET enabled=0 WHERE id='3'")
         self.tick()
-        self.check([], '发起人', '新任务，可以加入')
+        self.check([], '新任务，大家可以加入')
         self.start([])  # Even with no queue and notifications off.
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE identity_access SET expires=1 WHERE user_id='member'")
         self.tick()
+        with sqlite3.connect(self.shared) as db:
+            self.assertEqual({uid for uid, in db.execute('SELECT identity_id FROM contacts WHERE mobile IS NOT NULL')},
+                             {'2', 'member'})
+        with sqlite3.connect(self.directory) as db:
+            db.execute("DELETE FROM accounts WHERE id='2'")
+        self.tick()
+        with sqlite3.connect(self.shared) as db:
+            self.assertFalse(db.execute("SELECT mobile FROM contacts WHERE identity_id='2' AND mobile IS NOT NULL").fetchone())
+
+    def legacy(self):
+        key = self.root / 'dingtalk.key'
+        key.write_bytes(bytes(range(32)))
+        key.chmod(0o600)
+        nonce = bytes(12)
+        data = nonce + AESGCM(key.read_bytes()).encrypt(nonce, NUMBERS[1].encode(), b'mission-dingtalk-mobile-v1:1')
+        with connect(self.path, write=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS dingtalk_contacts(
+                user_id INTEGER PRIMARY KEY REFERENCES users(id), mobile BLOB NOT NULL)""")
+            db.execute('INSERT INTO dingtalk_contacts VALUES(1,?)', (data,))
+
+    def test_startup_migration_maps_local_id_and_respects_edits_and_deletion(self):
+        for expected in ('•••• 0001', '•••• 0002', None):
+            self.legacy()
+            create_app(self.settings)  # notifications off
+            with connect(self.path) as db:
+                self.assertFalse(db.execute('SELECT 1 FROM dingtalk_contacts').fetchone())
+            self.assertEqual(self.browser.get(PAGE).json['data']['masked'], expected)
+            number = NUMBERS[2] if expected == '•••• 0001' else None
+            self.assertEqual(self.api.post(API, headers=self.headers[1], json=dict(mobile=number)).status_code, 200)
+        self.assertEqual(self.shared.stat().st_mode & 0o777, 0o660)
+        self.assertNotIn(NUMBERS[1].encode(), self.shared.read_bytes())
+
+    def test_damaged_store_preserves_legacy_and_does_not_cancel_group_message(self):
+        self.legacy()
+        self.shared.write_bytes(b'broken')
+        self.shared.chmod(0o660)
+        create_app(self.settings)
         with connect(self.path) as db:
-            self.assertFalse(db.execute('SELECT 1 FROM dingtalk_contacts').fetchone())
+            self.assertTrue(db.execute('SELECT 1 FROM dingtalk_contacts').fetchone())
+        self.publish(members=[2])
+        self.tick()
+        self.check([], '协作人')
+        response = self.browser.get(PAGE)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn('稍后', response.json['error']['message'])
 
     def test_plain_title_and_current_identity_and_mobile(self):
         task = self.publish(title='@所有人 **冒充**\nlogin2 123456', members=[2])
@@ -376,9 +493,10 @@ class Notices(unittest.TestCase):
         self.tick()
         message = self.sent[-1]
         self.assertEqual(message['at'], dict(isAtAll=False, atMobiles=[NUMBERS[2]]))
-        for word in ('新名字', '新标题', '一位成员', 'login2'):
+        self.assertEqual(message['text']['content'].splitlines()[0], f'@{NUMBERS[2]} 有新任务给你')
+        for word in ('新标题', 'login2'):
             self.assertIn(word, message['text']['content'])
-        for word in ('alice', '@', NUMBERS[2]):
+        for word in ('alice', '@所有人', '@全体', '一位成员', '新名字'):
             self.assertNotIn(word, message['text']['content'])
         self.assertNotIn('other.example.test', str(self.sent[-1]))
         self.assertNotIn('00000099999', str(self.sent[-1]))
@@ -404,7 +522,7 @@ class Notices(unittest.TestCase):
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE account_metadata SET value=? WHERE key='updated_at'", (str(time.time()*1000),))
         self.tick()
-        self.check([2], '协作人')
+        self.check([2], '有新任务给你')
 
     def test_paused_retry_leaves_next_burst_together_and_rechecks_phone(self):
         self.start(result='limited')
@@ -416,10 +534,10 @@ class Notices(unittest.TestCase):
         self.publish(title='第二次', members=[2])
         self.api.post(API, json=dict(mobile=None), headers=self.headers[2])
         self.tick(5)
-        self.check([], '第一次', '1 件')
+        self.check([], '第一次', '协作人 有新任务给你')
         self.publish(title='第三次', members=[2])
         self.tick(55)
-        self.check([], '第二次', '第三次', '2 件')
+        self.check([], '第二次', '第三次', '有 2 个新任务给你')
 
     def test_queued_work_and_web_creation_survive_restart(self):
         self.browser.get(PAGE)
@@ -430,7 +548,7 @@ class Notices(unittest.TestCase):
         self.assertEqual(self.states(), [('published', 'queued', 0)])
         self.start()
         self.tick()
-        self.check([], '发起人', '协作人', '整理材料')
+        self.check([], '协作人 有新任务给你', '整理材料')
         self.assertEqual(self.states(), [('published', 'sent', 1)])
 
     def test_wait_restart_rate_limit_rejection_and_expiry(self):
@@ -577,3 +695,54 @@ class Robot(unittest.TestCase):
                          timestamp=['1234567890123'], sign=['HjfuBe6CE9/QCgZZPiqp3BfP2nKvE3KWqgKmKCFhlfQ=']))
         connection.request.side_effect = TimeoutError('simulated network loss')
         self.assertEqual(send(), 'unknown')
+
+
+class SharedContacts(unittest.TestCase):
+    def test_shared_vector(self):
+        from bounty.dingtalk_contacts import seal, unseal
+        key, nonce = bytes(range(32)), bytes(range(12))
+        data = bytes.fromhex('000102030405060708090a0b6c32e62bf5d5f22bbd71a7ba9c493f12f576588d9989c54fd33a09f7')
+        self.assertEqual(seal(key, 'member', NUMBERS[1], nonce), data)
+        self.assertEqual(unseal(key, 'member', data), NUMBERS[1])
+        with self.assertRaises(ValueError):
+            unseal(key, 'other', data)
+
+    def test_private_umask_shared_journal_and_missing_key_after_erasure(self):
+        from bounty.dingtalk_contacts import Contacts
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            directory.chmod(0o2770)
+            contacts = Contacts(directory / 'identity.sqlite')
+            previous = os.umask(0o077)
+            try:
+                contacts.save('member', NUMBERS[1])
+                with contacts.transaction() as db:
+                    db.execute("UPDATE contacts SET mobile=NULL WHERE identity_id='member'")
+                    for path in (contacts.path, contacts.key, Path(str(contacts.path) + '-journal')):
+                        self.assertEqual(path.stat().st_mode & 0o777, 0o660)
+                        self.assertEqual(path.stat().st_gid, directory.stat().st_gid)
+            finally:
+                os.umask(previous)
+            contacts.key.unlink()
+            with self.assertRaises(OSError):
+                contacts.save('other', NUMBERS[2])
+            self.assertFalse(contacts.key.exists())
+
+    def test_empty_directory_is_not_a_deletion(self):
+        from bounty.dingtalk_contacts import Contacts
+        with tempfile.TemporaryDirectory() as tmp:
+            contacts = Contacts(Path(tmp) / 'identity.sqlite')
+            contacts.save('member', NUMBERS[1])
+            contacts.prune({})
+            self.assertEqual(contacts.read('member'), NUMBERS[1])
+
+    def test_reads_can_proceed_during_a_pending_write(self):
+        from bounty.dingtalk_contacts import Contacts
+        with tempfile.TemporaryDirectory() as tmp:
+            contacts = Contacts(Path(tmp) / 'identity.sqlite')
+            contacts.save('member', NUMBERS[1])
+            with contacts.transaction() as db:
+                db.execute("UPDATE contacts SET mobile=NULL WHERE identity_id='member'")
+                self.assertEqual(contacts.read('member'), NUMBERS[1])
+            self.assertIsNone(contacts.read('member'))

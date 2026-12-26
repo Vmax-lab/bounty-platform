@@ -8,7 +8,7 @@ from flask import Flask
 from jinja2 import DictLoader
 from tests.test_daily_reading import QUOTE, review
 
-from bounty import daily, daily_run as run, daily_sources as source, daily_work as work, dingtalk_tasks
+from bounty import daily, daily_run as run, daily_sources as source, daily_work as work, dingtalk_contacts, dingtalk_tasks
 from bounty.db import connect
 from bounty.service import InvalidAction
 from tests.test_daily import DAY, Fixture, brief, detail, paper, send
@@ -258,7 +258,8 @@ class Publication(Fixture):
         self.channel = self.make_channel()
 
     def make_channel(self, result='sent'):
-        channel = dingtalk_tasks.Channel(self.path, self.root, 'https://example.org', lambda: [], {'daily'},
+        contacts = dingtalk_contacts.Contacts(self.root / 'directory.sqlite')
+        channel = dingtalk_tasks.Channel(self.path, contacts, 'https://example.org', lambda: ([], {}), {'daily'},
                                           lambda msg: self.sent.append(msg) or result)
         channel.daily = run.deliver
         channel.clock = lambda: int(self.now.timestamp() * 1000)

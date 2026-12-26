@@ -90,7 +90,8 @@ def outsiders(db, inside, people, name):
 
 def keepers(db, name):
     """能改这个项目谁能看的人：主负责人和最早给它发大任务的人。"""
-    return [row[0] for row in db.execute('SELECT name FROM users WHERE id IN (SELECT user_id FROM leads UNION SELECT owner_id FROM projects WHERE name=?) ORDER BY name', (name,))]
+    ids = {row[0] for row in db.execute('SELECT user_id FROM leads UNION SELECT owner_id FROM projects WHERE name=?', (name,))}
+    return [person['name'] for person in roster(db) if person['id'] in ids]
 
 
 def follow(db, task_id, inside):

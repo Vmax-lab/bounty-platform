@@ -43,6 +43,29 @@ def _digest(value):
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
+def _prune_profiles(db, removed):
+    """Keep every business reference, including cascading and nullable foreign keys."""
+    def quote(name):
+        return '"' + name.replace('"', '""') + '"'
+
+    refs = db.execute('''SELECT s.name, f."from" FROM sqlite_master s, pragma_foreign_key_list(s.name) f
+                         WHERE s.type='table' AND f."table"='users' ''')
+    checks = [f'NOT EXISTS (SELECT 1 FROM {quote(table)} r WHERE r.{quote(column)}=users.id)'
+              for table, column in refs]
+    # Archived discussion readers and notification IDs are stored without foreign keys.
+    checks.extend(["NOT EXISTS (SELECT 1 FROM topics WHERE instr(only_for, ','||users.id||','))",
+                   """NOT EXISTS (SELECT 1 FROM dingtalk_events e WHERE e.actor=users.id OR
+                        CASE WHEN json_valid(e.recipients) THEN
+                            EXISTS (SELECT 1 FROM json_each(e.recipients) WHERE value=users.id)
+                        ELSE 1 END)"""])
+    where = ' WHERE identity_id=? AND ' + ' AND '.join(checks)
+    for key in removed:
+        # Most remaining profiles have history. Avoid a write lock on ordinary views,
+        # and recheck references in the DELETE in case another writer has added one.
+        if db.execute('SELECT 1 FROM users' + where, (key,)).fetchone():
+            db.execute('DELETE FROM users' + where, (key,))
+
+
 def _token_hash(token):
     if not isinstance(token, str) or len(token) != 64 or any(c not in '0123456789abcdef' for c in token):
         return None
@@ -110,18 +133,29 @@ class CentralAccounts(TeamAccounts):
         with self.connection() as directory:
             directory.execute('BEGIN')
             self.check_fresh(directory)
-            return directory.execute('SELECT a.id,a.name,a.username ' + _GRANTED, (time.time(),)).fetchall()
+            granted = directory.execute('SELECT a.id,a.name,a.username ' + _GRANTED, (time.time(),)).fetchall()
+            # A Mission grant can expire while the same account still uses STARGATE.
+            return granted, dict(directory.execute('SELECT id,enabled FROM accounts'))
 
     def roster(self, db):
         """Provision only current members. Never relink by name or delete historical owners."""
+        existing = dict(db.execute("SELECT identity_id,name FROM users WHERE trim(identity_id)<>''"))
+        removed = set()
         with self.connection() as directory:
             directory.execute('BEGIN')
             self.check_fresh(directory)
             granted = dict(directory.execute('SELECT a.id,a.name ' + _GRANTED, (time.time(),)))
-        existing = dict(db.execute('SELECT identity_id,name FROM users WHERE identity_id IS NOT NULL'))
+            if granted and existing.keys() - granted.keys():
+                # A missing Mission grant alone never means the global account is gone.
+                accounts = {row[0] for row in directory.execute('SELECT id FROM accounts')}
+                identities = {row[0] for row in directory.execute('SELECT id FROM identity_users')}
+                if accounts == identities and all(accounts):
+                    removed = existing.keys() - accounts
         changes = [(name, key) for key, name in granted.items() if existing.get(key) != name]
         if changes:
             db.executemany(_PROFILE, changes)
+        if removed:
+            _prune_profiles(db, removed)
         return [dict(id=row['id'], name=row['name']) for row in
                 db.execute('SELECT id,name,identity_id FROM users ORDER BY name,id')
                 if row['identity_id'] in granted]
@@ -258,8 +292,13 @@ def install(app, accounts_path, config_path):
     app.extensions['team_accounts'] = accounts
     app.extensions['mission_roster'] = accounts.roster
     _profiles(app.config['DATABASE'])
+    from . import dingtalk_contacts, dingtalk_tasks
+    contacts = app.extensions['ding_contacts'] = dingtalk_contacts.Contacts(accounts.path)
+    try:
+        contacts.migrate(app.config['DATABASE'], Path(app.instance_path))
+    except dingtalk_contacts.UNAVAILABLE:
+        app.logger.warning('钉钉联系方式暂时无法迁移，已保留原记录。')
     if not app.testing:
-        from . import dingtalk_tasks
         dingtalk_tasks.install(app, origin, accounts.notice_members)
     oauth = OAuth(app)
     client = oauth.register('central', client_id=config['clientId'], client_secret=config['clientSecret'],

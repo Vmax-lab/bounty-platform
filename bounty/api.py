@@ -4,7 +4,6 @@ import binascii
 from datetime import datetime, timezone
 import json
 import secrets
-from pathlib import Path
 import sqlite3
 import zlib
 
@@ -180,8 +179,8 @@ def my_dingtalk():
     if not g.user:
         return failure('unauthorized', '请重新登录后再设置手机号。', 401)
     channel = current_app.extensions.get('dingtalk')
-    available = bool(channel and channel.enabled - {'daily'})
-    root, uid = Path(current_app.instance_path), g.user['id']
+    available = bool(channel and any(kind != 'daily' for kind in channel.enabled))
+    contacts = current_app.extensions.get('ding_contacts')
     writing = request.method == 'POST'
     if writing:
         data = request.get_json(silent=True)
@@ -195,13 +194,18 @@ def my_dingtalk():
                 return failure('not_enabled', '本站还没有开启钉钉群通知。', 409)
             mobile = mobile.strip()
     try:
-        with connect(database(), write=writing) as db:
-            if writing:
-                dingtalk.save(db, root, uid, mobile)
-            else:
-                mobile = dingtalk.read(db, root, uid)
+        if not contacts:
+            return ok(dict(available=False, masked=None))
+        with connect(database()) as db:
+            row = db.execute('SELECT identity_id FROM users WHERE id=?', (g.user['id'],)).fetchone()
+        if not row or not row[0]:
+            raise ValueError
+        if writing:
+            contacts.save(row[0], mobile)
+        else:
+            mobile = contacts.read(row[0])
     except (OSError, ValueError, sqlite3.Error):
-        return failure('temporarily_unavailable', '手机号暂时无法读写，请稍后重试或删除后重新设置。', 503)
+        return failure('temporarily_unavailable', '手机号暂时无法读写，请稍后再试。', 503)
     return ok(dict(available=available, masked='•••• ' + mobile[-4:] if mobile else None))
 
 
@@ -847,7 +851,8 @@ def doc_shelve(doc_id):
 @api.get('/leads')
 def lead_list():
     with connect(database()) as db:
-        return ok(dict(leads=library.leads(db), lead=library.is_lead(db, g.user['id'])))
+        ids = {row[0] for row in db.execute('SELECT user_id FROM leads')}
+        return ok(dict(leads=[p for p in roster(db) if p['id'] in ids], lead=g.user['id'] in ids))
 
 
 @api.post('/leads')
