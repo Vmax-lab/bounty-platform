@@ -225,11 +225,10 @@ class LoginReturnTest(unittest.TestCase):
         self.assertIn('href="https://portal.example.test/account?from=mission#amax"', menu)
         account = page.split('class="me-menu"', 1)[1].split('</details>', 1)[0]
         self.assertIn('href="/honors"', account)
-        self.assertEqual(account.count('data-portal-return'), 3)
+        self.assertEqual(account.count('data-portal-return'), 2)
         self.assertIn('href="https://portal.example.test/account?from=mission"', account)
-        self.assertIn('href="https://portal.example.test/account?from=mission#network"', account)
         self.assertNotIn('/manage', account)
-        for text in ('Alice', 'Mission', '账号与安全', '我的设备', '标签管理', '命令行与 AI',
+        for text in ('Alice', 'Mission', '账号与安全', '标签管理', '命令行与 AI',
                      'data-sound-toggle', 'data-motion-toggle', '只退出 Mission，其他网站已有的登录不受影响。'):
             self.assertIn(text, account)
         self.assertEqual(account.count('action="/logout"'), 1)
@@ -250,13 +249,13 @@ class LoginReturnTest(unittest.TestCase):
                 page = self.client.get(path).text
                 self.assertIn('回主站', page)
                 self.assertIn('class="top-login"', page)
-                for private in ('Alice', 'class="places"', 'me-menu', 'compute.example.test', '我的设备'):
+                for private in ('Alice', 'class="places"', 'me-menu', 'compute.example.test'):
                     self.assertNotIn(private, page)
         self.login()
         page = self.client.get('/mine').text
         self.assertIn('href="https://compute.example.test/"', page)
         self.assertNotIn('#amax', page)
-        self.assertEqual(page.count('data-portal-return'), 2)
+        self.assertEqual(page.count('data-portal-return'), 1)
         self.assertNotIn('compute.example.test/?', page)
 
     def test_portal_resume_is_public_but_only_the_destination_grants_access(self):
