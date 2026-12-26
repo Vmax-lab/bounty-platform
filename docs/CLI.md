@@ -85,7 +85,7 @@ mission tags
 mission mine
 mission task list --status open --tag 代码 --limit 20
 mission task list --kind team
-mission task list --archived all --limit 20                     # 含过期未完成和手动收起的任务
+mission task list --archived all --limit 20                     # 含过期未完成和手动归档的任务
 mission task show 12
 mission activity --project 算法组 --json
 mission task events 12 --limit 50
@@ -131,7 +131,7 @@ mission task calendar --view day --date 2027-01-20 --limit 100 --offset 100 --js
 
 - 所选区间由 `view`、`date`、`today`、`tz`、`start` 和 `end` 表示，含起始日，不含结束日。
 - `total` 是整个区间的条数。`days` 包含每一天和空日，列出 `date`、`total`、`open`、`active`、`review`、`done` 和 `overdue`。过期数与未完成状态重叠。
-- `items` 按截止时刻和任务编号排序，返回 `date`、`deadline`、含偏移的 `local_deadline`、`parent_id`、`big_title`、`members`、`project`、`status`、`overdue`、`archived`、`is_shelved` 等任务摘要。每页默认 50 条，最多 100 条。按 `next_offset` 翻到 `null`，日期格数量直接取 `days`。
+- `items` 按截止时刻和任务编号排序，返回 `date`、`deadline`、含偏移的 `local_deadline`、`parent_id`、`big_title`、`members`、`project`、`status`、`overdue`、`archived`、`archived_by` 等任务摘要。每页默认 50 条，最多 100 条。按 `next_offset` 翻到 `null`，日期格数量直接取 `days`。
 
 CLI 用 Bearer 凭据访问 `/api/v1/tasks/calendar`。网页用登录会话访问 `/tasks/calendar`，默认采用浏览器时区。两者返回相同结构，均需服务端支持。
 
@@ -172,12 +172,15 @@ mission task edit 15 --title '准备第二场例题' --tag 讲解
 mission task edit 15 --brief '挑三道图论题，写好讲解稿' --place desk   # 页面上先显示的那一句，和在哪做
 mission task create --input task.json --viewer 3 --viewer 5     # 私密任务：只有自己、3、5 和来做的人看得到
 mission task edit 15 --viewer 3                                 # 换成只有 3 看得到；改成所有人可见用 --public
-mission task shelve 15                                          # 收起大任务或独立任务
-mission task unshelve 15                                        # 放回手动收起的任务
-mission task delete 15                                          # 移入回收站，7 天内可在网页恢复
+mission task archive 15                                         # 归档大任务或独立任务，已完成和未完成都可以
+mission task unarchive 15                                       # 取消归档
+mission task delete 15                                          # 移入回收站，7 天内可恢复
+mission task restore <任务编号>                                  # 从回收站恢复
 ```
 
-发布人可以收起和放回。任务的 `is_shelved` 表示手动收起，`overdue` 表示过期。收起的任务在 `--archived 1` 中可查，也可直接用 `show` 或 `list --q` 查找。分工仍照常办理。网页和命令行共用 `POST /api/v1/tasks/<id>/shelve` 与 `POST /api/v1/tasks/<id>/unshelve` 的业务规则。
+发布人和任务管理员可以归档、取消归档、删除、恢复看得到的任务。恢复分工前先恢复它所属的大任务。只有发布人可以在网页立即彻底删除。
+
+任务的 `archived` 表示是否归档，`archived_by` 为手动归档人的 Mission 成员编号，自动归档或未归档时为空。`overdue` 仅表示过期。取消手动归档后，过期未完成的任务仍然自动归档。用 `task list --archived 1` 查看归档，也可直接用 `task show` 或按关键词查找。大任务手动归档后，分工照常办理。
 
 `task.json` 示例：
 
@@ -207,7 +210,7 @@ mission task delete 15                                          # 移入回收�
 
 拆分工时 `--kind` 填勋章类型，如 `light-normal`。`--member` 和 `--assignee` 都可重复，只能指定已加入大任务的其他成员。指定后分工直接进入 `active` 并触发一次委派提醒。未填截止时间时沿用大任务尚未过期的截止时间。旧服务端可能创建分工后忽略委派，此时 CLI 以退出码 4 报 `assignment_missing`，请按返回的分工编号核对，避免重复拆分。
 
-`phase` 给大任务收一期：现在就发勋章，并开出下一期，成员和没做完的分工转过去；返回的是下一期任务。`edit` 只改标题、那一句话、在哪做、说明、交付要求、项目、标签和谁能看到，`--tag` 会换掉原来的标签。修改和删除只有发布者能做。没有转派或管理员操作。
+`phase` 给大任务收一期：现在就发勋章，并开出下一期，成员和没做完的分工转过去；返回的是下一期任务。`edit` 只改标题、那一句话、在哪做、说明、交付要求、项目、标签和谁能看到，`--tag` 会换掉原来的标签。修改仍由发布者操作。没有转派功能。
 
 ## 延期
 
@@ -245,7 +248,7 @@ mission talk reply 7 --to 3 --body '收到，今晚接着写'
 | `return`、`assign`、`extend`、`extend_no`、`edit`、`phase` | 退回要改、指定你来做、截止延后、没同意延期、任务内容改了、收了一期 | 一起做的人 |
 | `due` | 不到一天就截止 | 还在做的人 |
 | `expired` | 过期了还没做完 | 还在做的人、发布者 |
-| `comment`、`claim`、`join`、`leave`、`shelve`、`unshelve`、`delete`、`restore` | 留言、接下、加入、退出、收起、放回、移进回收站、恢复 | 一起做的人、验收的人 |
+| `comment`、`claim`、`join`、`leave`、`archive`、`unarchive`、`delete`、`restore` | 留言、接下、加入、退出、归档、取消归档、移进回收站、恢复 | 一起做的人、验收的人 |
 | `split` | 大任务里拆出一份分工 | 大任务的发布者 |
 | `mention` | 在任务留言或手帳里 @ 我 | 被 @ 的人 |
 | `answer` | 图书管理员答了我的问题（带 `ask_id`） | 提问的人 |
@@ -525,12 +528,14 @@ mission task create --input - --json < task.json
 | `GET /activity` | 项目最新编号，必填 project，limit 默认 100，offset 默认 0 |
 | `GET /projects`、`GET /project?name=` | 看得到的项目；一个项目谁能看（private、people、can_change、keepers；member 为假是只被单独选进了其中的任务）、还开着的任务 tasks、资料 docs（brief=1 只要谁能看） |
 | `POST /project` | 整个项目谁能看：name、private、viewers（整份名单，不写就照现在的）；任务和资料一起变，返回 changed。带上 `GET /project` 给的 was，中间有人改过就会停下 |
-| `GET /tasks` | 分页查询，参数见 CLI list（支持 archived=0/1/all，默认隐藏归档且不列分工）。overdue 表示本条未完成且已过截止时间，archived 和归档筛选按所属大任务判断（无上级时按自身）。HTTP 另支持 place（onsite / desk）和 importance（light / standard / major） |
+| `GET /tasks` | 分页查询，参数见 CLI list（支持 archived=0/1/all，默认隐藏归档且不列分工）。overdue 表示本条未完成且已过截止时间。archived 表示本条手动归档或所属根任务过期未完成。archived_by 只记录本条的归档人。带 q 搜索时默认保留手动归档的任务。HTTP 另支持 place（onsite / desk）和 importance（light / standard / major） |
 | `GET /tasks/calendar` | 任务日历；参数 view（day/week/month，默认 week）、date（YYYY-MM-DD，默认今天）、tz（IANA 时区名，CLI 默认团队时区）、mine（0/1）、archived（0/1/all，默认 all）及 tasks 同名筛选与 limit/offset 分页。items 的 big_title 是分工所属大任务的标题，其他任务为 null。返回 view、date、today、tz、start、end（不含）、days、items、total、limit、offset、next_offset（网页会话用站内 `GET /tasks/calendar`，鉴权分开，默认浏览器时区；网页月视图另用只认网页会话的 `GET /tasks/calendar/flow`） |
 | `GET/POST /notes`、`POST /notes/{id}/solve` | 手帳记录：查（user_id、limit、before）、记一笔（body、kind、task_id、private、effort）、标成解决 |
 | `GET /team` | 卡住的问题和每个人在做的事（scope=crew 只看一起做任务的人） |
 | `GET/POST /todos`、`POST /todos/{id}` | 自己的待办：列、加（title、task_id、private）、改状态（todo、doing、done、dropped） |
-| `GET /tasks/{id}`、`/tasks/{id}/events` | 详情和交付历史 |
+| `GET /tasks/{id}`、`/tasks/{id}/events` | 详情和交付历史。管理员代为操作的动态带 `via=admin`、操作人和时间 |
+| `POST /tasks/{id}/archive`、`POST /tasks/{id}/unarchive` | 归档、取消归档大任务或独立任务。返回任务详情 |
+| `DELETE /tasks/{id}`、`POST /tasks/{id}/restore` | 移入回收站、从回收站恢复。删除返回任务编号、标题和保留天数，恢复返回任务详情 |
 | `POST /tasks` | 发布；字段见上面的 JSON，deadline 须带时区；支持 members、assignee（小任务和大任务均可用，合并去重）、team_size、join_self、private、viewers |
 | `PATCH /tasks/{id}` | 发布者修改 title、brief、place、description、requirements、project、tags、private、viewers，只传要改的；改大任务谁能看时带 whole_project（true 或 false），说明整个项目要不要一起改；分工不能改 project |
 | `POST /tasks/{id}/actions` | `action` 为 claim/join/leave/submit/accept/return/comment，正文为 body，发奖名单为 credit，submit 可带一起做的人 people |

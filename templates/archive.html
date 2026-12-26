@@ -9,9 +9,8 @@
   <a class="back" href="{{ url_for('index') }}">{{ icon('back') }}回到发现</a>
   <header class="archive-head">
     <div>
-      <span class="label">归档任务</span>
-      <h1>已过期或已收起的任务 <span class="count">{{ total }}</span></h1>
-      <p>收起的任务可以放回，分工照常进行。过期的任务延期后可以继续做。</p>
+      <h1>归档任务 <span class="count">{{ total }}</span></h1>
+      <p>归档不影响分工。任务到期后仍未完成，会自动归档。</p>
     </div>
     <div class="archive-actions">
       <a class="btn btn-line btn-sm" href="{{ url_for('archive.trash') }}">{{ icon('trash') }}回收站{% if my_trash %} ({{ my_trash }}){% endif %}</a>
@@ -41,7 +40,7 @@
   {% for name, rows in by_project(tasks) %}
   <section class="matches">
     <h2>{{ project_title(name, 'archive') }}</h2>
-    <div class="need">{% for task in rows %}{{ need_card(task) }}{% endfor %}</div>
+    <div class="need">{% for task in rows %}{{ need_card(task, in_archive=true) }}{% endfor %}</div>
   </section>
   {% endfor %}
   {% else %}

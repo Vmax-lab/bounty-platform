@@ -1,11 +1,11 @@
 """任务归档与删除回收站：
 - 归档任务：已过截止时间且尚未完成的任务自动收入「归档任务」，不再散在发现、大任务和我的任务里；
   点进任务页仍可查看、延期（延后到未来即自动恢复活跃）、验收、钉上耻辱柱或删除。
-- 删除与 7 天回收站：只有任务发布人可以删除自己发布的任务，删除后进入 7 天回收站并记录动态，
-  立即从所有列表和统计中隐藏；7 天内发布人可随时恢复或立即彻底删除，超过 7 天由定期清理彻底清除。"""
+- 发布人和任务管理员可归档、取消归档、删除、恢复可见任务。删除后进入 7 天回收站。
+  只有发布人可立即彻底删除。超过 7 天由定期清理彻底清除。"""
 from datetime import datetime, timedelta, timezone
 
-from flask import Blueprint, flash, g, redirect, render_template, request, url_for
+from flask import Blueprint, flash, g, has_request_context, redirect, render_template, request, url_for
 
 from .db import connect
 from .private import can_see, people, see
@@ -13,7 +13,7 @@ from .service import InvalidAction, STATUSES, now
 
 TRASH_DAYS = 7
 ARCHIVED_STATUSES = ('open', 'active', 'review', 'done')
-ARCHIVED = "(t.shelved_by IS NOT NULL OR (t.status<>'done' AND t.deadline<=?))"
+ARCHIVED = "(t.archived_by IS NOT NULL OR (t.status<>'done' AND t.deadline<=?))"
 
 
 def _parse(value):
@@ -36,33 +36,49 @@ def days_left_in_trash(deleted_at, at=None):
     return max(1, int((seconds + 86399) // 86400))
 
 
-def shelve(path, task_id, user_id, away):
+def is_admin(user_id):
+    return has_request_context() and user_id is not None and g.get('task_admin_id') == user_id
+
+
+def _via(task, user_id, action):
+    """只在替别人操作时标记管理身份。随大任务一起操作的分工沿用同一标记。"""
+    if task['owner_id'] == user_id:
+        return ''
+    if not is_admin(user_id):
+        raise InvalidAction(f'没有管理权限时，只有任务发布人才能{action}这个任务。')
+    return 'admin'
+
+
+def _record(db, task_id, user_id, kind, body, ts, via):
+    db.execute('INSERT INTO events(task_id,user_id,kind,body,created_at,via) VALUES(?,?,?,?,?,?)',
+               (task_id, user_id, kind, body, ts, via))
+
+
+def set_archived(path, task_id, user_id, archived):
     """只改根任务的展示。重复请求不覆盖操作人，也不再写动态。"""
     with connect(path, write=True) as db:
         task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()
         if not task or not can_see(db, user_id, task_id):
             raise InvalidAction('任务不存在。')
         if task['parent_id'] is not None:
-            raise InvalidAction('分工不能单独收起或放回，请打开所属大任务。')
-        if task['owner_id'] != user_id:
-            raise InvalidAction('只有任务发布人才能收起或放回这个任务。')
-        if (task['shelved_by'] is not None) == away:
-            return
-        db.execute('UPDATE tasks SET shelved_by=? WHERE id=?', (user_id if away else None, task_id))
-        kind, body = ('shelve', '收起了任务。') if away else ('unshelve', '放回了任务。')
-        db.execute('INSERT INTO events(task_id,user_id,kind,body,created_at) VALUES(?,?,?,?,?)',
-                   (task_id, user_id, kind, body, now()))
+            raise InvalidAction('分工不能单独归档或取消归档，请打开所属大任务。')
+        via = _via(task, user_id, '归档或取消归档')
+        if (task['archived_by'] is not None) != archived:
+            db.execute('UPDATE tasks SET archived_by=? WHERE id=?', (user_id if archived else None, task_id))
+            kind, body = ('archive', '归档了任务。') if archived else ('unarchive', '取消了任务归档。')
+            _record(db, task_id, user_id, kind, body, now(), via)
+        return archived or is_expired(task)
 
 
 def soft_delete(path, task_id, user_id):
-    """发布人删除任务：移入 7 天回收站并记录操作；若是大任务，未删的分工一并移入。"""
+    """移入 7 天回收站并记录操作。大任务的未删分工一并移入。"""
     return soft_delete_many(path, [task_id], user_id)[0]
 
 
 def soft_delete_many(path, task_ids, user_id):
-    """一次移走几个自己发布的任务，有一个不行就都不动；返回每个的 (标题, 所属大任务)。"""
+    """一次移走几个任务，有一个不行就都不动。返回每个的 (标题, 所属大任务)。"""
     if not task_ids:
-        raise InvalidAction('先勾上要收起来的任务。')
+        raise InvalidAction('先勾上要删除的任务。')
     with connect(path, write=True) as db:
         return [_to_trash(db, task_id, user_id) for task_id in dict.fromkeys(task_ids)]
 
@@ -71,18 +87,15 @@ def _to_trash(db, task_id, user_id):
     task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()
     if not task or not can_see(db, user_id, task_id):
         raise InvalidAction('任务不存在。')
-    if task['owner_id'] != user_id:
-        raise InvalidAction('只有任务发布人才能删除这个任务。')
+    via = _via(task, user_id, '删除')
     ts = now()
     db.execute('UPDATE tasks SET deleted_at=?,deleted_by=? WHERE id=?', (ts, user_id, task_id))
-    db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-               (task_id, user_id, 'delete', '把任务移入了回收站（7 天内可恢复）。', ts))
+    _record(db, task_id, user_id, 'delete', '把任务移入了回收站（7 天内可恢复）。', ts, via)
     if task['kind'] == 'team':
         pieces = db.execute('SELECT id FROM tasks WHERE parent_id=? AND deleted_at IS NULL', (task_id,)).fetchall()
         for row in pieces:
             db.execute('UPDATE tasks SET deleted_at=?,deleted_by=? WHERE id=?', (ts, user_id, row['id']))
-            db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                       (row['id'], user_id, 'delete', '随所属大任务一起移入回收站。', ts))
+            _record(db, row['id'], user_id, 'delete', '随所属大任务一起移入回收站。', ts, via)
     return task['title'], task['parent_id']
 
 
@@ -94,13 +107,12 @@ CASCADED = '''c.parent_id=t.id AND c.deleted_at=t.deleted_at AND c.purged=0 AND 
 
 
 def restore(path, task_id, user_id):
-    """发布人从回收站恢复任务；若属于大任务，需先恢复大任务。"""
+    """从回收站恢复任务。若属于大任务，需先恢复大任务。"""
     with connect(path, write=True) as db:
         task = db.execute('SELECT * FROM tasks WHERE id=? AND deleted_at IS NOT NULL AND purged=0', (task_id,)).fetchone()
-        if not task:
+        if not task or not can_see(db, user_id, task_id):
             raise InvalidAction('回收站里没有这个任务。')
-        if task['owner_id'] != user_id:
-            raise InvalidAction('只有任务发布人才能恢复这个任务。')
+        via = _via(task, user_id, '恢复')
         if task['parent_id']:
             parent = db.execute('SELECT deleted_at FROM tasks WHERE id=?', (task['parent_id'],)).fetchone()
             if parent and parent['deleted_at'] is not None:
@@ -109,12 +121,10 @@ def restore(path, task_id, user_id):
         pieces = db.execute(f'''SELECT c.id FROM tasks t JOIN tasks c ON {CASCADED}
             WHERE t.id=?''', (task_id,)).fetchall() if task['kind'] == 'team' else []
         db.execute('UPDATE tasks SET deleted_at=NULL,deleted_by=NULL WHERE id=?', (task_id,))
-        db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                   (task_id, user_id, 'restore', '从回收站恢复了任务。', ts))
+        _record(db, task_id, user_id, 'restore', '从回收站恢复了任务。', ts, via)
         for row in pieces:
             db.execute('UPDATE tasks SET deleted_at=NULL,deleted_by=NULL WHERE id=?', (row['id'],))
-            db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                       (row['id'], user_id, 'restore', '随所属大任务一起恢复。', ts))
+            _record(db, row['id'], user_id, 'restore', '随所属大任务一起恢复。', ts, via)
         return task['title']
 
 
@@ -232,29 +242,32 @@ def archived_listing(db, user_id, scope='all', status='', kind='', query=''):
         clauses.append('(t.title LIKE ? OR t.description LIKE ?)')
         params.extend([f'%{query}%', f'%{query}%'])
     return db.execute(
-        '''SELECT t.*,u.name owner_name,s.name shelved_name,
+        '''SELECT t.*,u.name owner_name,s.name archived_name,
                   (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people
-           FROM tasks t JOIN users u ON u.id=t.owner_id LEFT JOIN users s ON s.id=t.shelved_by
+           FROM tasks t JOIN users u ON u.id=t.owner_id LEFT JOIN users s ON s.id=t.archived_by
            WHERE ''' + ' AND '.join(clauses) + ' ORDER BY t.deadline DESC,t.id DESC',
         params,
     ).fetchall()
 
 
+def _trash(db, user_id):
+    visible = see(db, user_id) if is_admin(user_id) else 't.owner_id=:me'
+    return f'''t.purged=0 AND t.deleted_at IS NOT NULL AND {visible}
+        AND NOT EXISTS (SELECT 1 FROM tasks p WHERE p.id=t.parent_id AND p.deleted_at IS NOT NULL)'''
+
+
 def trash_count(db, user_id):
-    return db.execute('''SELECT COUNT(*) FROM tasks t
-        WHERE t.owner_id=? AND t.purged=0 AND t.deleted_at IS NOT NULL
-          AND (t.parent_id IS NULL OR NOT EXISTS (
-               SELECT 1 FROM tasks p WHERE p.id=t.parent_id AND p.deleted_at IS NOT NULL))''', (user_id,)).fetchone()[0]
+    return db.execute('SELECT COUNT(*) FROM tasks t WHERE ' + _trash(db, user_id), dict(me=user_id)).fetchone()[0]
 
 
 def trash_listing(db, user_id):
-    rows = db.execute(f'''SELECT t.*,b.title big_title,
+    rows = db.execute(f'''SELECT t.*,b.title big_title,d.name deleted_name,
             (SELECT COUNT(*) FROM task_members m WHERE m.task_id=t.id) people,
             (SELECT COUNT(*) FROM tasks c WHERE {CASCADED}) pieces_trashed
         FROM tasks t LEFT JOIN tasks b ON b.id=t.parent_id
-        WHERE t.owner_id=? AND t.purged=0 AND t.deleted_at IS NOT NULL
-          AND (t.parent_id IS NULL OR b.deleted_at IS NULL)
-        ORDER BY t.deleted_at DESC,t.id DESC''', (user_id,)).fetchall()
+        LEFT JOIN users d ON d.id=t.deleted_by
+        WHERE {_trash(db, user_id)}
+        ORDER BY t.deleted_at DESC,t.id DESC''', dict(me=user_id)).fetchall()
     current = datetime.now(timezone.utc)
     return [dict(row, days_left=days_left_in_trash(row['deleted_at'], current)) for row in rows]
 
@@ -263,6 +276,7 @@ def install(app):
     path = app.config['DATABASE']
     page = Blueprint('archive', __name__)
     app.jinja_env.globals['is_expired'] = is_expired
+    app.jinja_env.globals['is_task_admin'] = is_admin
     app.jinja_env.globals['trash_days'] = TRASH_DAYS
 
     @page.before_request
@@ -299,12 +313,15 @@ def install(app):
             archived_total = archived_count(db, g.user['id'], mine=True)
         return render_template('trash.html', items=items, archived_total=archived_total)
 
-    @page.post('/tasks/<int:task_id>/shelve', defaults={'away': True})
-    @page.post('/tasks/<int:task_id>/unshelve', defaults={'away': False})
-    def shelf_task(task_id, away):
+    @page.post('/tasks/<int:task_id>/archive', defaults={'archived': True})
+    @page.post('/tasks/<int:task_id>/unarchive', defaults={'archived': False})
+    def archive_task(task_id, archived):
         try:
-            shelve(path, task_id, g.user['id'], away)
-            flash('任务已收起，可在归档任务里放回。' if away else '任务已放回。', 'success')
+            in_archive = set_archived(path, task_id, g.user['id'], archived)
+            if not archived and in_archive:
+                flash('已取消手动归档。任务已过期，延期或完成后会移出归档。', 'success')
+            else:
+                flash('任务已归档。' if archived else '已取消归档。', 'success')
         except InvalidAction as error:
             flash(str(error), 'error')
         return redirect(url_for('detail', task_id=task_id))

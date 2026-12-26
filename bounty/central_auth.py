@@ -13,6 +13,7 @@ from joserfc.errors import JoseError
 from requests import RequestException
 from flask import abort, g, redirect, render_template, request, session, url_for
 from team_accounts import TeamAccounts, AccountError, COOKIE_SECONDS, IDLE_MS, TOUCH_MS
+from .config import task_admin
 from .db import connect
 
 
@@ -307,7 +308,10 @@ def install(app, accounts_path, config_path):
     def profile(identity):
         with connect(app.config['DATABASE'], write=True) as db:
             db.execute(_PROFILE, (identity['name'], identity['id']))
-            return db.execute('SELECT id,name FROM users WHERE identity_id=?', (identity['id'],)).fetchone()
+            user = db.execute('SELECT id,name FROM users WHERE identity_id=?', (identity['id'],)).fetchone()
+        # 只绑定刚通过统一账号和应用授权检查的人。命令行会覆盖同一请求里的网页身份。
+        g.task_admin_id = user['id'] if task_admin(Path(app.instance_path), identity['id']) else None
+        return user
 
     def cli_principal(token):
         identity = accounts.principal(token)

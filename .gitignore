@@ -11,6 +11,7 @@ dist/
 vendor/
 
 # Local data and credentials
+admins.json
 backups/
 my-data/
 another-demo/
