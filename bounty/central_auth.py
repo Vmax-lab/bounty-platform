@@ -109,7 +109,9 @@ class CentralAccounts(TeamAccounts):
         with self.connection() as directory:
             directory.execute('BEGIN')
             self.check_fresh(directory)
-            return directory.execute('SELECT a.id,a.name,a.username ' + _GRANTED, (time.time(),)).fetchall()
+            granted = directory.execute('SELECT a.id,a.name,a.username ' + _GRANTED, (time.time(),)).fetchall()
+            # A Mission grant can expire while the same account still uses STARGATE.
+            return granted, dict(directory.execute('SELECT id,enabled FROM accounts'))
 
     def roster(self, db):
         """Provision only current members. Never relink by name or delete historical owners."""
@@ -257,8 +259,13 @@ def install(app, accounts_path, config_path):
     app.extensions['team_accounts'] = accounts
     app.extensions['mission_roster'] = accounts.roster
     _profiles(app.config['DATABASE'])
+    from . import dingtalk_contacts, dingtalk_tasks
+    contacts = app.extensions['ding_contacts'] = dingtalk_contacts.Contacts(accounts.path)
+    try:
+        contacts.migrate(app.config['DATABASE'], Path(app.instance_path))
+    except dingtalk_contacts.UNAVAILABLE:
+        app.logger.warning('钉钉联系方式暂时无法迁移，已保留原记录。')
     if not app.testing:
-        from . import dingtalk_tasks
         dingtalk_tasks.install(app, origin, accounts.notice_members)
     oauth = OAuth(app)
     client = oauth.register('central', client_id=config['clientId'], client_secret=config['clientSecret'],

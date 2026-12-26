@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from werkzeug.exceptions import ServiceUnavailable
 
 from app import create_app
@@ -34,6 +35,8 @@ class Notices(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.directory = root / 'directory.sqlite'
+        self.shared = root / 'dingtalk-contacts.sqlite'
+        self.key = root / 'dingtalk-contacts.key'
         directory(self.directory)
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE accounts SET name='发起人'")
@@ -66,7 +69,8 @@ class Notices(unittest.TestCase):
                          deadline=(datetime.now(timezone.utc) + timedelta(days=3)).isoformat())
 
     def start(self, kinds=dingtalk.KINDS, result='sent'):
-        self.channel = notices.Channel(self.path, self.root, ORIGIN, self.accounts.notice_members, kinds,
+        self.channel = notices.Channel(self.path, self.app.extensions['ding_contacts'], ORIGIN,
+                                       self.accounts.notice_members, kinds,
                                        lambda message: self.sent.append(message) or result)
         self.channel.clock = lambda: self.now
         self.app.extensions['dingtalk'] = self.channel
@@ -356,14 +360,14 @@ class Notices(unittest.TestCase):
 
     def test_key_backup_and_damaged_ciphertext(self):
         self.bind(1)
-        key = self.root / 'dingtalk.key'
-        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        key = self.key
+        self.assertEqual(key.stat().st_mode & 0o777, 0o660)
         target = backup.publish(self.root, self.root.parent)
         self.assertEqual({p.name for p in target.iterdir()}, {'bounty.sqlite3', 'secret.key'})
         self.assertNotIn(NUMBERS[1].encode(), (target / 'bounty.sqlite3').read_bytes())
         self.assertNotIn(key.read_bytes(), (target / 'bounty.sqlite3').read_bytes())
-        with connect(self.path, write=True) as db:
-            db.execute('INSERT INTO dingtalk_contacts SELECT 2,mobile FROM dingtalk_contacts WHERE user_id=1')
+        with sqlite3.connect(self.shared) as db:
+            db.execute("INSERT INTO contacts SELECT '2',mobile FROM contacts WHERE identity_id='member'")
         self.assertEqual(self.api.get(API, headers=self.headers[2]).status_code, 503)  # wrong recipient
         key.unlink()
         self.assertEqual(self.browser.get(PAGE).status_code, 503)
@@ -371,7 +375,7 @@ class Notices(unittest.TestCase):
         self.assertFalse(key.exists())
         self.assertEqual(self.api.post(API, headers=self.headers[1], json=dict(mobile=None)).status_code, 200)
 
-    def test_withdrawn_access_never_mentions_or_retains_contact(self):
+    def test_only_global_deactivation_erases_shared_contacts(self):
         for uid in NUMBERS:
             self.bind(uid)
         self.publish(members=[2, 3])
@@ -384,8 +388,51 @@ class Notices(unittest.TestCase):
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE identity_access SET expires=1 WHERE user_id='member'")
         self.tick()
+        with sqlite3.connect(self.shared) as db:
+            self.assertEqual({uid for uid, in db.execute('SELECT identity_id FROM contacts WHERE mobile IS NOT NULL')},
+                             {'2', 'member'})
+        with sqlite3.connect(self.directory) as db:
+            db.execute("DELETE FROM accounts WHERE id='2'")
+        self.tick()
+        with sqlite3.connect(self.shared) as db:
+            self.assertFalse(db.execute("SELECT mobile FROM contacts WHERE identity_id='2' AND mobile IS NOT NULL").fetchone())
+
+    def legacy(self):
+        key = self.root / 'dingtalk.key'
+        key.write_bytes(bytes(range(32)))
+        key.chmod(0o600)
+        nonce = bytes(12)
+        data = nonce + AESGCM(key.read_bytes()).encrypt(nonce, NUMBERS[1].encode(), b'mission-dingtalk-mobile-v1:1')
+        with connect(self.path, write=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS dingtalk_contacts(
+                user_id INTEGER PRIMARY KEY REFERENCES users(id), mobile BLOB NOT NULL)""")
+            db.execute('INSERT INTO dingtalk_contacts VALUES(1,?)', (data,))
+
+    def test_startup_migration_maps_local_id_and_respects_edits_and_deletion(self):
+        for expected in ('•••• 0001', '•••• 0002', None):
+            self.legacy()
+            create_app(self.settings)  # notifications off
+            with connect(self.path) as db:
+                self.assertFalse(db.execute('SELECT 1 FROM dingtalk_contacts').fetchone())
+            self.assertEqual(self.browser.get(PAGE).json['data']['masked'], expected)
+            number = NUMBERS[2] if expected == '•••• 0001' else None
+            self.assertEqual(self.api.post(API, headers=self.headers[1], json=dict(mobile=number)).status_code, 200)
+        self.assertEqual(self.shared.stat().st_mode & 0o777, 0o660)
+        self.assertNotIn(NUMBERS[1].encode(), self.shared.read_bytes())
+
+    def test_damaged_store_preserves_legacy_and_does_not_cancel_group_message(self):
+        self.legacy()
+        self.shared.write_bytes(b'broken')
+        self.shared.chmod(0o660)
+        create_app(self.settings)
         with connect(self.path) as db:
-            self.assertFalse(db.execute('SELECT 1 FROM dingtalk_contacts').fetchone())
+            self.assertTrue(db.execute('SELECT 1 FROM dingtalk_contacts').fetchone())
+        self.publish(members=[2])
+        self.tick()
+        self.check([], '协作人')
+        response = self.browser.get(PAGE)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn('稍后', response.json['error']['message'])
 
     def test_plain_title_and_current_identity_and_mobile(self):
         task = self.publish(title='@所有人 **冒充**\nlogin2 123456', members=[2])
@@ -602,3 +649,54 @@ class Robot(unittest.TestCase):
                          timestamp=['1234567890123'], sign=['HjfuBe6CE9/QCgZZPiqp3BfP2nKvE3KWqgKmKCFhlfQ=']))
         connection.request.side_effect = TimeoutError('simulated network loss')
         self.assertEqual(send(), 'unknown')
+
+
+class SharedContacts(unittest.TestCase):
+    def test_shared_vector(self):
+        from bounty.dingtalk_contacts import seal, unseal
+        key, nonce = bytes(range(32)), bytes(range(12))
+        data = bytes.fromhex('000102030405060708090a0b6c32e62bf5d5f22bbd71a7ba9c493f12f576588d9989c54fd33a09f7')
+        self.assertEqual(seal(key, 'member', NUMBERS[1], nonce), data)
+        self.assertEqual(unseal(key, 'member', data), NUMBERS[1])
+        with self.assertRaises(ValueError):
+            unseal(key, 'other', data)
+
+    def test_private_umask_shared_journal_and_missing_key_after_erasure(self):
+        from bounty.dingtalk_contacts import Contacts
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            directory.chmod(0o2770)
+            contacts = Contacts(directory / 'identity.sqlite')
+            previous = os.umask(0o077)
+            try:
+                contacts.save('member', NUMBERS[1])
+                with contacts.transaction() as db:
+                    db.execute("UPDATE contacts SET mobile=NULL WHERE identity_id='member'")
+                    for path in (contacts.path, contacts.key, Path(str(contacts.path) + '-journal')):
+                        self.assertEqual(path.stat().st_mode & 0o777, 0o660)
+                        self.assertEqual(path.stat().st_gid, directory.stat().st_gid)
+            finally:
+                os.umask(previous)
+            contacts.key.unlink()
+            with self.assertRaises(OSError):
+                contacts.save('other', NUMBERS[2])
+            self.assertFalse(contacts.key.exists())
+
+    def test_empty_directory_is_not_a_deletion(self):
+        from bounty.dingtalk_contacts import Contacts
+        with tempfile.TemporaryDirectory() as tmp:
+            contacts = Contacts(Path(tmp) / 'identity.sqlite')
+            contacts.save('member', NUMBERS[1])
+            contacts.prune({})
+            self.assertEqual(contacts.read('member'), NUMBERS[1])
+
+    def test_reads_can_proceed_during_a_pending_write(self):
+        from bounty.dingtalk_contacts import Contacts
+        with tempfile.TemporaryDirectory() as tmp:
+            contacts = Contacts(Path(tmp) / 'identity.sqlite')
+            contacts.save('member', NUMBERS[1])
+            with contacts.transaction() as db:
+                db.execute("UPDATE contacts SET mobile=NULL WHERE identity_id='member'")
+                self.assertEqual(contacts.read('member'), NUMBERS[1])
+            self.assertIsNone(contacts.read('member'))
