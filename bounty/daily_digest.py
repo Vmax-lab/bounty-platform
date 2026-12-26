@@ -73,7 +73,10 @@ def _chart(raw, source, numbers):
         v = item['value']
         if type(v) not in (int, float) or not math.isfinite(v) or abs(v)>1e12:
             raise ValueError('图表数值不正确。')
-        label = _sentence(item['label'], 48, _numbers(quote), False)
+        # A model identifier may occur in the method section, outside the sentence with its result.
+        label = _text(item['label'], 48)
+        if _normal(label) not in source or label in ('甲策略','乙策略','本文','基线'):
+            raise ValueError('请照抄论文中对应方法或实验组的名字。')
         _grounded(str(v) + ('%' if unit in ('%', '％') else ''), _numbers(quote))
         rows.append(dict(label=label, value=v, quote=quote))
     if len({r['label'] for r in rows}) != len(rows):
@@ -174,7 +177,7 @@ def assess(row, raw, policy, *, verdict=None, named=False):
             if not chart:
                 note = '论文没有给出可直接比较的同口径数据。'
         except ValueError:
-            note, omitted = '对比数值或引文未能核实，已去掉。', omitted+1
+            note, omitted = '对比组名称、数值或引文未能核实，已去掉。', omitted+1
     brief = dict(kind=kind, cells=cells, flow=flow, chart=chart, chart_note=note, links=links(row), omitted=omitted)
     return dict(audit, title_zh=title, tags=list(dict.fromkeys(tags)), summary=cells[0]['text'],
                 brief=brief, reason=cells[1]['text'])

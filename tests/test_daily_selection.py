@@ -20,6 +20,15 @@ def answer(n, elected):
 
 
 class Selection(unittest.TestCase):
+    def test_no_forced_top_grade_or_minimum(self):
+        for level in ('值得看','一般'):
+            with tempfile.TemporaryDirectory() as root:
+                pool = Mock()
+                pool.call.return_value = response(dict(items=[dict(answer(1,True),grade=level)]))[2]
+                result = vote.select(pool,[dict(id=1,kind='paper')],{},Path(root))
+                self.assertEqual([r['grade'] for r in result],[level])
+                self.assertEqual(pool.call.call_count,2)
+
     def test_even_groups_both_orders_only_disputes_and_replay(self):
         seen = {}
         batches = []

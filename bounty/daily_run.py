@@ -323,8 +323,8 @@ def _bulletin(db, day, origin):
     if len(selected) < 5:
         selected += [row for row in rows if row not in selected][:5-len(selected)]
     for row in selected:
-        title = _headline(row['title_zh'], 24)
-        summary = _headline(row['summary'], 38)
+        title = _headline(row['title_zh'], 80)
+        summary = _headline(row['summary'], 40)
         parts.append(f"[{title}]({origin}/daily/item/{row['id']})　{summary}")
     parts.append(f"论文 {counts['paper']} 篇 · GitHub {counts['github']} 个 · 资讯 {counts['news']} 条")
     notes = []

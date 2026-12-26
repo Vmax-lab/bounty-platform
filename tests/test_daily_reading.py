@@ -26,7 +26,7 @@ def review(kind='paper', score=4):
                               steps=[dict(text='选取动作',new=i==1) for i in range(3)]))
     if kind=='paper':
         data.update(chart=dict(label='通过率',unit='%',higher=True,
-                              rows=[dict(label=k,value=v,quote=QUOTE) for k,v in [('基线',72),('本文',88)]]))
+                              rows=[dict(label=k,value=v,quote=QUOTE) for k,v in [('control',72),('joint training',88)]]))
     return data
 
 
@@ -130,6 +130,19 @@ class Reading(unittest.TestCase):
         for criterion in data['review'][:2]:
             criterion['quote'] = 'Imaginary result.'
         self.assertNotIn('brief',assess(row,data,self.policy))
+
+    def test_comparisons_keep_actual_model_names_and_unit_bound_evidence(self):
+        row = dict(self.rows[0],text='GR00T was the control. FasterWAM used joint training. '+QUOTE)
+        data = review()
+        a,b = data['chart']['rows']
+        a['label'],b['label'] = 'GR00T','FasterWAM'
+        checked = assess(row,data,self.policy,verdict='值得看',named=True)
+        self.assertEqual([r['label'] for r in checked['brief']['chart']['rows']],['GR00T','FasterWAM'])
+        for name in ('甲策略','乙策略','inventedModel','GR00T2'):
+            a['label'] = name
+            self.assertIsNone(assess(row,data,self.policy)['brief']['chart'])
+        a.update(label='GR00T',value=80)
+        self.assertIsNone(assess(row,data,self.policy)['brief']['chart'])
 
     def test_intervals_and_compounds_are_not_negative_measurements(self):
         self.assertEqual(_numbers(r'93--95% 21--35\% near-100\%'),{'93','95%','21','35%','100%'})

@@ -23,7 +23,9 @@ BLOGS = {
     'Hugging Face': ('huggingface.co', '/blog/feed.xml'),
     'NVIDIA Research': ('blogs.nvidia.com', '/blog/category/deep-learning/feed/'),
 }
-NEWS = (*BLOGS, 'HF Papers', *(f'HF-{i}' for i in range(1,14)))
+PUBLISHERS = ('openai','google','meta-llama','facebook','Qwen','deepseek-ai','nvidia','allenai')
+RELEASES = {f'{org} {kind}':(org,kind) for org in PUBLISHERS for kind in ('models','datasets')}
+NEWS = (*BLOGS, 'HF Papers', *(f'HF-{i}' for i in range(1,14)), *RELEASES)
 HOSTS = {'arxiv.org', 'api.github.com', 'hn.algolia.com', 'hf-mirror.com', 'api.openalex.org',
          'blogs.nvidia.com', 'research.google', 'huggingface.co', *(h for h, _ in BLOGS.values())}
 PAPER = re.compile(r'\d{4}\.\d{4,5}')
@@ -287,7 +289,7 @@ def repositories(raw, now, previous):
         key = name.lower()
         observations[key] = [int(now.timestamp()), stars]
         old = previous.get(key)
-        if old and now.timestamp() - old[0] >= 3600:
+        if old and 3600 <= now.timestamp() - old[0] <= 14*86400:
             rate, basis = (stars - old[1]) * 86400 / (now.timestamp() - old[0]), 'observed'
         else:
             rate, basis = stars / max(1, (now - created).total_seconds() / 86400), 'since_creation'
@@ -299,6 +301,31 @@ def repositories(raw, now, previous):
                          license=(repo.get('license') or {}).get('spdx_id') or ''))
     rows.sort(key=lambda r: (-r['stars_per_day'], -r['stars'], r['title']))
     return rows, observations
+
+
+def releases(raw, source, now):
+    """Fixed publisher accounts only. Ignore third-party mirrors, disabled cards and stale releases."""
+    organization, kind = RELEASES[source]
+    items = json.loads(raw)
+    if not isinstance(items,list):
+        raise ValueError('invalid catalogue')
+    prefix = 'datasets/' if kind=='datasets' else ''
+    rows = []
+    for entry in items:
+        if not isinstance(entry,dict) or entry.get('private') or entry.get('disabled'):
+            continue
+        name = entry.get('id')
+        stamp = _stamp(entry.get('createdAt'))
+        if (not isinstance(name,str) or not REPO.fullmatch(name)
+                or not name.startswith(organization+'/') or name.split('/')[1] in ('.','..')
+                or not stamp or not now-timedelta(days=3)<=stamp<=now):
+            continue
+        what = 'Dataset' if prefix else 'Model'
+        tags = [t for t in (entry.get('tags') or [])[:8] if isinstance(t,str)]
+        rows.append(dict(kind='news',title=f'{what} release by {organization}: '+name.split('/')[1],
+                         abstract=', '.join(tags),url='https://huggingface.co/'+prefix+name,
+                         source=source,published_at=stamp.isoformat(),tags=['数据集发布' if prefix else '模型发布']))
+    return rows
 
 
 def news(raw, source, now):
@@ -483,10 +510,20 @@ class Collector:
         params = urlencode(dict(q=q, sort='stars', order='desc', per_page=100))
         data = self._read('api.github.com', '/search/repositories?' + params)
         rows, observations = repositories(data, now, stars)
-        # Readme + tree use separate public API slots. Prioritise fast growth, not a fixed top N.
-        return [r for r in rows if r['stars_per_day']>=5], observations
+        # The second search catches existing projects taking off. Old totals alone are never a signal.
+        active = f'topic:{topic} created:<{start} pushed:>={start} archived:false fork:false stars:>=3'
+        params = urlencode(dict(q=active, sort='stars', order='desc', per_page=100))
+        older, seen = repositories(self._read('api.github.com','/search/repositories?'+params),now,stars)
+        observations.update(seen)
+        fast = {r['title'].lower():r for r in rows+older if r['stars_per_day']>=5 and (
+            r['growth_basis']=='observed' or _stamp(r['published_at']).date().isoformat()>=start)}
+        return sorted(fast.values(),key=lambda r:-r['stars_per_day']), observations
 
     def headlines(self, source, now):
+        if source in RELEASES:
+            publisher, kind = RELEASES[source]
+            params = urlencode(dict(author=publisher,sort='createdAt',direction=-1,limit=32))
+            return releases(self._read('huggingface.co',f'/api/{kind}?'+params),source,now)
         if source == 'HF Papers' or source.startswith('HF-'):
             offset = 0 if source=='HF Papers' else int(source[3:])
             when = (now-timedelta(days=offset)).date()

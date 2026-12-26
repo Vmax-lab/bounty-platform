@@ -8,6 +8,7 @@ class PaperHTML(HTMLParser):
         super().__init__()
         self.hidden = ''
         self.fields = []
+        self.anchors = []
         self.head = False
         self.data = []
 
@@ -22,6 +23,11 @@ class PaperHTML(HTMLParser):
             return
         if tag in ('nav', 'style', 'script', 'svg', 'noscript', 'footer', 'template', 'head'):
             self.hidden = tag
+        elif tag=='a' and len(self.anchors)<100:
+            url = dict(attrs).get('href') or ''
+            if url.startswith('https://github.com/') and len(url)<200:
+                # The href is an evidence hint only. Do not insert it into the quoted text.
+                self.anchors.append((''.join(self.data[-12:])[-180:],url))
         elif tag == 'math' and dict(attrs).get('alttext'):
             self.data.append(' ' + dict(attrs)['alttext'] + ' ')
             self.hidden = tag

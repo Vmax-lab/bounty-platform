@@ -6,12 +6,41 @@ import time
 from urllib.parse import urlencode, urlsplit
 
 from . import daily
-from .daily_sources import BLOGS, PAPER, REPO, Backoff, _get, as_text
-from .daily_text import extract
+from .daily_sources import BLOGS, PAPER, RELEASES, REPO, Backoff, _get, as_text
+from .daily_text import PaperHTML
 
 NEWS_HOSTS = {h for h,_ in BLOGS.values()} | {'blogs.nvidia.com', 'research.google', 'huggingface.co'}
 FAILURES = (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError)
 PROJECT = re.compile(r'https://(?:github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|[A-Za-z0-9-]+\.github\.io/[\w./-]*)')
+
+
+AUTHOR_CODE = re.compile(
+    r'\b(?:(?:our |the |official |source )?(?:source )?(?:code|implementation|repository|software)'
+    r'(?: (?:and|with) (?:our |the )?(?:trained models?|checkpoints?|data(?:sets?)?|weights|models?|code))?'
+    r'(?: (?:is|are|will be|has been|can be))?(?: (?:publicly )?(?:available|released|found|accessed))?'
+    r'(?: (?:at|on|from|here))?|we (?:open.source|release|provide) our (?:code|implementation)(?: at)?)'
+    r'[\s:(\[]*$', re.I)
+
+
+def author_code(text, anchors=()):
+    """Only an explicit release in the author's own text. Baselines, user links and bibliographies don't qualify."""
+    before_refs = re.split(r'(?im)^#{0,4}\s*(?:references|bibliography)\s*$', text, maxsplit=1)[0]
+    links = [(before_refs[max(0,m.start()-180):m.start()],m[0]) for m in PROJECT.finditer(before_refs)]
+    result = []
+    for context, raw in [*links,*anchors]:
+        context = ' '.join(context.split())
+        # A comparison/baseline repository in a methods section is not an author's release.
+        if re.search(r"\b(?:their|its|baseline|third.party|original|previous|unofficial|reference)"
+                     r"\s+(?:source\s+)?(?:code|implementation|repository)\b[^.!?]*$",context,re.I):
+            continue
+        link = raw.rstrip('/.,)')
+        name = link.removeprefix('https://github.com/')
+        if (name==link or not REPO.fullmatch(name) or name.split('/')[1] in ('.','..')
+                or not AUTHOR_CODE.search(context)):
+            continue
+        if link not in result:
+            result.append(link)
+    return result[:4]
 
 
 def technical(item):
@@ -101,7 +130,16 @@ class Evidence:
             if (not re.fullmatch(r'/[A-Za-z0-9/._~-]+',url.path) or url.path.startswith('//')
                     or {'.','..'}.intersection(url.path.split('/'))):
                 raise ValueError()
-            raw = self.read(url.hostname,url.path,2_500_000)
+            path = url.path
+            if row.get('source') in RELEASES:
+                publisher,kind = RELEASES[row['source']]
+                prefix = '/datasets/' if kind=='datasets' else '/'
+                name = path.removeprefix(prefix)
+                if (url.hostname!='huggingface.co' or not path.startswith(prefix) or not REPO.fullmatch(name)
+                        or not name.startswith(publisher+'/')):
+                    raise ValueError('来源与发布账号不符。')
+                path += '/raw/main/README.md'
+            raw = self.read(url.hostname,path,2_500_000)
             row['text'] = as_text(raw.decode('utf-8','replace'),24000)
             if len(row['text'])<250:
                 raise ValueError('资讯正文不可用。')
@@ -115,13 +153,12 @@ class Evidence:
         version = re.search(r'v\d+$',urlsplit(row['url']).path)
         path = '/html/'+key+(version[0] if version else 'v1')
         raw = self.read('arxiv.org',path,5_000_000)
-        text = extract(raw)
+        doc = PaperHTML()
+        doc.feed(raw.decode('utf8','replace'))
+        text = doc.text()
         if len(text) < 1500 or '<article' not in raw[:500000].decode('utf8','ignore').lower():
             raise ValueError('全文不可用。')
         row['text'] = text
-        urls = list(row.get('code_urls',[]))
-        for u in PROJECT.findall(text[:16000]):
-            u = u.rstrip('.,)')
-            if u not in urls:
-                urls.append(u)
-        row['code_urls'] = urls[:4]
+        row['official'] = author_code(text,doc.anchors)
+        sites = [u.rstrip('.,)') for u in PROJECT.findall(text[:16000]) if '.github.io/' in u]
+        row['code_urls'] = list(dict.fromkeys(row['official']+list(row.get('code_urls',[]))+sites))[:4]

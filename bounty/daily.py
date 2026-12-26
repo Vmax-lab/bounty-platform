@@ -1,4 +1,5 @@
 """实验室早报。条目独立于项目资料，页面只读短评、来源和成稿。"""
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 import json
 import math
@@ -109,14 +110,15 @@ def material_text(kind, text):
     return excerpt(text.replace('\0','').encode('utf-8','ignore').decode().strip(), 260000)
 
 
-def ingest(path, day, items, *, legacy=False):
+def ingest(path, day, items, *, legacy=False, connection=None):
     """Import one bounded source batch. Refresh links without erasing a draft or a member's save."""
     if not valid_day(day):
         from .service import InvalidAction
         raise InvalidAction('早报日期不对。')
     from . import daily_review
     ids, changed = [], False
-    with connect(path, write=True) as db:
+    # An elected paper can submit its own repository to the same queue in the same transaction.
+    with (nullcontext(connection) if connection is not None else connect(path, write=True)) as db:
         db.execute('INSERT OR IGNORE INTO daily_issues(day) VALUES(?)', (day,))
         if not legacy:
             db.execute("UPDATE daily_issues SET curated=1 WHERE day=? AND curated=0", (day,))
@@ -144,6 +146,7 @@ def ingest(path, day, items, *, legacy=False):
                     meta['sources'] = sources(dict(meta, sources=meta['sources'] + links))
                     prior = json.loads(old['assessment'])
                     if not legacy:
+                        prior['official'] = list(dict.fromkeys(prior.get('official',[])+info['official']))[:4]
                         prior['hf_upvotes'] = max(prior.get('hf_upvotes',0),info['hf_upvotes'])
                         prior['code_urls'] = list(dict.fromkeys(prior.get('code_urls',[])+info['code_urls']))[:4]
                         if info['comment']:

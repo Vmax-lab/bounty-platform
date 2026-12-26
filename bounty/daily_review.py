@@ -5,7 +5,7 @@ import time
 
 from . import daily, daily_digest
 from .daily_copy import _text
-from .daily_evidence import FAILURES, PROJECT, technical
+from .daily_evidence import FAILURES, PROJECT, author_code, technical
 from .daily_sources import Backoff, MissingHTML
 from .daily_text import pdf_prose
 from .db import connect
@@ -19,7 +19,8 @@ def signals(item, day):
     comment = daily.plain(item.get('comment'),500)
     urls = list(item.get('code_urls') or []) + PROJECT.findall(comment+' '+(item.get('abstract') or ''))
     growth = item.get('stars_per_day') if item.get('growth_basis')=='observed' else 0
-    return dict(growth=round(growth or 0,2),comment=comment, code_urls=[u for url in urls[:4] if (u:=daily.public_url(url))],
+    official = author_code(comment+'\n'+(item.get('abstract') or '')) if item['kind']=='paper' else []
+    return dict(growth=round(growth or 0,2),comment=comment, official=official, code_urls=[u for url in urls[:4] if (u:=daily.public_url(url))],
                 hf_upvotes=max(0,int(item.get('hf_upvotes') or 0)), signals=daily.plain(item.get('signals'),300),
                 recent=bool(item.get('recent')), replacement=bool(item.get('replacement')), first_seen=day)
 
@@ -72,7 +73,8 @@ def prepare(path, collector):
                 raise ValueError()
             if item['kind']=='paper':
                 stage = 'review'
-                info['code_urls'] = item['code_urls']
+                info['official'] = list(dict.fromkeys(info.get('official',[])+item.get('official',[])))[:4]
+                info['code_urls'] = list(dict.fromkeys(info['official']+item['code_urls']))[:4]
             elif item['kind']=='github':
                 info['files'] = item['files']
     except MissingHTML:
@@ -167,6 +169,8 @@ def checked(row, phase, value, position):
             info['reason'] = '没拿到全文，PDF 过短、乱码或无法提取。'
             changes.update(stage='failed',brief_state='failed')
         else:
+            info['official'] = list(dict.fromkeys(info.get('official',[])+author_code(body)))[:4]
+            info['code_urls'] = list(dict.fromkeys(info['official']+info.get('code_urls',[])))[:4]
             info['pdf'] = True
             changes.update(stage='review',material='full',body=body)
     elif phase=='review':
@@ -248,6 +252,13 @@ def finish(db, data, records, release, now, retry, update):
                     changes = dict(stage='rejected',brief_state='rejected',body='',due=0,
                                    assessment=daily.encode(dict(reason='已经刊登。')))
             update(db,n,changes)
+            if changes.get('stage')=='selected' and row['kind']=='paper':
+                # Registration only. README, source tree, comparative review and the final vote still apply.
+                repos = [dict(kind='github',url=url,source='GitHub',title=url.split('github.com/')[-1],
+                              abstract='入选论文公开的代码，仍需独立核实。',signals='入选论文公开代码',
+                              tags=json.loads(changes['tags'])) for url in json.loads(changes['assessment']).get('official',[])]
+                if repos:
+                    daily.ingest(None,row['day'],repos,connection=db)
         accepted.append(n)
         days.add(row['day'])
     for day in days:

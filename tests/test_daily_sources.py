@@ -393,6 +393,9 @@ class Publication(Fixture):
 
 [看完整早报](https://example.org/daily/2026-12-25)""")
             db.execute("UPDATE daily_items SET brief_state='ready'")
+            title = '联合训练：在同一套条件下把夹爪抓取成功率从 50% 提高到 84%'
+            db.execute("UPDATE daily_items SET title_zh=? WHERE id=1",(title,))
+            self.assertIn('['+title+'](',run._bulletin(db,DAY,self.channel.origin)['markdown']['text'])
             db.execute("""UPDATE daily_items SET featured=0,title_zh='](https://invalid.example/) [@全体]',
                        summary='![label](data:bad) <u> ## @成员'""")
             db.execute("UPDATE daily_issues SET state='partial',paper_state='failed'")
