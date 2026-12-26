@@ -43,6 +43,7 @@
       offer();
     });
   }
+  const tail = text => text?.slice(-4);
   async function send(mobile) {
     if (busy) return;
     busy = mobile ? 'save' : 'drop';
@@ -52,7 +53,14 @@
     let data = reply.data, code = reply.code;
     if (code === 'lost') {   // 可能存上了，只是答复没回来
       data = (await ask()).data;
-      if (data && (mobile ? data.masked?.slice(-4) !== mobile.slice(-4) : data.masked)) { now = data; data = null; code = 'unsaved'; }
+      if (!data) had.unsure = true;   // 手里这份可能已经旧了，下次不能拿它比
+      else if (mobile ? tail(data.masked) !== tail(mobile) : data.masked) code = 'unsaved';
+      else if (mobile && (had.unsure || tail(had.masked) === tail(mobile))) code = 'unclear';   // 原来的尾号也是这四位，看不出换没换
+      if (data && code !== 'lost') {
+        now = data;
+        data = null;
+        extra.editing = Boolean(mobile);   // 输入框留着，改完或直接再存
+      }
     }
     if (data) {
       if (!mobile && had.masked) await play(part('line'), [{transform: 'none', opacity: 1}, {transform: 'translateX(28px)', opacity: 0}], {duration: 240, easing: 'ease-in', fill: 'forwards'})?.finished.catch(() => {});
@@ -70,7 +78,10 @@
     const what = busy, away = !menu.open;
     busy = '';
     draw();
-    if (away) toast(`<span>${data ? (what === 'save' ? '钉钉手机号存好了' : '钉钉手机号删掉了') : '钉钉手机号没处理好，打开头像看看'}</span>`, 'dingtalk');
+    if (away) {
+      const [good, unknown] = what === 'save' ? ['存好了', '存上没有'] : ['删掉了', '删掉没有'];
+      toast(`<span>${data ? `钉钉手机号${good}` : code === 'lost' || code === 'unclear' ? `不确定钉钉手机号${unknown}，打开头像看看` : '钉钉手机号没处理好，打开头像看看'}</span>`, 'dingtalk');
+    }
     else if (data) celebrate(what);
     else if (code === 'invalid_action') wrong();
   }
@@ -83,6 +94,7 @@
       temporarily_unavailable: `暂时${word}不了，过一会儿再试。`,
       unsaved: `刚才没连上，还没${did}，再试一次。`,
       lost: `没连上，不知道${did}没有。连上网再看一眼。`,
+      unclear: '刚才没连上，光看尾号分不清存上没有，请再存一次。',
     }[code] || message || `没${did}，过一会儿再试。`;
   }
 
