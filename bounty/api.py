@@ -774,7 +774,12 @@ def doc_show(doc_id):
         if not doc:
             abort(404, description='这篇资料不存在，或者没有开放给你。')
         about = tidy.of(db, doc, g.user['id'])
-        return ok(dict(doc=dict(docs_json(db, [doc], True)[0], latest=doc['latest'], shelved=bool(doc['shelved_at']), guide=about['guide'], pages=about['pages']), revs=library.history(db, doc_id)))
+        entry = dict(docs_json(db,[doc],True)[0], latest=doc['latest'], shelved=bool(doc['shelved_at']),
+                     guide=about['guide'], pages=about['pages'])
+        if doc['daily_item_id'] is not None and doc['latest']==doc['rev']:
+            from . import daily_library
+            entry['reading'] = daily_library.data(db,doc)
+        return ok(dict(doc=entry,revs=library.history(db,doc_id)))
 
 
 def doc_receipt(doc_id, status=200, **more):

@@ -348,6 +348,7 @@ def choose(path, user_id, ids, how):
             doc = library.get(db, doc_id, user_id)
             if not doc:
                 raise InvalidAction('这篇资料不存在，或者没有开放给你。')
+            library.editable(doc)
             doc_id = doc['source_id'] or doc_id
             if doc['task_id'] or _secret(db, doc_id):
                 raise InvalidAction(f'「{doc["name"]}」跟着任务走，不整理。')

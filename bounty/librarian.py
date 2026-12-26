@@ -171,12 +171,38 @@ def _here(db):
     db.execute("INSERT INTO meta (key,value) VALUES ('librarian_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (now(),))
 
 
+STATUS = re.compile(r'进度|项目现状|进展|做到哪|完成了没|已(?:经)?(?:做|实现|采用|完成|用)|'
+                    r'谁负责|上线|落地了|任务状态|截止|验收|(?:项目|团队|我们|课题).{0,18}(?:现在|用了|用的|采用|用什么|目前|现状|做了)|'
+                    r'\b(?:status|progress|deadline|deployed|shipped)\b', re.I)
+RESEARCH = re.compile(r'论文|文献|简读|精读|相关工作|这篇|数据集|算法|基线|训练方法|方法|对比实验|'
+                      r'\b(?:arxiv|papers?|methods?|algorithms?|baselines?|related work|datasets?)\b', re.I)
+
+
+def _readings(row):
+    """按提问者的原话决定，工具改写的查询不能把进度问题改成查论文。"""
+    question = row['question']
+    return not STATUS.search(question) and (row['project']==library.DAILY_SHELF or bool(RESEARCH.search(question)))
+
+
+def _reports(db, refs):
+    docs = [n for kind,n in refs if kind=='doc']
+    found = set()
+    for i in range(0,len(docs),500):
+        part = docs[i:i+500]
+        found.update(('doc',r[0]) for r in db.execute(
+            f"SELECT id FROM docs WHERE daily_item_id IS NOT NULL AND id IN ({','.join('?'*len(part))})",part))
+    return found
+
+
 def _before(db, row):
     """同一串里前几问，只带提问的人在网页上也看得到、用到的内容现在也都看得到的：([{question, answer}], 它们用到过的全部)。"""
     top = row['thread_id']
     rows = [old for old in _threads(db, row['user_id'], [top])[top] if old['id'] < row['id'] and old['answered_at']] if top else []
     clear = _open(db, row['user_id'], rows)
     rows = [old for old in rows if old['id'] in clear][-EARLIER:]
+    if rows and not _readings(row):
+        reports = _reports(db, set().union(*map(_used, rows)))
+        rows = [old for old in rows if not (_used(old) & reports)]
     refs = set().union(*map(_used, rows))
     return [dict(question=old['question'], answer=old['answer']) for old in rows], vault.seen(db, row['user_id'], refs)
 
@@ -197,7 +223,7 @@ def next_ask(path):
         history = [dict(say='', refs=sorted(refs), context=True)] if refs else []
         db.execute('UPDATE asks SET taken_at=?,tries=tries+1,rounds=0,trail=? WHERE id=?', (now(), json.dumps(history), row['id']))
         rooms = vault.rooms(db, row['user_id'])
-    return dict(id=row['id'], turn=row['tries'] + 1, question=row['question'], project=row['project'], rooms=rooms, before=before, today=now()[:10])
+    return dict(id=row['id'], turn=row['tries'] + 1, question=row['question'], project=row['project'], rooms=rooms, before=before, today=now()[:10], readings=_readings(row))
 
 
 def _taken(db, ask_id, turn=None):
@@ -250,6 +276,10 @@ def answer(path, ask_id, text, model='', turn=None):
             return dict(id=ask_id, answered=False, again=True)
         # 上文和提示只参与权限复查。后来真正读到同一份时，本轮仍可引用它。
         citable = {tuple(ref) for step in json.loads(row['trail']) if not step.get('context') for ref in step['refs']}
+        reports = _reports(db, refs)
+        if reports and not _readings(row):
+            # Older workers can return unlabelled suggestions from a previous mirror. Do not pass such an answer off as project evidence.
+            text, citable = '没有能核对的项目资料，我无法确认。论文解读不代表项目现状。', set()
         used = []
 
         def check(found):
@@ -259,11 +289,14 @@ def answer(path, ask_id, text, model='', turn=None):
                 ref = (KINDS[kind], int(part[2])) if len(part[2]) <= 9 else None
                 if ref in citable:
                     used.append(ref)
-                    shown.append(f'[{label(ref)}]')
+                    note = f'（论文解读，{library.DAILY_LABEL}，不代表项目现状）' if ref in reports else ''
+                    shown.append(f'[{label(ref)}]'+note)
                 else:
                     shown.append('（出处对不上）')
             return ''.join(dict.fromkeys(shown))
         text, cited = CITED.subn(check, text)
+        if not cited and citable & reports:
+            text = '未标明论文解读的出处，我无法确认。'
         if cited and not used:   # 所有出处都对不上，不能留下像是已证实的结论。
             partial = '这次只查了全员能看的内容。'
             text = '没有能核对的出处，我无法确认。（出处对不上）' + ('\n\n' + partial if text.endswith(partial) else '')

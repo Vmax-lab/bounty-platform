@@ -68,6 +68,7 @@ RULES = '''你是这个团队的图书管理员，回答大家关于项目的问
 3. 搜不到就换说法，或者用 ls 看这个项目都有什么。要找一个确切的字眼（型号、编号、报错），或者问哪几份写到了它，用 grep。问哪些还在做、谁负责、什么时候到期，用 table 按属性筛。问题简单时查一两次就答，不用查满。
 
 怎么答：
+- 「论文解读」是实验室早报的模型整理，未经人工核对。引用时写明是论文解读，不得把论文的结果当作团队进展。
 - 只写原文支持的内容。每条结论后原样抄录结果行首的方括号出处，保留种类和编号，每份单独一对方括号。正文里提到的编号、问题里的编号和例子都不能直接当出处。
 - 标着「原文」的已经拆成了几篇，出处写拆出来的那篇；只有原文里才有的，才写原文。
 - 问资料是否存在或已经上传，先查当前可见目录并读同项目的资料正文。读到了就引用该资料，不能因旧计划写着待上传、任务未完成或前次回答没找到就说未上传。读到部分材料不能证明已经齐全，读到摘录也不能证明附件原件可下载。
@@ -156,7 +157,7 @@ class Item(dict):
 
 class Shelf:
     """几个房间里能查的东西。files 是附件原件，只列名字。"""
-    def __init__(self, root, rooms):
+    def __init__(self, root, rooms, *, readings=False):
         self.root, self.rooms, self.items, self.files, self.at = Path(root), list(rooms), [], [], {}
         self._names = self._graph = None
         for room in self.rooms:
@@ -170,7 +171,10 @@ class Shelf:
                 if not isinstance(meta, dict) or not isinstance(meta.get('id'), int) or any(part.startswith('.') or not part for part in parts):
                     continue
                 kind, text = meta.get('kind'), lambda key: ' '.join(str(meta.get(key) or '').split())
-                item = Item(ref=(kind, meta['id']), title=text('name') or Path(path).stem, project=text('project'), where='/'.join(parts[1:-1]) if kind == 'doc' else '',
+                daily = kind == 'doc' and meta.get('daily') is True
+                if daily and not readings:  # 筛在小库全文、链接、向量和五种工具共用的目录之前。
+                    continue
+                item = Item(daily=daily, ref=(kind, meta['id']), title=text('name') or Path(path).stem, project=text('project'), where='/'.join(parts[1:-1]) if kind == 'doc' else '',
                             path=path, room=room, home=home, at=text('at'), who=text('who'), stamp=f"{meta.get('ver')}/{text('at')}/{len(text('name'))}",
                             raw=bool(meta.get('raw')), made=bool(meta.get('made')), source=meta.get('source') if type(meta.get('source')) is int else None,
                             guide=str(meta['guide']).strip() if meta.get('guide') else '')
@@ -619,7 +623,7 @@ class Index:
 
     def turn(self):
         """算一批，返回还剩没剩。向量模型出错由 meaning.codes 抛出来。"""
-        shelf = Shelf(self.root, self.rooms())
+        shelf = Shelf(self.root, self.rooms(), readings=True)
         sense = Sense(shelf, write=True)
         try:
             return self._turn(shelf, sense)
@@ -678,7 +682,9 @@ class Index:
 
     def _join(self, shelf, sense, ready):
         """这几份算齐了，找和它们内容相近的。"""
-        codes = {room: sense.codes(room) for room in sense.dbs}
+        # 解读可以按意思找，不能由它们自动推断两个项目相关。
+        codes = {room: {ref: parts for ref, parts in sense.codes(room).items() if not shelf.at[ref]['daily']}
+                 for room in sense.dbs}
         for room, db in sense.dbs.items():
             around = {**codes.get(ALL, {}), **codes[room]}
             every = [(code, (ref, part)) for ref, parts in around.items() for part, code in parts]
@@ -811,7 +817,7 @@ def find(shelf, queries, project='', limit=8, only_beyond=False, meaning=None, *
 def related(shelf, project):
     """和它有关的项目：谁链到谁、正文里提到谁的名字、谁和谁说的是差不多的事，从大家写的内容里看出来，不用另外登记。
     返回 [(项目, 这边的几份, 那边的几份)]，来往多的在前。"""
-    items = [item for item in shelf.fine if item['project']]
+    items = [item for item in shelf.fine if item['project'] and not item['daily']]
     names = {item['project'].lower(): item['project'] for item in items}
     if project.lower() not in names or len(names) < 2:
         return []
@@ -1189,7 +1195,7 @@ def work():
     for line in sys.stdin.buffer:
         try:
             job = json.loads(line)
-            shelf = shelf or Shelf(root, opened)
+            shelf = shelf or Shelf(root, opened, readings=first.get('readings') is True)
             result = lookup(shelf, job)
         except Exception as error:   # 什么意外都只回一句，不让这一问停下
             result = dict(text=f'这一样没查成（{type(error).__name__}），换个写法再试。', refs=[], evidence=[], say='')
@@ -1198,7 +1204,8 @@ def work():
 
 class Child:
     """一个问题一个子进程。only 是真的：锁不上，有的房间没开。"""
-    def __init__(self, root, rooms):
+    def __init__(self, root, rooms, *, readings=False):
+        self.readings = readings is True
         self.root, self.rooms, self.process, self.only = str(Path(root).resolve()), list(rooms), None, False
         self._start()
 
@@ -1212,7 +1219,7 @@ class Child:
         keep = {key: os.environ[key] for key in ('LD_LIBRARY_PATH', 'SYSTEMROOT') if key in os.environ}   # 别的环境变量（令牌之类）不带进去
         self.process = subprocess.Popen([sys.executable, '-I', '-B', '-X', 'utf8', str(Path(__file__).resolve()), '--child'],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=keep, cwd='/')
-        hello = self._send(dict(root=self.root, rooms=self.rooms))
+        hello = self._send(dict(root=self.root, rooms=self.rooms, readings=self.readings))
         if not hello:
             self.close()
             raise OSError('查资料的子进程没有起来')

@@ -27,7 +27,7 @@ def settings(app):
         if (raw.get('enabled') is True and isinstance(days, list) and all(daily.valid_day(day) for day in days)
                 and isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{32,256}', token)):
             return dict(no_papers=set(days), writer_token=token, pages=raw.get('pages') is True,
-                        rehearsal_day=trial)
+                        rehearsal_day=trial,library_user_id=raw.get('library_user_id'))
     except (ValueError, OSError, AttributeError, RecursionError):
         pass
     return None
@@ -79,6 +79,9 @@ def install(app):
         while True:
             try:
                 busy = step(path, collector, config, channel)
+                if not config.get('rehearsal_day') and config.get('library_user_id'):
+                    from .daily_library import flush
+                    busy = flush(path,config['library_user_id']) or busy
             except Exception:
                 app.logger.warning('早报暂时无法更新，稍后继续。')
                 time.sleep(60)

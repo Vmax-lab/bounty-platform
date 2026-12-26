@@ -149,7 +149,7 @@ def _roots(db, name):
 
 
 def _docs(db, name):
-    return db.execute('SELECT id,shelved_at FROM docs WHERE task_id IS NULL AND project=? COLLATE NOCASE AND (closed=0 OR by_project=1)', (name,)).fetchall()
+    return db.execute('SELECT id,shelved_at FROM docs WHERE task_id IS NULL AND daily_item_id IS NULL AND project=? COLLATE NOCASE AND (closed=0 OR by_project=1)', (name,)).fetchall()
 
 
 def _count(roots, docs):
@@ -173,7 +173,7 @@ def _heads(db):
 def _others(db, user_id, name):
     """项目里有没有别人的任务或资料。"""
     return db.execute('''SELECT 1 FROM tasks WHERE parent_id IS NULL AND purged=0 AND owner_id<>:me AND project=:name COLLATE NOCASE
-        UNION ALL SELECT 1 FROM docs WHERE user_id<>:me AND project=:name COLLATE NOCASE LIMIT 1''', dict(me=user_id, name=name)).fetchone()
+        UNION ALL SELECT 1 FROM docs WHERE daily_item_id IS NULL AND user_id<>:me AND project=:name COLLATE NOCASE LIMIT 1''', dict(me=user_id, name=name)).fetchone()
 
 
 def claim(db, user_id, name):
@@ -236,7 +236,7 @@ def level(db, user_id, name, shut, viewers=None, was=None):
     heads = _heads(db)
     inside = ({user_id} | chosen | heads | _doers(db, name)) if shut else None
     loose = shut and db.execute('''SELECT 1 FROM tasks WHERE parent_id IS NULL AND private=0 AND project=:name COLLATE NOCASE
-        UNION ALL SELECT 1 FROM docs WHERE task_id IS NULL AND closed=0 AND project=:name COLLATE NOCASE''', dict(name=name)).fetchone()   # 退回旧版那阵子新写的，还没收进来
+        UNION ALL SELECT 1 FROM docs WHERE task_id IS NULL AND daily_item_id IS NULL AND closed=0 AND project=:name COLLATE NOCASE''', dict(name=name)).fetchone()   # 退回旧版那阵子新写的，还没收进来
     same = inside == before and not loose
     db.execute('INSERT INTO projects (name,private) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET private=excluded.private', (name, int(shut)))
     if shut:
@@ -370,7 +370,7 @@ def names(db, viewer):
         if row[0]:
             found[row[0]] = dict(tasks=row[1], docs=0)
     for row in library.outline(db, viewer):
-        if row['shelf']:
+        if row['shelf'] and not row['daily_item_id']:
             found.setdefault(row['shelf'], dict(tasks=0, docs=0))['docs'] += 1
     closed = set(shut(db, viewer))
     return [dict(name=name, private=name in closed, **found[name]) for name in sorted(found)]

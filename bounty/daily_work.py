@@ -234,7 +234,7 @@ def _check(row, phase, item):
                     score=clean['score'], brief_state='ready', tries=0, due=0)
     changes = dict(detail=encode(clean['detail']), detail_state='ready', body='', tries=0, due=0, requested_by=None, budget='')
     if row['stage']=='selected' and row['kind']!='news':
-        changes['library_state'] = 'pending'
+        changes.update(library_state='pending',library_due=0)
     return changes
 
 

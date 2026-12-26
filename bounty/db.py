@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS daily_items (
  title_zh TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL,
  score INTEGER, featured INTEGER NOT NULL DEFAULT 0, detail TEXT,
  stage TEXT NOT NULL DEFAULT 'legacy', grade TEXT NOT NULL DEFAULT '', review_order INTEGER NOT NULL DEFAULT 0,
- assessment TEXT NOT NULL DEFAULT '{}', brief_json TEXT, library_state TEXT NOT NULL DEFAULT '',
+ assessment TEXT NOT NULL DEFAULT '{}', brief_json TEXT, library_state TEXT NOT NULL DEFAULT '', library_due INTEGER NOT NULL DEFAULT 0,
  brief_state TEXT NOT NULL DEFAULT 'queued', detail_state TEXT NOT NULL DEFAULT 'idle',
  turn INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0,
  on_demand INTEGER NOT NULL DEFAULT 0, budget TEXT NOT NULL DEFAULT '',
@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS docs (
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL,
  updated_by INTEGER NOT NULL REFERENCES users(id),
+ daily_item_id INTEGER REFERENCES daily_items(id),
  shelved_at TEXT
 );
 CREATE TABLE IF NOT EXISTS doc_revs (
@@ -509,13 +510,14 @@ def initialize(path):
         db.executescript(SCHEMA)
         # Early pilot databases already have the four daily tables.
         for table, extra in (
+            ('docs', {'daily_item_id': 'INTEGER REFERENCES daily_items(id)'}),
             ('daily_issues', {'final_window': 'INTEGER NOT NULL DEFAULT 0',
                               'curated': 'INTEGER NOT NULL DEFAULT 0', 'rehearsal': 'INTEGER NOT NULL DEFAULT 0',
                               'rank_state': "TEXT NOT NULL DEFAULT 'idle'", 'rank_turn': 'INTEGER NOT NULL DEFAULT 0',
                               'rank_tries': 'INTEGER NOT NULL DEFAULT 0', 'rank_due': 'INTEGER NOT NULL DEFAULT 0'}),
             ('daily_items', {'stage': "TEXT NOT NULL DEFAULT 'legacy'", 'grade': "TEXT NOT NULL DEFAULT ''",
                              'review_order': 'INTEGER NOT NULL DEFAULT 0', 'assessment': "TEXT NOT NULL DEFAULT '{}'",
-                             'brief_json': 'TEXT', 'library_state': "TEXT NOT NULL DEFAULT ''",
+                             'brief_json': 'TEXT', 'library_due': 'INTEGER NOT NULL DEFAULT 0', 'library_state': "TEXT NOT NULL DEFAULT ''",
                              'on_demand': 'INTEGER NOT NULL DEFAULT 0', 'budget': "TEXT NOT NULL DEFAULT ''",
                              'abstract_zh': "TEXT NOT NULL DEFAULT ''", 'requested_day': "TEXT NOT NULL DEFAULT ''",
                              'requested_by': 'INTEGER REFERENCES users(id) ON DELETE SET NULL'}),
@@ -524,6 +526,8 @@ def initialize(path):
             for column, kind in extra.items():
                 if column not in existing:
                     db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS daily_report ON docs(daily_item_id) WHERE daily_item_id IS NOT NULL")
+        db.execute("CREATE INDEX IF NOT EXISTS daily_to_store ON daily_items(library_due) WHERE library_state='pending'")
         db.execute("CREATE INDEX IF NOT EXISTS daily_source_key ON daily_items(source_key,day)")
         db.execute("CREATE INDEX IF NOT EXISTS daily_stages ON daily_items(day,stage,kind,brief_state,due)")
         db.execute("""CREATE INDEX IF NOT EXISTS daily_material ON daily_items(day,due)

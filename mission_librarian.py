@@ -227,7 +227,7 @@ def look(child, wanted, meaning):
 def respond(item, call, root, url, model, think=False, budget=90000, meaning=None):
     """先和网站对一遍，刚收回去的就查不到；再起子进程、问模型、交回答。返回 (收下没有, 查了几轮)。"""
     mission_vault.mirror(call, root)
-    with mission_find.Child(root, item['rooms']) as child:
+    with mission_find.Child(root, item['rooms'], readings=item.get('readings') is True) as child:
         text, rounds = converse(item, call, child, url, model, think, budget, meaning)
         note = f'\n\n{mission_find.ONLY}' if child.only else ''
     answered = call('POST', f'/asks/{item["id"]}/answer', dict(turn=item['turn'], answer=text[:10000 - len(note)] + note, model=model))['data']['answered']
