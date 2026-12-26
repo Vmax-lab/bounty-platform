@@ -61,13 +61,15 @@ class Editor(Fixture):
         response = self.worker(path.removeprefix('/api/v1/'), body)
         return response.status_code, response.json
 
-    def test_live_mini_three_stages_stays_separate_from_member_content(self):
+    def test_live_mini_final_selection_stays_separate_from_member_content(self):
         from tests.test_daily_reading import review, QUOTE
+        from tests.test_daily_review import examined, verdict, begin_vote
         from bounty import daily_review
         daily.ingest(self.path,DAY,[paper(1)])
         self.editor.evidence = Mock()
         self.model.side_effect = [completion([dict(id=1,grade='值得看',reason='有新证据。')]),
-                                  completion([dict(id=1,grade='必看',reason='有强对照。')]),completion(review())]
+                                  completion([dict(id=1,grade='必看',reason='有强对照。')]),completion(examined()),
+                                  completion([verdict(1)]),completion(review())]
         for model in ('gpt-6-luna','gpt-6.2-sol'):
             self.assertEqual(self.editor.turn(),1)
             self.assertEqual(self.model.call_args.args[0]['model'],model)
@@ -80,6 +82,11 @@ class Editor(Fixture):
         self.assertEqual(self.editor.turn(),1)
         self.assertEqual(self.model.call_args.args[0]['model'],'gpt-6.2-sol')
         self.assertIn(QUOTE,str(self.model.call_args))
+        self.assertIsNone(self.editor.turn())
+        begin_vote(self.path)
+        self.assertEqual(self.editor.turn(),1)
+        self.assertNotIn('score',self.model.call_args.args[0]['messages'][1]['content'])
+        self.assertEqual(self.editor.turn(),1)
         self.assertEqual(self.card(1)['brief']['chart']['rows'][1]['value'],88)
         self.assertIsNone(self.editor.turn())
         self.assertFalse(self.actions.count('/responses'))

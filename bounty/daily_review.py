@@ -6,17 +6,19 @@ import time
 from . import daily, daily_digest
 from .daily_copy import _text
 from .daily_evidence import FAILURES, PROJECT, technical
+from .daily_sources import Backoff
 from .db import connect
 
-LIMITS = {'screen': 36, 'compare': 40, 'review': 1}
-PENDING = "stage IN ('screen','compare','review')"
+LIMITS = {'screen': 36, 'compare': 40, 'review': 1, 'decide': 120, 'edit': 1}
+PENDING = "stage IN ('screen','compare','review','decide','edit')"
 MATERIAL = "stage IN ('source','read')"
 
 
 def signals(item, day):
     comment = daily.plain(item.get('comment'),500)
     urls = list(item.get('code_urls') or []) + PROJECT.findall(comment+' '+(item.get('abstract') or ''))
-    return dict(comment=comment, code_urls=[u for url in urls[:4] if (u:=daily.public_url(url))],
+    growth = item.get('stars_per_day') if item.get('growth_basis')=='observed' else 0
+    return dict(growth=round(growth or 0,2),comment=comment, code_urls=[u for url in urls[:4] if (u:=daily.public_url(url))],
                 hf_upvotes=max(0,int(item.get('hf_upvotes') or 0)), signals=daily.plain(item.get('signals'),300),
                 recent=bool(item.get('recent')), replacement=bool(item.get('replacement')), first_seen=day)
 
@@ -36,7 +38,8 @@ def eligible(db, day, key, item):
     item['recent'], item['first_seen'] = True,start
     if old['stage']=='failed':
         return True
-    return (item['hf_upvotes']>prior.get('hf_upvotes',0)
+    return (item['growth']>=max(5,prior.get('growth',0)*1.5)
+            or item['hf_upvotes']>prior.get('hf_upvotes',0)
             or bool(set(item['code_urls'])-set(prior.get('code_urls',[])))
             or bool(item['signals'] and item['signals']!=prior.get('signals')))
 
@@ -71,6 +74,12 @@ def prepare(path, collector):
                 info['code_urls'] = item['code_urls']
             elif item['kind']=='github':
                 info['files'] = item['files']
+    except Backoff as pause:
+        # A public quota is not a missing article. Defer once for the actual retry window.
+        if row['tries']<1:
+            stage, delay, tries = row['stage'],int(time.time()+min(3600,max(60,pause.args[0])))+1,1
+        else:
+            stage, info['reason'] = 'failed','原始来源持续限流，暂时不能核实。'
     except FAILURES:
         if row['tries']<1:
             stage, delay, tries = row['stage'], int(time.time())+60, 1
@@ -89,66 +98,117 @@ def prepare(path, collector):
 def inputs(row):
     public = json.loads(row['meta'])
     notes = json.loads(row['assessment'])
-    item = dict(id=row['id'], kind=row['kind'], title=row['original_title'], abstract=row['abstract'],
+    if row['stage']=='decide':
+        return daily_digest.ballot(row,notes)
+    item = dict(id=row['id'],kind=row['kind'],title=row['original_title'],abstract=row['abstract'],
                 tags=json.loads(row['tags']),**{k:v for k,v in public.items() if k!='sources'})
     for name in ('comment','code_urls','hf_upvotes','signals','files'):
         if name in notes:
             item[name] = notes[name]
-    if row['stage']=='review':
+    if row['stage'] in ('review','edit'):
         item['text'] = row['body']
+        if row['stage']=='edit':
+            item.update(review=notes['review'],grade=row['grade'],
+                        evidence_notes=[notes['strength'],notes['doubt']])
     elif row['stage']=='compare' and row['kind']!='paper':
         item['text'] = row['body'][:1600]
     return item
 
 
 def lease(db, now, ttl):
-    # Collect in parallel with screening. Do not fragment the final comparison into one-item groups.
-    first = db.execute(f"""SELECT day,stage,kind FROM daily_items i WHERE {PENDING} AND due<=?
-        AND brief_state='queued' AND (stage<>'compare' OR
-            NOT EXISTS(SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.kind=i.kind
-                       AND x.stage IN ('screen','source')) OR
-            (SELECT count(*) FROM daily_items x WHERE x.day=i.day AND x.kind=i.kind AND x.stage='compare'
-             AND x.brief_state='queued')>=40)
-        ORDER BY day DESC,stage='compare' DESC,stage='screen' DESC,review_order,id LIMIT 1""",(now,)).fetchone()
+    # Final comparison spans all kinds. Keep one lease per edition and leave time for the editors.
+    first = db.execute(f"""SELECT i.day,i.stage,i.kind FROM daily_items i JOIN daily_issues d ON d.day=i.day
+        WHERE {PENDING} AND i.due<=? AND i.brief_state='queued'
+        AND (stage<>'compare' OR NOT EXISTS(
+            SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.kind=i.kind AND x.stage IN ('screen','source')
+              AND (x.brief_state='writing' OR x.due<=?)) OR
+            (SELECT count(*) FROM daily_items x WHERE x.day=i.day AND x.kind=i.kind
+             AND x.stage='compare' AND x.brief_state='queued' AND x.due<=?)>=40)
+        AND (stage<>'decide' OR (d.final_window>0 AND NOT EXISTS(
+            SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.stage='decide' AND x.brief_state='writing')
+            AND (d.final_window=2 OR NOT EXISTS(SELECT 1 FROM daily_items x WHERE x.day=i.day
+             AND x.stage IN ('screen','compare','review','read','source')))))
+        ORDER BY i.day DESC,stage='edit' DESC,stage='decide' DESC,stage='compare' DESC,
+                 stage='screen' DESC,review_order,i.id LIMIT 1""",(now,now,now)).fetchone()
     if not first:
         return None
     day, phase, kind = first
-    rows = db.execute("""SELECT * FROM daily_items WHERE day=? AND stage=? AND kind=? AND brief_state='queued'
-                  AND due<=? ORDER BY review_order,id LIMIT ?""",(day,phase,kind,now,LIMITS[phase])).fetchall()
-    turn = max(r['turn'] for r in rows)+1
+    columns = 'id,kind,original_title,meta,turn,assessment,stage' if phase=='decide' else '*'
+    rows = db.execute(f"""SELECT {columns} FROM daily_items WHERE day=? AND stage=? AND (kind=? OR stage='decide')
+                  AND brief_state='queued' AND due<=? ORDER BY review_order,id LIMIT ?""",
+                      (day,phase,kind,now,LIMITS[phase]))
+    batch, size, turn = [], 0, 1
+    for row in rows:
+        item = inputs(row)
+        # Bound the API context even when authors or files have very long multilingual names.
+        size += len(daily.encode(item).encode())
+        if batch and size>195000:
+            break
+        batch.append(item)
+        turn = max(turn,row['turn']+1)
     db.executemany("""UPDATE daily_items SET turn=?,brief_state='writing',due=?,tries=tries+1 WHERE id=?""",
-                   [(turn,now+ttl,r['id']) for r in rows])
-    return dict(phase=phase,day=day,turn=turn,items=[inputs(r) for r in rows])
+                   [(turn,now+ttl,item['id']) for item in batch])
+    return dict(phase=phase,day=day,turn=turn,items=batch)
 
 
 def checked(row, phase, value, position):
     info = json.loads(row['assessment'])
-    updates = dict(tries=0,due=0,brief_state='queued')
-    if phase!='review':
+    changes = dict(tries=0,due=0,brief_state='queued')
+    if phase=='review':
+        info.update(daily_digest.examine(inputs(row),value['manuscript']))
+        if info['defect']!='无':
+            info['reason'] = info['doubt']['reason']
+            changes.update(stage='rejected',brief_state='rejected',body='')
+        else:
+            changes.update(stage='decide')
+    elif phase=='edit':
+        raw = dict(value['manuscript'],review=info['review'])
+        result = daily_digest.assess(inputs(row),raw,daily_digest.POLICY,verdict=row['grade'])
+        changes.update(stage='selected',brief_state='ready',title_zh=result['title_zh'],tags=daily.encode(result['tags']),
+                       score=None,summary=result['summary'],brief_json=daily.encode(result['brief']),
+                       library_state='pending' if row['kind']!='news' else '')
+    else:
         grade = value.get('grade')
         if grade not in daily_digest.LEVELS:
             raise ValueError('请按约定的四档给出判断。')
-        info[phase] = dict(grade=grade, reason=_text(value.get('reason'),160,chinese=True))
+        if phase=='decide':
+            defect = value['defect']
+            if defect not in daily_digest.DEFECTS:
+                raise ValueError('终审未标注硬伤。')
+            if defect!='无':
+                grade = '不上'
+            info.update(defect=defect,reason=_text(value.get('reason'),160,chinese=True))
+            changes['grade'] = grade
+        info[phase] = dict(grade=grade,reason=_text(value.get('reason'),160,chinese=True))
         if grade in daily_digest.LEVELS[:2]:
-            updates.update(stage='rejected',brief_state='rejected',body='')
+            info['reason'] = info[phase]['reason']
+            changes.update(stage='rejected',brief_state='rejected',body='')
         else:
-            stage = ('compare' if phase=='screen' else 'read' if row['kind']=='paper' else 'review')
-            updates.update(stage=stage,review_order=(0 if grade=='必看' else 1000)+position)
-    else:
-        result = daily_digest.assess(inputs(row), value['manuscript'], daily_digest.POLICY)
-        info.update({k:v for k,v in result.items() if k in ('grade','review','reason','points')})
-        if 'brief' not in result:
-            updates.update(stage='rejected',brief_state='rejected',body='')
-        else:
-            updates.update(stage='selected',brief_state='ready',title_zh=result['title_zh'],tags=daily.encode(result['tags']),
-                           grade=result['grade'],score=result['points']*5,summary=result['summary'],
-                           brief_json=daily.encode(result['brief']),library_state='pending' if row['kind']!='news' else '')
-    updates['assessment'] = daily.encode(info)
-    return updates
+            next_stage = {'screen':'compare','compare':'read' if row['kind']=='paper' else 'review','decide':'edit'}
+            changes.update(stage=next_stage[phase],review_order=(0 if grade=='必看' else 1000000)+position)
+    changes['assessment'] = daily.encode(info)
+    return changes
+
+
+def group(db, records, turn, release, now):
+    """A partial or mixed edition must not replace a complete relative ranking."""
+    from .service import InvalidAction
+    ids = [v if release else v.get('id') if isinstance(v,dict) else None for v in records]
+    if any(type(n) is not int or not 0<n<2**63 for n in ids):
+        raise InvalidAction('终审条目编号不对。')
+    active = [r[0] for r in db.execute("""SELECT id FROM daily_items WHERE stage='decide' AND turn=?
+        AND brief_state='writing' AND due>? AND day=(SELECT day FROM daily_items WHERE id=?)""",(turn,now,ids[0]))]
+    if not active:
+        return False
+    if sorted(ids)!=sorted(active):
+        raise InvalidAction('请一次交回同一期待比较的全部条目。')
+    return True
 
 
 def finish(db, data, records, release, now, retry, update):
     from .service import InvalidAction
+    if data['phase']=='decide' and not group(db,records,data['turn'],release,now):
+        return dict(accepted=[])
     accepted, seen, days = [], set(), set()
     for pos,v in enumerate(records,1):
         n = v if release else v.get('id') if isinstance(v,dict) else None

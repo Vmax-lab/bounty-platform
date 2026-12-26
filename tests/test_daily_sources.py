@@ -32,14 +32,15 @@ class Feeds(Fixture):
         first = (heading + listing() + listing(2, 'Unrelated', 'Nouns', 'cs.CL')).encode()
         self.assertEqual(source.announcements(first, 'cs.AI', '2026-12-26', 0), (None, 0))
         batch, skip = source.announcements(first, 'cs.AI', DAY, 0)
-        self.assertEqual((skip, len(batch), batch[0]['authors']), (2, 1, ['Author A', 'Author B']))
+        self.assertEqual((skip, len(batch), batch[0]['authors']), (2, 2, ['Author A', 'Author B']))
+        self.assertEqual(batch[1]['title'],'Unrelated')  # fast judges content, not a keyword filter
         second = (heading + '<h3>Cross submissions</h3>' + listing() +
                   listing(3, 'Gaussian splatting', 'Novel views', 'cs.CV') +
                   '<h3>Replacement submissions</h3>' + listing(4)).encode()
         cross, skip = source.announcements(second, 'cs.AI', DAY, skip)
         self.assertEqual(skip, 0)
         ids = self.legacy(DAY, batch + cross + [dict(paper(), url=paper()['url'] + 'v2')])
-        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(ids), 3)
         self.assertIn('高斯泼溅', self.card(ids[-1])['tags'])
         self.assertFalse(self.legacy('2026-12-26', batch))
         with self.assertRaises(ValueError):
@@ -275,13 +276,18 @@ class Publication(Fixture):
         self.fail('collector never became idle')
 
     def submit_all(self):
-        # r6: a title must not be visible before the five-part review is complete.
-        for _ in range(12):
+        from tests.test_daily_review import examined, verdict
+        # Titles stay private until a group verdict and an evidence-backed short report.
+        for _ in range(40):
             self.collect()
             job = work.next_one(self.path)
             if not job:
                 return
             if job['phase']=='review':
+                payload = [dict(id=job['items'][0]['id'],manuscript=examined())]
+            elif job['phase']=='decide':
+                payload = [verdict(r['id']) for r in job['items']]
+            elif job['phase']=='edit':
                 row = job['items'][0]
                 item = review(row['kind'])
                 if row['kind']=='paper':

@@ -19,6 +19,21 @@ def prepare(item):
     item.update(text=QUOTE+' '+item['abstract'],files=['src/'])
 
 
+
+def examined(score=3, defect='无'):
+    return dict(defect=defect,review=review(score=score)['review'],
+                strength=dict(quote=QUOTE,reason='实测联合训练的成功率。'),
+                doubt=dict(quote=QUOTE,reason='只测了一个场景，代码没核实。'))
+
+
+def verdict(n,grade='必看'):
+    return dict(id=n,grade=grade,defect='无',reason='可改变训练选择。')
+
+
+def begin_vote(path, day=DAY):
+    daily_run.publish_reviewed(path,day,at(),at(),{'feed/paper/test':dict(state='ready')},False,False)
+
+
 def article(path, n=1, day=DAY):
     """Run the same three leased stages as the mini."""
     daily.ingest(path,day,[paper(n)])
@@ -32,7 +47,10 @@ def article(path, n=1, day=DAY):
     job = daily_work.next_one(path)
     assert job['phase']=='review'
     number = job['items'][0]['id']
-    send(path,job,[dict(id=number,manuscript=review())])
+    send(path,job,[dict(id=number,manuscript=examined())])
+    begin_vote(path,day)
+    send(path,daily_work.next_one(path),[verdict(number)])
+    send(path,daily_work.next_one(path),[dict(id=number,manuscript=review())])
     return number
 
 
@@ -86,6 +104,17 @@ class Publication(Fixture):
         raw = review()
         with self.assertRaises(InvalidAction):
             send(self.path,job,[dict(id=1,manuscript={})])
+        self.assertEqual(self.post('/daily/item/1/detail').status_code,404)
+        send(self.path,job,[dict(id=1,manuscript=examined(score=1))])
+        self.assertIsNone(daily_work.next_one(self.path))
+        begin_vote(self.path)
+        vote = daily_work.next_one(self.path)
+        self.assertEqual(vote['phase'],'decide')
+        self.assertNotIn('score',str(vote))
+        self.assertNotIn('grade',str(vote))
+        send(self.path,vote,[verdict(1)])
+        job = daily_work.next_one(self.path)
+        self.assertEqual(job['phase'],'edit')
         self.assertEqual(self.post('/daily/item/1/detail').status_code,404)
         raw['chart']['rows'][1]['value'] = 91
         self.assertEqual(send(self.path,job,[dict(id=1,manuscript=raw)]),[1])
@@ -145,3 +174,52 @@ class Publication(Fixture):
         job = daily_work.next_one(self.path)
         self.assertIn('Accepted',job['items'][0]['comment'])
         self.assertEqual(job['items'][0]['code_urls'],['https://github.com/example/demo'])
+
+    def test_veto_needs_evidence_and_final_order_is_atomic(self):
+        daily.ingest(self.path,DAY,[paper(n) for n in (1,2,3,4)])
+        for _ in range(2):
+            job = daily_work.next_one(self.path)
+            send(self.path,job,compare(job))
+        fake = Mock()
+        fake.evidence.side_effect = prepare
+        for _ in range(4):
+            self.assertTrue(daily_review.prepare(self.path,fake))
+        begin_vote(self.path)
+        for idx in range(4):
+            job = daily_work.next_one(self.path)
+            self.assertEqual(job['phase'],'review')
+            item = examined(score=4,defect='对比不公' if idx==0 else '无')
+            if idx==0:
+                wrong = dict(item,doubt=dict(quote='Imaginary result.',reason='这个实验不公平。'))
+                with self.assertRaises(InvalidAction):
+                    send(self.path,job,[dict(id=1,manuscript=wrong)])
+            send(self.path,job,[dict(id=idx+1,manuscript=item)])
+        vote = daily_work.next_one(self.path)
+        self.assertEqual([r['id'] for r in vote['items']],[2,3,4])
+        with self.assertRaises(InvalidAction):
+            send(self.path,vote,[verdict(2)])
+        self.assertIsNone(daily_work.next_one(self.path))
+        send(self.path,vote,[verdict(4),verdict(2),verdict(3,'一般')])
+        for n in (4,2):
+            job = daily_work.next_one(self.path)
+            self.assertEqual(job['items'][0]['id'],n)
+            send(self.path,job,[dict(id=n,manuscript=review())])
+        with connect(self.path) as db:
+            self.assertEqual([e['id'] for e in daily.edition(db,1,DAY)['entries']],[4,2])
+            self.assertIn('对比不公',db.execute('SELECT assessment FROM daily_items WHERE id=1').fetchone()[0])
+        self.assertIsNone(daily_work.next_one(self.path))
+
+    def test_recent_project_growth_and_quota_backoff(self):
+        source = dict(kind='github',title='Robotics',abstract='Robot training',stars=800,stars_per_day=6,
+                      growth_basis='observed',source='GitHub',url='https://github.com/example/robot')
+        daily.ingest(self.path,DAY,[source])
+        collector = Mock()
+        collector.evidence.side_effect = daily_sources.Backoff(300)
+        self.assertTrue(daily_review.prepare(self.path,collector))
+        self.assertFalse(daily_review.prepare(self.path,collector))
+        with connect(self.path,write=True) as db:
+            row = db.execute("SELECT tries,stage,brief_state FROM daily_items").fetchone()
+            self.assertEqual(tuple(row),(1,'source','queued'))
+            db.execute("UPDATE daily_items SET stage='rejected',brief_state='rejected'")
+        self.assertFalse(daily.ingest(self.path,'2026-12-26',[source]))
+        self.assertTrue(daily.ingest(self.path,'2026-12-26',[dict(source,stars_per_day=20)]))

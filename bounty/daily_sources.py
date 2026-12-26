@@ -103,7 +103,7 @@ def as_text(html, limit):
 
 
 class _Announcements(HTMLParser):
-    """Read /list/<category>/new, including cross-lists but excluding replacement sections."""
+    """Read /list/<category>/new, keep cross-lists and recent revisions that add a real signal."""
     def __init__(self, category):
         super().__init__()
         self.category, self.rows, self.day = category, [], None
@@ -149,7 +149,7 @@ class _Announcements(HTMLParser):
         elif tag == 'dd':
             self.count += 1
             comment = ' '.join(self.data.get('comments',[]))[:500]
-            added = re.search(r'accept(?:ed)? (?:at|to)|oral|spotlight|code (?:now |is )?(?:public|available|released)',comment,re.I)
+            added = re.search(r'\b(?:accept(?:ed)? (?:at|to)|oral|spotlight|code (?:now |is )?(?:public|available|released))\b',comment,re.I)
             if self.replacements and not added:
                 return
             number = self.data.get('id')
@@ -159,8 +159,10 @@ class _Announcements(HTMLParser):
                 raise ValueError('arXiv listing format')
             abstract = text('abstract')
             tags = _tags(title + ' ' + abstract, self.category == 'cs.RO' or 'cs.RO' in text('subjects'))
-            if not tags and self.category in ('cs.CV','cs.GR','cs.LG','cs.CL','cs.MM'):
-                tags = [{'cs.CV':'视觉','cs.GR':'图形学','cs.MM':'多模态','cs.CL':'自然语言处理'}.get(self.category,'机器学习')]
+            # Keywords are useful labels, never an admission gate for a new announcement.
+            if not tags and self.category in ARXIV:
+                tags = [{'cs.CV':'视觉','cs.GR':'图形学','cs.MM':'多模态','cs.CL':'自然语言处理',
+                         'cs.AI':'人工智能','cs.HC':'人机交互','eess.IV':'图像视频'}.get(self.category,'机器学习')]
             if tags:
                 authors = text('authors').removeprefix('Authors:').split(',')
                 self.rows.append(dict(kind='paper', title=title, abstract=abstract, tags=tags, source='arXiv',
@@ -470,11 +472,13 @@ class Collector:
     def projects(self, topic, now, stars):
         if topic not in TOPICS:
             raise ValueError('unknown topic')
-        start = (now - timedelta(days=30)).date().isoformat()
+        start = (now - timedelta(days=14)).date().isoformat()
         q = f'topic:{topic} created:>={start} archived:false fork:false stars:>=3'
         params = urlencode(dict(q=q, sort='stars', order='desc', per_page=100))
         data = self._read('api.github.com', '/search/repositories?' + params)
-        return repositories(data, now, stars)
+        rows, observations = repositories(data, now, stars)
+        # Readme + tree use separate public API slots. Prioritise fast growth, not a fixed top N.
+        return [r for r in rows if r['stars_per_day']>=5], observations
 
     def headlines(self, source, now):
         if source == 'HF Papers' or source.startswith('HF-'):

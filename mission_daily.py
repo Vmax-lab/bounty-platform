@@ -14,10 +14,10 @@ from urllib.parse import urlsplit
 
 from bounty import daily_digest, daily_review
 from bounty.daily_evidence import Evidence
-from mission_daily_judge import compare, evaluate
+from mission_daily_judge import compare, compose_brief, decide, referee
 from bounty.daily_copy import BASES, BATCH, RANK_LIMIT, SECTIONS, validate
 from mission_daily_paper import compose, write_json
-from mission_daily_pool import Budget, Gate, PRICES, Pool, Unavailable, encode, openai, private_json
+from mission_daily_pool import Budget, Gate, PRICES, Pool, Unavailable, amount, encode, openai, private_json
 from mission_daily_schema import STRING, array, enum, obj, strict
 
 SYSTEM = """给研究三维重建、高斯泼溅、数字人和服装、具身智能、机器人操作、VLA、世界模型的读者写中文早报。
@@ -217,19 +217,30 @@ class Editor(Writer):
                       paper=f"{requested}/{first['id']}" if article else '')
         folder = self.drafts / f"{day}-{phase}-{first['id']}-{job['turn']}-{time.time_ns()}"
         done, failed, stopped = [], False, ''
+        full_cap = self.pool.limits['issue']
+        # Leave room for the joint vote and first edits even on unusually busy mornings.
+        if phase in ('screen','compare','review'):
+            self.pool.limits['issue'] -= min(full_cap//6,amount(1.20))
         try:
             if phase in ('screen','compare'):
                 if phase=='compare' and first['kind']=='paper':
                     self.evidence.bibliography(rows,day)
                 done = compare(self.pool,rows,budget,folder,daily_digest.POLICY,coarse=phase=='screen')
             elif phase=='review':
-                done = [evaluate(self.pool,first,budget,folder,daily_digest.POLICY,manuscript=True)]
+                done = [referee(self.pool,first,budget,folder,daily_digest.POLICY)]
+            elif phase=='decide':
+                folder.mkdir(mode=0o700,exist_ok=True)
+                done = decide(self.pool,rows,budget,folder,daily_digest.POLICY)
+            elif phase=='edit':
+                done = [compose_brief(self.pool,first,budget,folder,daily_digest.POLICY)]
             else:
                 self.batch(phase, rows, budget, folder, done)
         except Budget as error:
             stopped = str(error)
         except ERRORS:
             failed = True
+        finally:
+            self.pool.limits['issue'] = full_cap
         completed = {item['id'] for item in done}
         pending = [r['id'] for r in rows if r['id'] not in completed]
         # A lost reply must not replay a write. Leases expire on the server.

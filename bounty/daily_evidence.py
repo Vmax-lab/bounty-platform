@@ -98,7 +98,8 @@ class Evidence:
             row['text'] += '\nRoot:\n'+'\n'.join(row['files'])
         elif row['kind']=='news' and technical(row):
             url = urlsplit(row['url'])
-            if not re.fullmatch(r'/[A-Za-z0-9/_~-]+',url.path) or url.path.startswith('//'):
+            if (not re.fullmatch(r'/[A-Za-z0-9/._~-]+',url.path) or url.path.startswith('//')
+                    or {'.','..'}.intersection(url.path.split('/'))):
                 raise ValueError()
             raw = self.read(url.hostname,url.path,2_500_000)
             row['text'] = as_text(raw.decode('utf-8','replace'),24000)

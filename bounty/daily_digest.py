@@ -205,3 +205,32 @@ def packet(row, review, *, old=None):
     if old:
         out['published'] = dict(title=old['title_zh'],**old['brief']['cells'][0])
     return out
+
+
+DEFECTS = ('无','结论缺证','对比不公','数据泄漏','夸大')
+
+
+def examine(row, raw):
+    """Confirm the basis of a veto or a recommendation against this article, before the group vote."""
+    review, omitted, source, numbers = check_review(row,raw)
+    defect = raw['defect']
+    if defect not in DEFECTS:
+        raise ValueError('请指出具体硬伤，没有确切证据就填无。')
+    notes = {}
+    for key in ('strength','doubt'):
+        item = raw[key]
+        text = _sentence(item['reason'],120,numbers)
+        quote = _quote(item['quote'],source,512)
+        if (key=='strength' or defect!='无') and not quote:
+            raise ValueError('入选证据和否决依据都要来自原文。')
+        _grounded(text,_numbers(quote))
+        notes[key] = dict(reason=text,quote=quote)
+    return dict(review=review,defect=defect,unverified=omitted,**notes)
+
+
+def ballot(row, audit):
+    """Only text and checked evidence. Neither earlier grades nor investigators are voting signals."""
+    return dict(id=row['id'],kind=row['kind'],title=row['original_title'],
+                problem=audit['review'][0]['reason'][:100],method=audit['review'][1]['reason'][:100],
+                test=audit['strength']['reason'],evidence=audit['strength']['quote'][:320],
+                concern=audit['doubt']['reason'],caveat=audit['doubt']['quote'][:200])

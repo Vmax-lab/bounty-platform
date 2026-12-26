@@ -260,12 +260,15 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
         notes.append('部分原文未取得或简读未通过核对。')
     state = ('published' if done else 'partial') if early or send else 'writing' if stats['n'] else 'waiting'
     notice = ''.join(notes)
-    values = (state,paper_state,notice,complete_sources)
-    if row and not send and values==(row['state'],row['paper_state'],row['notice'],row['sources_ready']):
+    # The final vote waits for the whole intake, unless the deadline needs its last eight minutes.
+    grouped = checked and all(f['state'] in ('ready','failed') for f in feeds.values())
+    window = 2 if at>=cutoff-timedelta(minutes=8) else int(grouped or (bool(trial) and checked))
+    values = (state,paper_state,notice,complete_sources,window)
+    if row and not send and values==(row['state'],row['paper_state'],row['notice'],row['sources_ready'],row['final_window']):
         return
     with connect(path,write=True) as db:
         db.execute('INSERT OR IGNORE INTO daily_issues(day,curated,rehearsal) VALUES(?,1,?)',(day,bool(trial)))
-        db.execute("""UPDATE daily_issues SET state=?,paper_state=?,notice=?,sources_ready=?,selected=?
+        db.execute("""UPDATE daily_issues SET state=?,paper_state=?,notice=?,sources_ready=?,final_window=?,selected=?
                       WHERE day=?""",(*values,done,day))
         if send:
             db.execute("""UPDATE daily_issues SET published_at=?,push=CASE WHEN rehearsal=0 AND ? THEN 'queued' ELSE 'off' END

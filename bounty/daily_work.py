@@ -106,7 +106,8 @@ def _cancel_pending(db, where, args, budget=''):
     db.execute(f"""UPDATE daily_items SET detail_state='failed',requested_by=NULL,
             due=CASE WHEN brief_state='ready' THEN 0 ELSE due END,
             tries=CASE WHEN brief_state='ready' THEN 0 ELSE tries END,
-            body='',material='pending',budget=?
+            body=CASE WHEN stage='selected' THEN body ELSE '' END,
+            material=CASE WHEN stage='selected' THEN material ELSE 'pending' END,budget=?
             WHERE detail_state IN ('queued','fetching') AND {where}""", (budget,*args))
 
 
@@ -119,7 +120,9 @@ def _retry(db, row, phase, now, transient=False, budget=''):
             info = json.loads(row['assessment'])
             info['reason'] = '写作预算不足。' if budget else '未能完成审稿。'
             updates.update(stage='failed',assessment=encode(info))
-        updates.update(tries=0, body='', material='pending', budget=budget, requested_by=None)
+        updates.update(tries=0,budget=budget,requested_by=None)
+        if row['stage']!='selected':
+            updates.update(body='',material='pending')
         if budget=='demand' and phase=='detail' and row['requested_day']==daily.today():
             db.execute("INSERT OR REPLACE INTO daily_sources(name,value) VALUES('demand_stop',?)",
                        (row['requested_day'],))

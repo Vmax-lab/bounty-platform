@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS daily_issues (
  day TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'waiting', paper_state TEXT NOT NULL DEFAULT 'waiting',
  notice TEXT NOT NULL DEFAULT '', published_at TEXT, selected INTEGER NOT NULL DEFAULT 0,
  sources_ready INTEGER NOT NULL DEFAULT 0,
- curated INTEGER NOT NULL DEFAULT 0, rehearsal INTEGER NOT NULL DEFAULT 0,
+ curated INTEGER NOT NULL DEFAULT 0, final_window INTEGER NOT NULL DEFAULT 0, rehearsal INTEGER NOT NULL DEFAULT 0,
  rank_state TEXT NOT NULL DEFAULT 'idle', rank_turn INTEGER NOT NULL DEFAULT 0,
  rank_tries INTEGER NOT NULL DEFAULT 0, rank_due INTEGER NOT NULL DEFAULT 0,
  push TEXT NOT NULL DEFAULT 'off', due INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0
@@ -509,7 +509,8 @@ def initialize(path):
         db.executescript(SCHEMA)
         # Early pilot databases already have the four daily tables.
         for table, extra in (
-            ('daily_issues', {'curated': 'INTEGER NOT NULL DEFAULT 0', 'rehearsal': 'INTEGER NOT NULL DEFAULT 0',
+            ('daily_issues', {'final_window': 'INTEGER NOT NULL DEFAULT 0',
+                              'curated': 'INTEGER NOT NULL DEFAULT 0', 'rehearsal': 'INTEGER NOT NULL DEFAULT 0',
                               'rank_state': "TEXT NOT NULL DEFAULT 'idle'", 'rank_turn': 'INTEGER NOT NULL DEFAULT 0',
                               'rank_tries': 'INTEGER NOT NULL DEFAULT 0', 'rank_due': 'INTEGER NOT NULL DEFAULT 0'}),
             ('daily_items', {'stage': "TEXT NOT NULL DEFAULT 'legacy'", 'grade': "TEXT NOT NULL DEFAULT ''",
@@ -523,6 +524,10 @@ def initialize(path):
             for column, kind in extra.items():
                 if column not in existing:
                     db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
+        db.execute("CREATE INDEX IF NOT EXISTS daily_source_key ON daily_items(source_key,day)")
+        db.execute("CREATE INDEX IF NOT EXISTS daily_stages ON daily_items(day,stage,kind,brief_state,due)")
+        db.execute("""CREATE INDEX IF NOT EXISTS daily_material ON daily_items(day,due)
+                      WHERE stage IN ('source','read')""")
         db.execute("""CREATE INDEX IF NOT EXISTS daily_active_requests ON daily_items(requested_by,requested_day)
                       WHERE detail_state IN ('queued','fetching','writing')""")
         db.execute("INSERT OR IGNORE INTO meta (key,value) VALUES ('site_id',lower(hex(randomblob(8))))")   # 存附件的机器凭它认这个库
