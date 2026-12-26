@@ -1,0 +1,74 @@
+{% from 'components/icon.html' import icon %}
+{# 一条早报的正文部件：简读的几格、流程图、对比图，和精读的段落、公式、图。全部按纯文字输出，画图的数字放进 data-plot 由脚本照着画。 #}
+{# 论文按论文的说法标，项目和资讯没有「论文」可声称 #}
+{% set origins = {'source': '原文事实', 'claim': '作者主张', 'experiment': '实验报告', 'inference': '合理推断', 'uncertain': '不确定的猜测'} %}
+{% macro origin(basis) %}{{ (daily_basis.get(basis) if daily.entry.kind == 'paper') or origins.get(basis) or '来历不明' }}{% endmacro %}
+{% macro mark(basis) %}{{ basis if basis in daily_basis or basis in origins else 'uncertain' }}{% endmacro %}
+
+{# 来历那一行：线的样子和文字说的是同一件事，有原句的能点开 #}
+{% macro from(basis, quote='', refs=[]) -%}
+{% for ref in refs or [] %}{% if daily_reference(ref.url) %}<a class="dl-ref" href="{{ ref.url }}" target="_blank" rel="noopener noreferrer">{{ ref.title }}{{ icon('out') }}</a>{% else %}<span class="dl-ref">{{ ref.title }}</span>{% endif %}{% endfor %}
+{% if quote %}<details class="dl-from"><summary>{{ origin(basis) }}<span>看原句{{ icon('down') }}</span></summary><q>{{ quote }}</q></details>{% else %}<p class="dl-from">{{ origin(basis) }}</p>{% endif %}
+{%- endmacro %}
+
+{% macro cell(one, extra='') -%}
+<section class="dl-cell b-{{ mark(one.basis) }} is-{{ one.key }}"><h2>{{ one.label }}</h2><p>{{ one.text }}</p>{{ from(one.basis, one.quote) }}{{ extra }}</section>
+{%- endmacro %}
+
+{# 流程：细线一步步走，到新的一步打个结，后面就是粗的彩色线 #}
+{% macro flow(steps, input='', output='', label='流程') -%}
+{% set at = namespace(past=false) %}
+<ol class="dl-flow{{ ' plain' if not steps|selectattr('new')|list }}" style="--n:{{ steps|length + (1 if input else 0) + (1 if output else 0) }}" aria-label="{{ label }}">
+  {% if input %}<li class="end in"><i></i><small>拿到</small><p>{{ input }}</p></li>{% endif %}
+  {% for step in steps %}<li class="{{ 'new' if step.new else 'step' }}{{ ' past' if at.past }}"><i>{% if step.new %}<svg viewBox="0 0 64 44" aria-hidden="true"><path d="M0 34H22C48 34 48 6 32 6S16 34 42 34H64"/></svg>{% else %}<b class="num">{{ loop.index }}</b>{% endif %}</i>{% if step.new %}<small>新的一步</small>{% set at.past = true %}{% endif %}<p>{{ step.text }}</p></li>{% endfor %}
+  {% if output %}<li class="end out{{ ' past' if at.past }}"><i></i><small>得到</small><p>{{ output }}</p></li>{% endif %}
+</ol>
+{%- endmacro %}
+
+{# 对比：每组一条带子，长短按原始数值，最好的那条上色。百分比数字够大时按满分一百画 #}
+{% macro versus(chart) -%}
+{% set values = chart.rows|map(attribute='value')|list %}{% set percent = chart.unit in ('%', '％') %}
+{% set low, high = [values|min, 0]|min, [values|max, 0]|max %}{% set high = 100 if percent and low >= 0 and 25 <= high <= 100 else high %}
+{% set span = (high - low) or 1 %}{% set zero = -low / span %}{% set best = (values|max) if chart.higher else (values|min) %}{% set tie = values|unique|list|length == 1 %}
+<div class="dl-vs{{ ' of100' if percent and high == 100 }}">
+  <p class="dl-vs-h"><b>{{ chart.label }}</b><span>{{ '越高越好' if chart.higher else '越低越好' }}</span></p>
+  <ol style="--o:{{ '%.4f'|format(zero) }}">{% for row in chart.rows %}<li class="{{ 'best' if row.value == best and not tie }}{{ ' minus' if row.value < 0 }}" style="--v:{{ '%.4f'|format((row.value|abs) / span) }};--z:{{ '%.4f'|format(([row.value, 0]|min - low) / span) }}"><span>{{ row.label }}</span><i class="dl-bar"><i></i></i><b class="num">{{ row.value|string|replace('-', '−') }}{% if chart.unit and chart.unit != '无' %}<small>{{ chart.unit }}</small>{% endif %}</b></li>{% endfor %}</ol>
+  {% set quotes = chart.rows|map(attribute='quote')|select|unique|list %}
+  {% if quotes %}<details class="dl-from"><summary>{{ origin(chart.basis or 'experiment') }}<span>看原句{{ icon('down') }}</span></summary>{% for quote in quotes %}<q>{{ quote }}</q>{% endfor %}</details>{% else %}<p class="dl-from">{{ origin(chart.basis or 'experiment') }}</p>{% endif %}
+</div>
+{%- endmacro %}
+
+{# 精读里的一张图：先给表格，脚本把它画出来后表格收起来 #}
+{% macro figure(b) -%}
+<figure class="dl-fig f-{{ b.kind }}{{ ' shown' if b.mode != 'paper' }}">
+  <figcaption><b>{{ b.title }}</b><span>{{ '示意，不是实测' if b.mode != 'paper' else '论文里的流程' if b.kind == 'flow' else '论文里的数据' }}</span></figcaption>
+  {% if b.kind == 'flow' %}{% set steps = [] %}{% for text in b.steps %}{% set _ = steps.append(dict(text=text, new=false)) %}{% endfor %}{{ flow(steps, label=b.title) }}
+  {% else %}
+  {% if b.series and b.series|length > 1 %}<ul class="dl-names">{% for one in b.series %}<li class="s{{ loop.index0 }}">{{ one.name }}</li>{% endfor %}</ul>{% endif %}
+  <div class="dl-plot" data-plot='{{ dict(kind=b.kind, title=b.title, x_label=b.x_label, y_label=b.y_label, series=b.series or [], fn=b.fn or '', x_min=b.x_min|default(0), x_max=b.x_max|default(1), sliders=b.sliders or [])|tojson }}' tabindex="-1"></div>
+  <p class="dl-axes"><span>横轴 {{ b.x_label }}</span><span>纵轴 {{ b.y_label }}</span></p>
+  {% for s in b.sliders or [] %}<label class="dl-slide"><span>{{ s.label }}</span><input type="range" name="{{ s.name }}" min="{{ s.min }}" max="{{ s.max }}" step="{{ s.step }}" value="{{ s.value }}"><output class="num">{{ s.value }}</output></label>{% endfor %}
+  {% if b.series %}<details class="dl-table" open><summary>看数值{{ icon('down') }}</summary><table><thead><tr>{% if b.series|length > 1 %}<th></th>{% endif %}<th>{{ b.x_label }}</th><th>{{ b.y_label }}</th></tr></thead><tbody>{% for one in b.series %}{% for x, y in one.points %}<tr>{% if b.series|length > 1 %}<th>{{ one.name }}</th>{% endif %}<td>{{ x }}</td><td>{{ y }}</td></tr>{% endfor %}{% endfor %}</tbody></table></details>{% endif %}
+  {% endif %}
+  {% if b.caption %}<p class="dl-cap">{{ b.caption }}</p>{% endif %}{% if b.quote %}<details class="dl-from"><summary>{{ '论文里的流程' if b.kind == 'flow' else '论文里的数据' }}<span>看原句{{ icon('down') }}</span></summary><q>{{ b.quote }}</q></details>{% endif %}
+</figure>
+{%- endmacro %}
+
+{% macro block(b) -%}
+{% if b.type == 'figure' %}{{ figure(b) }}
+{% elif b.type == 'formula' %}<div class="dl-say b-{{ mark(b.basis) }}"><div class="dl-math">{{ b.latex|daily_formula(true) }}</div>
+  <dl>{% for s in b.symbols %}<div><dt>{{ s.symbol|daily_formula }}</dt><dd>{{ s.meaning }}</dd></div>{% endfor %}</dl><p>{{ b.intuition }}</p>{{ from(b.basis, b.quote, b.refs) }}</div>
+{% else %}{% if b.heading %}<h4>{{ b.heading }}</h4>{% endif %}<div class="dl-say b-{{ mark(b.basis) }}"><p>{{ b.text }}</p>{{ from(b.basis, b.quote, b.refs) }}</div>{% endif %}
+{%- endmacro %}
+
+{# 精读。论文分四节、图文穿插；项目和资讯是几个短段落 #}
+{% macro deep(detail, material='full') -%}
+<header class="dl-deep-h"><h2 class="dl-flag">精读</h2>{% if detail.takeaway %}<p>{{ detail.takeaway }}</p>{% endif %}</header>
+{% if material == 'abstract' %}<p class="dl-note">{{ icon('info') }}只读到了摘要，没有读全文。要用里面的结论，请先看原文。</p>{% endif %}
+{% set long = detail.sections|selectattr('blocks')|list|length > 0 %}
+{% if long and detail.sections|length > 1 %}<nav class="dl-toc" aria-label="精读的几节">{% for part in detail.sections %}<a href="#part-{{ loop.index }}"><b class="num">{{ loop.index }}</b>{{ part.label }}</a>{% endfor %}</nav>{% endif %}
+{% for part in detail.sections %}<section class="dl-part" id="part-{{ loop.index }}"><h3>{% if long %}<b class="num">{{ loop.index }}</b>{% endif %}{{ part.label }}</h3>
+  <div>{% if part.blocks %}{% for b in part.blocks %}{{ block(b) }}{% endfor %}{% elif part.text == '文中没有' %}<p class="dl-gap">文中没有</p>{% else %}<div class="dl-say b-{{ mark(part.basis) }}"><p>{{ part.text }}</p>{{ from(part.basis, part.quote) }}</div>{% endif %}</div></section>{% endfor %}
+{% if detail.quick %}<div class="dl-quick">{% for one in detail.quick %}<section class="dl-cell b-{{ mark(one.basis) }}"><h3>{{ one.label }}</h3><p>{{ one.text }}</p>{{ from(one.basis, one.quote, one.refs) }}</section>{% endfor %}</div>{% endif %}
+{% if detail.omitted %}<p class="dl-gap">有 {{ detail.omitted }} 处没能核实，已去掉。</p>{% endif %}
+{%- endmacro %}

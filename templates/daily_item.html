@@ -1,0 +1,74 @@
+{% extends 'base.html' %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/ui.html' import csrf %}
+{% from 'components/daily.html' import paint, short_day, art, speed, ripple %}
+{% from 'components/daily_read.html' import cell, flow, versus, from, mark, deep with context %}
+{% set x = daily.entry %}{% set brief = x.brief %}
+{% set busy = x.detail_state in ('queued', 'fetching', 'writing') %}
+{% block title %}{{ x.title }} · 早报 · 結 YUI{% endblock %}
+{% block body_class %}page-daily{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='daily-plot.js') }}" defer></script><script src="{{ url_for('static', filename='daily.js') }}" defer></script>{% endblock %}
+{% block content %}
+{% set cells = brief.cells if brief else [] %}{% set one = cells|selectattr('key', 'equalto', 'one')|first %}
+{% set rest = cells|rejectattr('key', 'equalto', 'one')|list %}
+{# 流程和对比放在「为什么、卡在哪」后面，先知道问题再看做法 #}
+{% set before = rest|selectattr('key', 'in', ['why', 'problem', 'what'])|list if brief and (brief.flow or brief.chart or brief.chart_note) else [] %}
+{% set after = rest|rejectattr('key', 'in', before|map(attribute='key')|list)|list %}
+{% macro task() %}<a class="btn" href="{{ url_for('daily.task', item_id=x.id) }}">{{ icon('plus') }}转成任务</a>{% endmacro %}
+<article class="m daily dl-read" style="{{ paint(x) }}" data-read="{{ x.id }}" data-day="{{ x.day }}">
+  <header class="dl-cover"><div class="wrap">
+    <div class="dl-path"><a class="back" href="{{ url_for('daily.issue', day=x.day) }}">{{ icon('back') }}{{ short_day(x.day) }}早报</a><span class="dl-where" data-where></span></div>
+    {{ art(x) }}
+    <div class="dl-lede">
+      <p class="dl-kick">{% if x.grade == '必看' %}<em>必看</em>{% endif %}{% for tag in x.tags[:3] %}<span>{{ tag }}</span>{% endfor %}{{ speed(x) if x.kind == 'github' }}</p>
+      <h1>{{ x.title }}</h1>
+      {% if one or x.summary %}<p class="dl-one">{{ one.text if one else x.summary }}</p>{% endif %}
+      {% if one %}{{ from(one.basis, one.quote) }}{% endif %}
+    </div>
+  </div></header>
+
+  <div class="wrap">
+    <div class="dl-src">
+      {% if x.original_title and x.original_title != x.title %}<p>{{ x.original_title }}</p>{% endif %}
+      <p>{% if x.authors %}<span>{{ x.authors[:3]|join('、') }}{% if x.authors|length > 3 %} 等 {{ x.authors|length }} 人{% endif %}</span>{% endif %}{% if x.published_at %}<span>{{ x.published_at|md }}</span>{% endif %}{% if x.license %}<span>{{ x.license }}</span>{% endif %}{% if x.kind == 'github' and x.stars is not none %}<span>{{ '{:,}'.format(x.stars) }} 颗星</span>{% endif %}<span>模型写的，未经人工核对{% if brief %}。线越实，证据越硬{% endif %}</span></p>
+      {% if x.detail and x.detail_state == 'ready' %}<a class="dl-jump" href="#deep">{{ icon('book') }}往下有精读{{ icon('down') }}</a>{% endif %}
+    </div>
+
+    {% if brief %}
+    {% if before %}<div class="dl-cells">{% for c in before %}{{ cell(c) }}{% endfor %}</div>{% endif %}
+    {% if brief.flow %}<section class="dl-show"><h2>{{ '怎么做的' if x.kind == 'paper' else '怎么跑起来的' }}</h2>{{ flow(brief.flow.steps, brief.flow.input, brief.flow.output) }}<div class="dl-below b-{{ mark(brief.flow.basis) }}">{{ from(brief.flow.basis, brief.flow.quote) }}</div></section>{% endif %}
+    {% if brief.chart %}<section class="dl-show"><h2>效果</h2>{{ versus(brief.chart) }}</section>
+    {% elif brief.chart_note %}<section class="dl-show"><h2>效果</h2><p class="dl-gap">{{ brief.chart_note }}</p></section>{% endif %}
+    {% if after %}<div class="dl-cells">{% for c in after %}{{ cell(c, task() if c.key == 'use') }}{% endfor %}</div>{% endif %}
+    {% if brief.omitted %}<p class="dl-gap">有 {{ brief.omitted }} 处没能核实，已去掉。</p>{% endif %}
+    {% elif x.brief_state != 'ready' %}<p class="dl-gap">{{ ('这条没写成，可以直接看原文。' if x.url else '这条没写成。') if x.brief_state == 'failed' else '这条还在写。' }}</p>{% endif %}
+
+    <div class="dl-do">
+      {% set links = brief.links|selectattr('url')|list if brief and brief.links else [] %}
+      {% for one in links %}<a class="btn{{ ' btn-line' if not loop.first }}" href="{{ one.url }}" target="_blank" rel="noopener noreferrer">{{ '看' if one.name == '原文' else '打开' }}{{ one.name }}{{ icon('out') }}</a>{% else %}{% if x.url %}<a class="btn" href="{{ x.url }}" target="_blank" rel="noopener noreferrer">{{ '打开仓库' if x.kind == 'github' else '看原文' }}{{ icon('out') }}</a>{% endif %}{% endfor %}
+      {% for one in x.sources if one.url and one.url != x.url and one.url not in links|map(attribute='url')|list %}<a class="btn btn-line" href="{{ one.url }}" target="_blank" rel="noopener noreferrer">{{ one.name }}{{ icon('out') }}</a>{% endfor %}
+      <span class="dl-gapfill"></span>
+      <form method="post" action="{{ url_for('daily.save', item_id=x.id) }}" data-save>{{ csrf() }}<input type="hidden" name="saved" value="{{ 0 if x.saved else 1 }}"><button class="btn btn-line" aria-pressed="{{ 'true' if x.saved else 'false' }}">{{ icon('keep') }}<span>{{ '收藏了' if x.saved else '收藏' }}</span></button></form>
+      {% if x.talk_url %}<a class="btn btn-line" href="{{ x.talk_url }}">{{ icon('talk') }}看讨论</a>
+      {% else %}<form method="post" action="{{ url_for('daily.discuss', item_id=x.id) }}">{{ csrf() }}<button class="btn btn-line">{{ icon('talk') }}讨论</button></form>{% endif %}
+      {% if not cells|selectattr('key', 'equalto', 'use')|list %}<a class="btn btn-line" href="{{ url_for('daily.task', item_id=x.id) }}">{{ icon('plus') }}转成任务</a>{% endif %}
+    </div>
+
+    <section class="dl-deep" id="deep" data-body data-state="{{ x.detail_state }}">
+      {% if x.detail and x.detail_state == 'ready' %}{{ deep(x.detail, x.material) }}
+      {% else %}
+      <div class="dl-ask" data-making data-state="{{ x.detail_state }}">
+        <div role="status">{% if busy %}{{ ripple() }}<h2>正在写，大约 5 分钟</h2><p>可以先去看别的，写好会自动换上来，大家都能看。</p>
+        {% elif x.detail_state == 'failed' %}<h2>这次没写成</h2><p>{{ '可以再点一次。' if x.can_generate else '今天先看简读。' if brief else '过一阵再来看。' }}</p>
+        {% else %}<h2>想看得更深？</h2><p>{{ '精读讲研究问题、已有工作、核心直觉和方法，带公式和图。' if x.kind == 'paper' else '精读会把原文读完，讲清楚能不能用、怎么用。' if x.kind == 'github' else '精读会把原文读完，讲清楚发生了什么、还有什么不确定。' }}写好后大家都能看。</p>{% endif %}
+        {% if x.notice %}<p class="dl-note">{{ icon('info') }}{{ x.notice }}</p>{% endif %}
+        <p class="dl-err" data-err role="alert"></p></div>
+        {% if x.can_generate and not busy %}<form method="post" action="{{ url_for('daily.request_detail', item_id=x.id) }}" data-ask>{{ csrf() }}<button class="btn">{{ '再写一次' if x.detail_state == 'failed' else '生成精读' }}</button></form>{% endif %}
+        <button type="button" class="btn btn-line" data-look hidden>再看一眼</button>
+      </div>
+      {% endif %}
+    </section>
+  </div>
+  <nav class="dl-next" data-next aria-label="接着看" hidden><a href="#"><span class="wrap"><small></small><b></b>{{ icon('arrow') }}</span></a></nav>
+</article>
+{% endblock %}

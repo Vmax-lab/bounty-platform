@@ -21,6 +21,8 @@
     [/^\/library\/new$/, 'task project folder at ask'],
     [/^\/library\/(?:leads|asks\/\d+|\d+\/(?:edit|share))$/, ''],
     [/^\/recap$/, 'term'],
+    [/^\/daily(?:\/\d{4}-\d{2}-\d{2}|\/item\/\d+)?$/, ''],
+    [/^\/daily\/archive$/, 'q kind tag saved page'],
     [/^\/play\/blocks$/, 'id'],
     [/^\/play\/lines$/, 'level'],
     [/^\/play\/stamp$/, 'mode'],
