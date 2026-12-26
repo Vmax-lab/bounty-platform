@@ -9,21 +9,25 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
-from . import daily, daily_work, dingtalk
+from . import daily, daily_review, daily_work, dingtalk
 from .db import connect
 
 
 def settings(app):
     if app.testing:
-        return dict(writer_token=app.config.get('DAILY_WRITER_TOKEN')) if app.config.get('DAILY_ENABLED') is True else None
+        return dict(writer_token=app.config.get('DAILY_WRITER_TOKEN'),pages=True) if app.config.get('DAILY_ENABLED') is True else None
     if not app.config.get('CENTRAL_LOGIN'):
         return None
     try:
         raw = json.loads(dingtalk._private(Path(app.instance_path) / 'daily.json', 4096))
+        trial = raw.get('rehearsal_day')
+        if trial is not None and not daily.valid_day(trial):
+            return None
         days, token = raw.get('no_papers', []), raw.get('writer_token')
         if (raw.get('enabled') is True and isinstance(days, list) and all(daily.valid_day(day) for day in days)
                 and isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{32,256}', token)):
-            return dict(no_papers=set(days), writer_token=token)
+            return dict(no_papers=set(days), writer_token=token, pages=raw.get('pages') is True,
+                        rehearsal_day=trial)
     except (ValueError, OSError, AttributeError, RecursionError):
         pass
     return None
@@ -31,13 +35,31 @@ def settings(app):
 
 def install(app):
     config = settings(app)
-    app.config['DAILY_ENABLED'] = config is not None
+    if config and not app.testing:
+        trial = config.get('rehearsal_day')
+        with connect(app.config['DATABASE'],write=True) as db:
+            if trial:
+                if db.execute("SELECT 1 FROM daily_issues WHERE rehearsal=0 OR day<>? LIMIT 1",(trial,)).fetchone():
+                    app.logger.warning('演练仅允许在首次正式出刊前运行。')
+                    config = None
+                else:
+                    db.execute("INSERT OR IGNORE INTO daily_issues(day,curated,rehearsal) VALUES(?,1,1)",(trial,))
+            elif db.execute("SELECT 1 FROM daily_issues WHERE rehearsal=1 LIMIT 1").fetchone():
+                app.logger.warning('请先处理演练刊，再开启正式早报。')
+                config = None
+        if config and config['pages']:
+            available = set(app.jinja_env.list_templates())
+            if not {'daily.html','daily_archive.html','daily_item.html'} <= available:
+                app.logger.warning('早报模板尚未就绪，保留后台，关闭页面与群通知。')
+                config['pages'] = False
+    app.config['DAILY_ENABLED'] = bool(config and config['pages'])
+    app.config['DAILY_REHEARSAL_DAY'] = config.get('rehearsal_day') if config else None
     channel = app.extensions.get('dingtalk')
-    notify = bool(config and channel and 'daily' in channel.enabled)
+    notify = bool(app.config['DAILY_ENABLED'] and not config.get('rehearsal_day') and channel and 'daily' in channel.enabled)
     if not app.testing:
         # Do not replay an earlier day or a queued bulletin from before notifications were disabled.
         with connect(app.config['DATABASE'], write=True) as db:
-            db.execute("UPDATE daily_issues SET push='off' WHERE push='queued' AND (day<>? OR NOT ?)",
+            db.execute("UPDATE daily_issues SET push='off' WHERE push='queued' AND (day<>? OR NOT ? OR rehearsal=1)",
                        (daily.today(), notify))
     if config is None:
         return
@@ -199,16 +221,73 @@ def publish(path, at, feeds, notify):
                        (at.isoformat(timespec='seconds'), 'queued' if notify else 'off', day))
 
 
+def publish_reviewed(path, day, at, start, feeds, notify, trial):
+    """Real feeds publish admitted items only. Late evidence may update a page, never re-arm the push."""
+    papers = [f['state'] for k,f in feeds.items() if k.startswith('feed/paper/')]
+    checked = all(f['state']!='new' for f in feeds.values())
+    complete_sources = all(f['state']=='ready' for f in feeds.values())
+    with connect(path) as db:
+        row = db.execute('SELECT * FROM daily_issues WHERE day=?',(day,)).fetchone()
+        if row and row['state']=='published' and row['selected']:
+            return
+        stats = db.execute("""SELECT count(*) n,sum(stage='selected') accepted,
+            sum(brief_state IN ('queued','writing')) pending,sum(brief_state='failed') failed,
+            sum(budget IN ('issue','key') AND brief_state='failed') stopped,
+            sum(kind='paper' AND NOT coalesce(json_extract(assessment,'$.recent'),0)) new_papers
+            FROM daily_items WHERE day=?""",(day,)).fetchone()
+    if all(s=='ready' for s in papers):
+        paper_state = 'ready' if papers and stats['new_papers'] else 'none'
+    else:
+        paper_state = 'failed' if 'failed' in papers else 'waiting'
+    early = row and bool(row['published_at'])
+    done = complete_sources and not stats['pending'] and not stats['failed']
+    # No arXiv release on weekends. If a confirmed empty listing arrived in summer, wait for 09:00.
+    cutoff = start+timedelta(minutes=40) if paper_state!='none' else at.replace(hour=9,minute=0,second=0,microsecond=0)
+    ready = done and (at>=start if paper_state!='none' else at>=cutoff)
+    send = not early and (ready or (at>=cutoff and checked) or (trial and checked and not stats['pending']))
+    notes = []
+    if paper_state=='waiting':
+        notes.append('还在等今天的论文公告。')
+    if paper_state=='failed':
+        notes.append('部分论文来源暂时读不到，正在重试。')
+    if any(f['state']!='ready' for k,f in feeds.items() if not k.startswith('feed/paper/')):
+        notes.append('部分项目或资讯来源还在收集。')
+    if stats['stopped']:
+        notes.append('本期写作额度不足，已保留完成的简读。')
+    if stats['pending']:
+        notes.append('部分简读还在审稿。')
+    if stats['failed']:
+        notes.append('部分原文未取得或简读未通过核对。')
+    state = ('published' if done else 'partial') if early or send else 'writing' if stats['n'] else 'waiting'
+    notice = ''.join(notes)
+    values = (state,paper_state,notice,complete_sources)
+    if row and not send and values==(row['state'],row['paper_state'],row['notice'],row['sources_ready']):
+        return
+    with connect(path,write=True) as db:
+        db.execute('INSERT OR IGNORE INTO daily_issues(day,curated,rehearsal) VALUES(?,1,?)',(day,bool(trial)))
+        db.execute("""UPDATE daily_issues SET state=?,paper_state=?,notice=?,sources_ready=?,selected=?
+                      WHERE day=?""",(*values,done,day))
+        if send:
+            db.execute("""UPDATE daily_issues SET published_at=?,push=CASE WHEN rehearsal=0 AND ? THEN 'queued' ELSE 'off' END
+                          WHERE day=? AND published_at IS NULL""",(at.isoformat(timespec='seconds'),notify,day))
+
+
 def step(path, collector, config, channel, at=None):
     at = (at or datetime.now(daily.BEIJING)).astimezone(daily.BEIJING)
-    anchor = opening(at, config)
-    start = anchor or at.replace(hour=9, minute=0, second=0)
-    if at < start - timedelta(minutes=45):
-        return daily_work.prepare_one(path, collector.read)
-    feeds = _sources(path, at.date().isoformat(), anchor is None)
-    # Evaluate deadlines before a possibly slow feed retry. Each successful step loops immediately.
-    publish(path, at, feeds, bool(channel and 'daily' in channel.enabled))
-    return daily_work.prepare_one(path, collector.read) or _collect(path, collector, at, anchor, feeds)
+    trial = config.get('rehearsal_day')
+    day = trial or at.date().isoformat()
+    anchor = at-timedelta(minutes=5) if trial else opening(at,config)
+    start = anchor or at.replace(hour=9,minute=0,second=0,microsecond=0)
+    if at < start-timedelta(minutes=45):
+        return daily_work.prepare_one(path,collector.read) or daily_review.prepare(path,collector)
+    feeds = _sources(path,day,anchor is None)
+    notify = bool(config.get('pages',True) and channel and 'daily' in channel.enabled and not trial)
+    publish_reviewed(path,day,at,start,feeds,notify,trial)
+    if daily_work.prepare_one(path,collector.read):
+        return True
+    if _collect(path,collector,at,anchor,feeds):
+        return True
+    return daily_review.prepare(path,collector)
 
 
 def _headline(raw, limit):
@@ -231,7 +310,8 @@ def _bulletin(db, day, origin):
     heading = f'【結 YUI】实验室早报 · {when.month} 月 {when.day} 日 周{weekday}'
     parts = [heading]
     rows = [dict(r) for r in db.execute("""SELECT id,kind,title_zh,summary,featured FROM daily_items
-        WHERE day=? AND brief_state='ready' ORDER BY featured DESC,score DESC,id""", (day,))]
+        WHERE day=? AND brief_state='ready' AND stage IN ('selected','legacy')
+        ORDER BY featured DESC,score DESC,review_order,id""", (day,))]
     selected = daily.picks(rows)
     if len(selected) < 5:
         selected += [row for row in rows if row not in selected][:5-len(selected)]
@@ -245,6 +325,8 @@ def _bulletin(db, day, origin):
         notes.append('今天没有新论文')
     elif issue['paper_state'] != 'ready':
         notes.append('论文还在补')
+    if not rows and issue['state']=='published':
+        notes.append('今天没有特别值得看的')
     if issue['state'] == 'partial':
         notes.append('部分内容待补，请在网页查看进度')
     if when.weekday() == 6 and db.execute("""SELECT 1 FROM daily_items WHERE kind='paper'
@@ -263,7 +345,7 @@ def deliver(channel):
     now = channel.clock()
     day = datetime.fromtimestamp(now / 1000, daily.BEIJING).date().isoformat()
     wanted = """SELECT attempts FROM daily_issues WHERE day=? AND published_at IS NOT NULL
-                AND push='queued' AND due<=?"""
+                AND rehearsal=0 AND push='queued' AND due<=?"""
     with connect(channel.path) as db:
         if not db.execute(wanted, (day, now)).fetchone():
             return False

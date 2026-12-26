@@ -19,8 +19,11 @@ BLOGS = {
     'OpenAI': ('openai.com', '/news/rss.xml'),
     'DeepMind': ('deepmind.google', '/blog/rss.xml'),
     'Google AI': ('blog.google', '/technology/ai/rss/'),
+    'Google Research': ('research.google', '/blog/rss/'),
+    'Hugging Face': ('huggingface.co', '/blog/feed.xml'),
+    'NVIDIA Research': ('blogs.nvidia.com', '/blog/category/deep-learning/feed/'),
 }
-NEWS = (*BLOGS, 'Hacker News', 'HF Papers')
+NEWS = (*BLOGS, 'HF Papers', *(f'HF-{i}' for i in range(1,14)))
 HOSTS = {'arxiv.org', 'api.github.com', 'hn.algolia.com', 'hf-mirror.com', 'api.openalex.org',
          'blogs.nvidia.com', 'research.google', 'huggingface.co', *(h for h, _ in BLOGS.values())}
 PAPER = re.compile(r'\d{4}\.\d{4,5}')
@@ -41,6 +44,11 @@ DIRECTIONS = {
     '机器人操作': r'robot|bimanual|grasp(?:ing| synthesis)|dexterous|manipulation polic|manipulator|teleoperat|'
                   r'dual.arm|pick.and.place|bipedal|quadruped|whole.body control|motion planning|trajectory optim',
     'VLA': r'\bvlas?\b|vision.language.action|openvla',
+    '视觉': r'\b(?:computer vision|vision transformer|object detection|image segmentation|visual grounding|visual reasoning|scene understanding)\b',
+    '生成模型': r'\b(?:generative model|diffusion model|flow matching|image generation|text.to.image|video generation|text.to.video)',
+    '多模态': r'\b(?:multi.modal|multimodal|vlms?|vision.language|visual question answering|audio.visual)',
+    '智能体': r'\b(?:agentic|llm agents?|ai agents?|tool use|multi.agent|autonomous agents?)\b',
+    '大模型': r'\b(?:large language models?|llms?|reasoning models?|language modeling|mixture.of.experts|foundation models?)\b',
     '世界模型': r'world.model|world.simulat|action.conditioned video|video prediction',
 }
 
@@ -116,7 +124,7 @@ class _Announcements(HTMLParser):
             if match:
                 self.data['id'] = match[1]
         elif tag == 'div':
-            for name in ('title', 'authors', 'subjects'):
+            for name in ('title', 'authors', 'subjects', 'comments'):
                 if 'list-' + name in classes:
                     self.field, self.stop, self.data[name] = name, tag, []
         elif tag == 'p' and 'mathjax' in classes:
@@ -140,7 +148,9 @@ class _Announcements(HTMLParser):
             self.in_dt = False
         elif tag == 'dd':
             self.count += 1
-            if self.replacements:
+            comment = ' '.join(self.data.get('comments',[]))[:500]
+            added = re.search(r'accept(?:ed)? (?:at|to)|oral|spotlight|code (?:now |is )?(?:public|available|released)',comment,re.I)
+            if self.replacements and not added:
                 return
             number = self.data.get('id')
             text = lambda name: ' '.join(''.join(self.data.get(name, [])).split())
@@ -149,9 +159,13 @@ class _Announcements(HTMLParser):
                 raise ValueError('arXiv listing format')
             abstract = text('abstract')
             tags = _tags(title + ' ' + abstract, self.category == 'cs.RO' or 'cs.RO' in text('subjects'))
+            if not tags and self.category in ('cs.CV','cs.GR','cs.LG','cs.CL','cs.MM'):
+                tags = [{'cs.CV':'视觉','cs.GR':'图形学','cs.MM':'多模态','cs.CL':'自然语言处理'}.get(self.category,'机器学习')]
             if tags:
                 authors = text('authors').removeprefix('Authors:').split(',')
                 self.rows.append(dict(kind='paper', title=title, abstract=abstract, tags=tags, source='arXiv',
+                                      comment=comment, recent=self.replacements, signals=comment if added else '',
+                                      replacement=self.replacements,
                                       authors=[a.strip() for a in authors if a.strip()],
                                       url=f'https://arxiv.org/abs/{number}'))
 
@@ -282,11 +296,11 @@ def repositories(raw, now, previous):
                          published_at=created.isoformat(), stars=stars, stars_per_day=rate, growth_basis=basis,
                          license=(repo.get('license') or {}).get('spdx_id') or ''))
     rows.sort(key=lambda r: (-r['stars_per_day'], -r['stars'], r['title']))
-    return rows[:3], observations
+    return rows, observations
 
 
 def news(raw, source, now):
-    floor = now - timedelta(days=3)
+    floor = now - timedelta(days=14 if source=='HF Papers' else 3)
     rows = []
 
     def add(title, abstract, url, at, extra=None):
@@ -306,9 +320,17 @@ def news(raw, source, now):
             paper = hit.get('paper') or {}
             aid = paper.get('id') or ''
             if PAPER.fullmatch(aid):
+                before = len(rows)
                 add(paper.get('title'), paper.get('summary'), 'https://arxiv.org/abs/' + aid,
-                    hit.get('publishedAt') or paper.get('publishedAt'),
-                    dict(name=source, url='https://hf-mirror.com/papers/' + aid))
+                    paper.get('publishedAt') or hit.get('publishedAt'),
+                    dict(name=source, url='https://huggingface.co/papers/' + aid))
+                if len(rows)>before:
+                    row = rows[-1]
+                    votes = paper.get('upvotes') or hit.get('upvotes') or 0
+                    row.update(hf_upvotes=votes if type(votes) is int else 0,
+                               authors=[plain(a.get('name'),80) for a in (paper.get('authors') or [])[:20]
+                                        if isinstance(a,dict)],
+                               code_urls=[v for k in ('githubRepo','projectPage') if (v:=public_url(paper.get(k)))])
     elif source == 'Hacker News':
         for hit in json.loads(raw)['hits']:
             number = str(hit.get('objectID', ''))
@@ -334,7 +356,7 @@ def news(raw, source, now):
                     link.get('href') or link.text, item.findtext('pubDate') or item.findtext('published')
                     or item.findtext('updated'))
     rows.sort(key=lambda r: r['published_at'], reverse=True)
-    return rows[:8]
+    return rows
 
 
 class Backoff(OSError):
@@ -425,12 +447,25 @@ class Collector:
             pass
         return ''  # Missing HTML or README: make the lower evidence level explicit.
 
+    def evidence(self, item):
+        from .daily_evidence import Evidence
+        from .daily_digest import POLICY
+        reader = Evidence(POLICY, get=self._read)
+        if item['kind']=='paper':
+            reader.fulltext(item)
+        else:
+            reader.supplement(item)
+
     def papers(self, category, day, skip):
         if category not in ARXIV:
             raise ValueError('unknown category')
         params = urlencode(dict(skip=skip, show=PER_PAGE))
         data = self._read('arxiv.org', f'/list/{category}/new?' + params, 4_000_000)
-        return announcements(data, category, day, skip)
+        rows, cursor = announcements(data, category, day, skip)
+        if rows:
+            for r in rows:
+                r['published_at'] = day
+        return rows, cursor
 
     def projects(self, topic, now, stars):
         if topic not in TOPICS:
@@ -442,8 +477,19 @@ class Collector:
         return repositories(data, now, stars)
 
     def headlines(self, source, now):
-        if source == 'HF Papers':
-            host, path = 'hf-mirror.com', '/api/daily_papers'
+        if source == 'HF Papers' or source.startswith('HF-'):
+            offset = 0 if source=='HF Papers' else int(source[3:])
+            when = (now-timedelta(days=offset)).date()
+            path = '/api/daily_papers?'+urlencode(dict(date=when.isoformat()))
+            try:
+                data = self._read('huggingface.co',path,4_000_000)
+            except Backoff:
+                raise
+            except OSError:
+                data = self._read('hf-mirror.com',path,4_000_000)
+            candidates = news(data,'HF Papers',now)
+            return [dict(r,kind='paper',recent=True,tags=_tags(r['title']+' '+r['abstract'],False))
+                    for r in candidates if r['hf_upvotes']>=10 or r['code_urls']]
         elif source == 'Hacker News':
             floor = int(now.timestamp()) - 72 * 3600
             params = urlencode(dict(query='AI', tags='story', numericFilters=f'created_at_i>{floor},points>=20',

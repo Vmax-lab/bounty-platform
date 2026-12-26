@@ -69,7 +69,7 @@ def install(app):
 
     @page.get('')
     def today():
-        return issue(app.config.get('DAILY_DEMO_DAY') or daily.today())
+        return issue(app.config.get('DAILY_DEMO_DAY') or app.config.get('DAILY_REHEARSAL_DAY') or daily.today())
 
     @page.get('/<day>')
     def issue(day):

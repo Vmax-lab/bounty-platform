@@ -2,7 +2,7 @@
 import json
 import time
 
-from . import daily
+from . import daily, daily_review
 from .daily import encode, material_text
 from .daily_copy import BATCH, FEATURES, RANK_LIMIT, SECTIONS, validate
 from .db import connect
@@ -115,6 +115,10 @@ def _retry(db, row, phase, now, transient=False, budget=''):
     wait = 60 * row['tries'] if transient else 10
     updates = {phase + '_state': 'failed' if failed else 'queued', 'due': 0 if failed else now + wait}
     if failed:
+        if phase=='brief' and row['stage']!='legacy':
+            info = json.loads(row['assessment'])
+            info['reason'] = '写作预算不足。' if budget else '未能完成审稿。'
+            updates.update(stage='failed',assessment=encode(info))
         updates.update(tries=0, body='', material='pending', budget=budget, requested_by=None)
         if budget=='demand' and phase=='detail' and row['requested_day']==daily.today():
             db.execute("INSERT OR REPLACE INTO daily_sources(name,value) VALUES('demand_stop',?)",
@@ -132,7 +136,7 @@ def _update(db, number, changes):
 
 
 def _expire(db, now):
-    for row in db.execute(f"""SELECT id,brief_state,detail_state,tries,requested_day FROM daily_items WHERE {DUE}
+    for row in db.execute(f"""SELECT id,brief_state,detail_state,tries,requested_day,stage,assessment FROM daily_items WHERE {DUE}
                            AND (brief_state='writing' OR detail_state='writing')""", (now,)).fetchall():
         _retry(db, row, 'brief' if row['brief_state'] == 'writing' else 'detail', now, transient=True)
     # A request waiting past Beijing midnight must be initiated again, even after an outage.
@@ -167,10 +171,13 @@ def next_one(path, demand_only=False):
         if not rows:
             if demand_only:
                 return None
+            current = daily_review.lease(db, now, LEASE)
+            if current:
+                return current
             ranking = _next_rank(db, now)
             if ranking:
                 return ranking
-            rows = db.execute(f"""SELECT * FROM daily_items WHERE {DUE} AND brief_state='queued'
+            rows = db.execute(f"""SELECT * FROM daily_items WHERE {DUE} AND brief_state='queued' AND stage='legacy'
                 ORDER BY day DESC,id LIMIT ?""", (now, BATCH)).fetchall()
             if not rows:
                 return None
@@ -198,6 +205,9 @@ def _late_copy(db, day):
     """A reply may arrive after midnight. Complete the existing page without re-arming its push."""
     row = db.execute("""SELECT selected FROM daily_issues WHERE day=? AND state='partial'
                      AND sources_ready AND published_at IS NOT NULL""", (day,)).fetchone()
+    if db.execute("SELECT 1 FROM daily_issues WHERE day=? AND curated=1",(day,)).fetchone():
+        daily_review.select(db,day)
+        return
     if not row or db.execute("SELECT 1 FROM daily_items WHERE day=? AND brief_state<>'ready' LIMIT 1",
                              (day,)).fetchone():
         return
@@ -215,13 +225,16 @@ def _check(row, phase, item):
         return dict(title_zh=clean['title_zh'], summary=clean['summary'], abstract_zh=clean['abstract_zh'],
                     tags=encode(clean['tags']),
                     score=clean['score'], brief_state='ready', tries=0, due=0)
-    return dict(detail=encode(clean['detail']), detail_state='ready', body='', tries=0, due=0, requested_by=None, budget='')
+    changes = dict(detail=encode(clean['detail']), detail_state='ready', body='', tries=0, due=0, requested_by=None, budget='')
+    if row['stage']=='selected' and row['kind']!='news':
+        changes['library_state'] = 'pending'
+    return changes
 
 
 def finish(path, data, release=False):
     phase, turn = data.get('phase'), data.get('turn')
     records = data.get('ids' if release else 'items')
-    limits = {'brief':BATCH, 'detail':1, 'rerank':RANK_LIMIT}
+    limits = {'brief':BATCH, 'detail':1, 'rerank':RANK_LIMIT, **daily_review.LIMITS}
     if (not isinstance(phase,str) or phase not in limits or type(turn) is not int or turn <= 0
             or not isinstance(records,list) or not 1 <= len(records) <= limits[phase]
             or ('budget' in data and (not release or data['budget'] not in BUDGETS))):
@@ -229,6 +242,8 @@ def finish(path, data, release=False):
     accepted, changed = [], set()
     with connect(path, write=True) as db:
         now = int(time.time())
+        if phase in daily_review.LIMITS:
+            return daily_review.finish(db,data,records,release,now,_retry,_update)
         if phase == 'rerank':
             return _finish_rank(db,data,records,release,now)
         for value in records:
@@ -237,6 +252,8 @@ def finish(path, data, release=False):
                 raise InvalidAction('条目编号不对。')
             row = db.execute('SELECT * FROM daily_items WHERE id=?', (number,)).fetchone()
             if not row or row['turn'] != turn or row[phase + '_state'] != 'writing' or row['due'] <= now:
+                continue
+            if phase=='brief' and row['stage']!='legacy':
                 continue
             if release:
                 _retry(db, row, phase, now, data.get('transient') is True, data.get('budget',''))

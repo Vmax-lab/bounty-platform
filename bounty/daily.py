@@ -109,14 +109,17 @@ def material_text(kind, text):
     return excerpt(text.replace('\0','').encode('utf-8','ignore').decode().strip(), 260000)
 
 
-def ingest(path, day, items):
+def ingest(path, day, items, *, legacy=False):
     """Import one bounded source batch. Refresh links without erasing a draft or a member's save."""
     if not valid_day(day):
         from .service import InvalidAction
         raise InvalidAction('早报日期不对。')
+    from . import daily_review
     ids, changed = [], False
     with connect(path, write=True) as db:
         db.execute('INSERT OR IGNORE INTO daily_issues(day) VALUES(?)', (day,))
+        if not legacy:
+            db.execute("UPDATE daily_issues SET curated=1 WHERE day=? AND curated=0", (day,))
         by_title = {_story(row['original_title']): row['source_key'] for row in db.execute(
             "SELECT original_title,source_key FROM daily_items WHERE day=? AND kind='news'", (day,))}
         for item in items:
@@ -130,18 +133,32 @@ def ingest(path, day, items):
             # A mirror can announce a paper before arXiv. Keep its item, saves and topic,
             # but invalidate any news-format lease when the real paper arrives.
             related = ('news' if kind == 'paper' else 'paper') if re.fullmatch(r'\d{4}\.\d{4,5}', key) else kind
-            old = db.execute('SELECT id,kind,meta FROM daily_items WHERE day=? AND kind IN (?,?) AND source_key=?',
+            old = db.execute('SELECT id,kind,meta,stage,assessment FROM daily_items WHERE day=? AND kind IN (?,?) AND source_key=?',
                              (day, kind, related, key)).fetchone()
+            info = {} if legacy else daily_review.signals(item,day)
             if old:
                 meta = json.loads(old['meta'])
                 if kind == 'paper' and old['kind'] == 'news':
                     links = sources(dict(item, sources=links + meta['sources']))
                 else:
                     meta['sources'] = sources(dict(meta, sources=meta['sources'] + links))
-                    db.execute('UPDATE daily_items SET meta=? WHERE id=?', (encode(meta), old['id']))
+                    prior = json.loads(old['assessment'])
+                    if not legacy:
+                        prior['hf_upvotes'] = max(prior.get('hf_upvotes',0),info['hf_upvotes'])
+                        prior['code_urls'] = list(dict.fromkeys(prior.get('code_urls',[])+info['code_urls']))[:4]
+                        if info['comment']:
+                            prior['comment'] = info['comment']
+                        if info['signals']:
+                            prior['signals'] = info['signals']
+                        if old['kind']=='paper' and item.get('source')=='arXiv':
+                            prior['recent'] = False
+                    db.execute('UPDATE daily_items SET meta=?,assessment=? WHERE id=?',
+                               (encode(meta), encode(prior), old['id']))
                     continue
             # arXiv cross-lists and recurring news feeds may show the same link over several days.
-            if kind != 'github' and db.execute('SELECT 1 FROM daily_items WHERE kind IN (?,?) AND source_key=? LIMIT 1',
+            if not legacy and not daily_review.eligible(db,day,key,info):
+                continue
+            if legacy and kind != 'github' and db.execute('SELECT 1 FROM daily_items WHERE kind IN (?,?) AND source_key=? LIMIT 1',
                                                (kind, related if kind == 'news' else kind, key)).fetchone():
                 continue
             tags = list(dict.fromkeys(plain(t, 16) for t in (item.get('tags') or []) if plain(t, 16)))
@@ -157,6 +174,10 @@ def ingest(path, day, items):
                 row = db.execute('''INSERT INTO daily_items(day,kind,source_key,original_title,meta,abstract,tags,material,body)
                     VALUES(?,?,?,?,?,?,?,?,?)''', (day, kind, key, *fields))
                 ids.append(row.lastrowid)
+            if not legacy:
+                stage = 'screen' if kind=='paper' else 'source'
+                db.execute("UPDATE daily_items SET stage=?,assessment=? WHERE id=?",
+                           (stage,encode(info),old['id'] if old else row.lastrowid))
             changed = True
         if changed:
             db.execute("""UPDATE daily_issues SET state=CASE WHEN published_at IS NULL THEN 'writing' ELSE 'partial' END,

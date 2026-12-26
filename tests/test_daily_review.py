@@ -1,0 +1,147 @@
+"""Only the elected rows become public. No reader, model, URL or robot outside these fixtures."""
+from datetime import timedelta
+import json
+from unittest.mock import Mock
+
+from bounty import daily, daily_run, daily_review, daily_sources, daily_work
+from bounty.db import connect
+from bounty.service import InvalidAction
+from tests.test_daily import DAY, Fixture, paper, send
+from tests.test_daily_reading import QUOTE, review
+from tests.test_daily_sources import at, listing
+
+
+def compare(job,grade='值得看'):
+    return [dict(id=r['id'],grade=grade,reason='有明确实验。') for r in job['items']]
+
+
+def prepare(item):
+    item.update(text=QUOTE+' '+item['abstract'],files=['src/'])
+
+
+def article(path, n=1, day=DAY):
+    """Run the same three leased stages as the mini."""
+    daily.ingest(path,day,[paper(n)])
+    for phase in ('screen','compare'):
+        job = daily_work.next_one(path)
+        assert job['phase']==phase
+        send(path,job,compare(job))
+    collector = Mock()
+    collector.evidence.side_effect = prepare
+    assert daily_review.prepare(path,collector)
+    job = daily_work.next_one(path)
+    assert job['phase']=='review'
+    number = job['items'][0]['id']
+    send(path,job,[dict(id=number,manuscript=review())])
+    return number
+
+
+class Publication(Fixture):
+    def test_grouping_rejections_expired_jobs_and_no_partial_reads(self):
+        daily.ingest(self.path,DAY,[paper(n) for n in range(75)])
+        batches = [daily_work.next_one(self.path) for _ in range(3)]
+        self.assertEqual([len(b['items']) for b in batches],[36,36,3])
+        self.assertIsNone(daily_work.next_one(self.path))
+        for job in batches:
+            self.assertEqual(job['phase'],'screen')
+            records = compare(job)
+            self.assertFalse(send(self.path,dict(job,phase='brief'),records[:1]))
+            self.assertEqual(len(send(self.path,job,records)),len(records))
+            self.assertFalse(send(self.path,job,records))
+        first, last = (daily_work.next_one(self.path) for _ in range(2))
+        self.assertEqual([len(first['items']),len(last['items'])],[40,35])
+        self.assertNotIn('summary',first['items'][0])
+        for job in (first,last):
+            send(self.path,job,compare(job,'一般'))
+        with connect(self.path) as db:
+            self.assertEqual(daily.edition(db,1,DAY)['entries'],[])
+            self.assertEqual(daily.archive(db,1,q='Sparse')['total'],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='rejected'").fetchone()[0],75)
+            self.assertIn('明确实验',db.execute('SELECT assessment FROM daily_items LIMIT 1').fetchone()[0])
+        self.assertIsNone(daily_work.next_one(self.path))
+
+    def test_late_code_or_new_interest_can_reopen_only_unpublished_within_two_weeks(self):
+        daily.ingest(self.path,DAY,[paper(1),paper(2),paper(3)])
+        job = daily_work.next_one(self.path)
+        send(self.path,job,compare(job,'一般'))
+        self.assertFalse(daily.ingest(self.path,'2026-12-26',[paper(1)]))
+        self.assertEqual(len(daily.ingest(self.path,'2026-12-26',[
+            dict(paper(1),hf_upvotes=41),dict(paper(2),code_urls=['https://github.com/example/demo'])])),2)
+        self.assertFalse(daily.ingest(self.path,'2027-01-08',[dict(paper(3),signals='Accepted')]))
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_items SET stage='selected' WHERE day=?",('2026-12-26',))
+        self.assertFalse(daily.ingest(self.path,'2026-12-27',[dict(paper(1),hf_upvotes=80)]))
+
+    def test_full_text_review_must_use_own_quotes_and_numeric_evidence(self):
+        daily.ingest(self.path,DAY,[paper(1)])
+        for phase in ('screen','compare'):
+            job = daily_work.next_one(self.path)
+            send(self.path,job,compare(job))
+        self.assertFalse(daily_work.next_one(self.path))
+        fake = Mock()
+        fake.evidence.side_effect = prepare
+        daily_review.prepare(self.path,fake)
+        job = daily_work.next_one(self.path)
+        self.assertIn(QUOTE,job['items'][0]['text'])
+        raw = review()
+        with self.assertRaises(InvalidAction):
+            send(self.path,job,[dict(id=1,manuscript={})])
+        self.assertEqual(self.post('/daily/item/1/detail').status_code,404)
+        raw['chart']['rows'][1]['value'] = 91
+        self.assertEqual(send(self.path,job,[dict(id=1,manuscript=raw)]),[1])
+        entry = self.card(1)
+        self.assertIsNone(entry['brief']['chart'])
+        self.assertEqual(entry['brief']['omitted'],1)
+        self.assertEqual(entry['grade'],'必看')
+        self.assertNotIn('review',entry)
+        self.assertNotIn('assessment',entry)
+        self.assertIsNone(daily_work.next_one(self.path))
+        self.assertEqual(self.post('/daily/item/1/detail').json['data']['entry']['detail_state'],'queued')
+        self.assertEqual(daily_work.next_one(self.path,True)['phase'],'detail')
+
+    def test_no_new_and_no_accepted_results_are_different(self):
+        feeds = {k:dict(state='ready') for k in ('feed/paper/cs.RO','feed/github/x','feed/news/y')}
+        daily.ingest(self.path, DAY, [paper(1)])
+        job = daily_work.next_one(self.path)
+        send(self.path,job,compare(job,'不上'))
+        daily_run.publish_reviewed(self.path,DAY,at(),at(),feeds,True,False)
+        with connect(self.path) as db:
+            report = daily.issue(db,DAY)
+            self.assertEqual(report['total'],0)
+            self.assertEqual(report['paper_state'],'ready')
+            self.assertEqual(report['state'],'published')
+            body = daily_run._bulletin(db,DAY,'https://example.org')['markdown']['text']
+            self.assertIn('今天没有特别值得看的',body)
+            self.assertNotIn('没有新论文',body)
+            self.assertNotIn('Sparse',body)
+
+    def test_budget_does_not_admit_unreviewed_items(self):
+        article(self.path)
+        daily.ingest(self.path,DAY,[paper(2)])
+        job = daily_work.next_one(self.path)
+        daily_work.finish(self.path,dict(phase='screen',turn=job['turn'],ids=[2],budget='issue'),True)
+        daily_run.publish_reviewed(self.path,DAY,at(9,40),at(),{},True,False)
+        with connect(self.path) as db:
+            result = daily.edition(db,1,DAY)
+            self.assertIn('额度',result['issue']['notice'])
+            self.assertEqual([x['id'] for x in result['entries']],[1])
+        self.assertIsNone(daily_work.next_one(self.path))
+
+    def test_hf_window_and_arxiv_comment_evidence(self):
+        now = at()
+        hits = [dict(paper=dict(id=f'2601.{num:05}',publishedAt=(now-timedelta(days=num)).isoformat(),
+                                title='Joint method',upvotes=40,summary='World model')) for num in (1,16)]
+        fake = Mock(return_value=json.dumps(hits).encode())
+        rows = daily_sources.Collector(self.path,fake).headlines('HF-1',now)
+        self.assertEqual(len(rows),1)
+        self.assertEqual((rows[0]['kind'],rows[0]['hf_upvotes']),('paper',40))
+        self.assertTrue(rows[0]['recent'])
+        self.assertIn('date=2026-12-24',fake.call_args.args[1])
+        h = '<h3>News for Fri, 25 Dec 2026</h3>'
+        note = '<div class="list-comments">Accepted at a venue. https://github.com/example/demo</div>'
+        data = h+listing().replace('<p class=',note+'<p class=')
+        rows,_ = daily_sources.announcements(data.encode(),'cs.RO',DAY,0)
+        daily.ingest(self.path,DAY,rows)
+        job = daily_work.next_one(self.path)
+        self.assertIn('Accepted',job['items'][0]['comment'])
+        self.assertEqual(job['items'][0]['code_urls'],['https://github.com/example/demo'])

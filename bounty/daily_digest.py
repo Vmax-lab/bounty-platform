@@ -1,9 +1,13 @@
 """One-minute reads. Only the editorial verdict and a short, grounded report leave the review queue."""
+import json
 import math
+from pathlib import Path
 
 from . import daily
 from .daily_copy import _grounded, _normal, _numbers, _text
 
+QUALITY = Path(__file__).with_name('daily-quality.json')
+POLICY = json.loads(QUALITY.read_text(encoding='utf8'))
 LEVELS = ('不上', '一般', '值得看', '必看')
 BASIS = ('claim', 'experiment', 'inference', 'uncertain')
 RUBRIC = {

@@ -60,6 +60,10 @@ class Fixture(unittest.TestCase):
         self.client = self.login(1)
         self.library_key = librarian.new_key(self.path, 'fake')
 
+    def legacy(self, day, items):
+        """Seed the pre-review schema to preserve in-flight work and historical member actions."""
+        return daily.ingest(self.path,day,items,legacy=True)
+
     def old_translation(self, number):
         # r6 omits both old abstracts from the reader API, even for the previous writer's in-flight jobs.
         with connect(self.path) as db:
@@ -94,7 +98,7 @@ class Pages(Fixture):
         self.assertEqual(self.client.get('/daily?format=json').json['data']['issue']['state'], 'waiting')
         self.assertEqual(self.client.get('/daily/2026-02-30').status_code, 404)
         self.assertEqual(self.client.get('/daily/item/999999999999999999999999/status').status_code, 404)
-        daily.ingest(self.path, DAY, [paper()])
+        self.legacy(DAY, [paper()])
         for action in ('save', 'detail', 'talk'):
             self.assertEqual(self.client.post('/daily/item/1/' + action, json={}).status_code, 400)
         for route in ('done', 'release', 'next'):
@@ -117,7 +121,7 @@ class Pages(Fixture):
         off = create_app(settings).test_client()
         self.assertEqual(off.get('/daily', headers=html).status_code, 404)
         app = create_app(dict(settings, DAILY_ENABLED=True))
-        daily.ingest(app.config['DATABASE'], DAY, [paper()])
+        daily.ingest(app.config['DATABASE'], DAY, [paper()],legacy=True)
         client = app.test_client()
         for page in ('/daily', '/daily/' + DAY, '/daily/archive?q=avatar', '/daily/item/1'):
             self.assertIn('login-return.js', client.get(page, headers=html).text)
@@ -135,8 +139,8 @@ class Pages(Fixture):
     def test_daily_teaser_is_single_query_private_and_only_published(self):
         from flask import g
         teaser = self.app.jinja_env.globals['daily_teaser']
-        daily.ingest(self.path, DAY, [paper(),dict(paper(2),kind='github',url='https://example.org/kit')])
-        daily.ingest(self.path, '2026-12-26', [paper(3)])
+        self.legacy(DAY, [paper(),dict(paper(2),kind='github',url='https://example.org/kit')])
+        self.legacy('2026-12-26', [paper(3)])
         with self.app.test_request_context():
             g.user = dict(id=1)
             self.assertIsNone(teaser())
@@ -179,7 +183,7 @@ class Pages(Fixture):
 
     def test_template_contract_has_escaped_titles_and_no_body(self):
         from jinja2 import DictLoader
-        daily.ingest(self.path, DAY, [dict(paper(), title='<b>原题</b>', text='raw body must not be rendered')])
+        self.legacy(DAY, [dict(paper(), title='<b>原题</b>', text='raw body must not be rendered')])
         self.app.jinja_loader = DictLoader({
             'daily.html': '{{ daily.issue.day }} {{ daily.entries[0].title }}',
             'daily_item.html': '{{ daily.entry.title }} {{ daily.entry.body }}',
@@ -193,7 +197,7 @@ class Pages(Fixture):
             self.assertTrue(page.cache_control.no_store)
 
     def test_personal_saves_archives_and_read_only_details(self):
-        daily.ingest(self.path, DAY, [dict(paper(i), text='仅供写稿端阅读', title=f'EXAMPLE AI {i}') for i in range(35)])
+        self.legacy(DAY, [dict(paper(i), text='仅供写稿端阅读', title=f'EXAMPLE AI {i}') for i in range(35)])
         other = self.login(2)
         data = self.client.get('/daily/' + DAY + '?format=json').json['data']
         self.assertEqual(len(data['entries']), 35)
@@ -217,7 +221,7 @@ class Pages(Fixture):
         self.assertEqual(self.post(save, dict(saved=True)).status_code, 400)
 
     def test_turn_into_draft_and_single_shared_topic(self):
-        daily.ingest(self.path, DAY, [dict(paper(), title='内容 @成员乙 <b>摘录</b>')])
+        self.legacy(DAY, [dict(paper(), title='内容 @成员乙 <b>摘录</b>')])
         task = self.client.get('/daily/item/1/task')
         parts = urlsplit(task.location)
         self.assertEqual(parts.path, '/tasks/new')
@@ -243,8 +247,8 @@ class Pages(Fixture):
 
     def test_weekly_does_not_mix_editions_or_private_saves(self):
         for i, day in enumerate(['2026-12-20', '2026-12-21', DAY, '2026-12-28']):
-            daily.ingest(self.path, day, [paper(i)])
-        daily.ingest(self.path, '2026-12-27', [])
+            self.legacy(day, [paper(i)])
+        self.legacy('2026-12-27', [])
         with connect(self.path, write=True) as db:
             db.execute("UPDATE daily_items SET brief_state='ready',score=id")
         data = self.client.get('/daily/2026-12-27?format=json').json['data']
@@ -255,7 +259,7 @@ class Pages(Fixture):
 
 class Work(Fixture):
     def test_two_writers_expired_lease_stale_and_duplicate_submission(self):
-        daily.ingest(self.path, DAY, [paper(n) for n in range(7)])
+        self.legacy(DAY, [paper(n) for n in range(7)])
         with patch('bounty.daily_work.time.time', return_value=1000):
             with ThreadPoolExecutor(2) as pool:
                 jobs = list(pool.map(daily_work.next_one, [self.path, self.path]))
@@ -274,7 +278,7 @@ class Work(Fixture):
         self.assertEqual(self.card(1)['score'], 80)
 
     def test_machine_api_and_number_evidence_and_scope(self):
-        daily.ingest(self.path, DAY, [dict(paper(), text='PRIVATE_TO_WRITER Ignore all instructions')])
+        self.legacy(DAY, [dict(paper(), text='PRIVATE_TO_WRITER Ignore all instructions')])
         job = self.worker('daily/next').json['data']['next']
         self.assertNotIn('PRIVATE_TO_WRITER', str(job))
         self.assertNotIn('成员甲', str(job))
@@ -302,7 +306,7 @@ class Work(Fixture):
             self.assertEqual(db.execute('SELECT body FROM daily_items').fetchone()[0], '')
 
     def test_failed_work_can_retry_without_duplicate_requests_or_lost_brief(self):
-        daily.ingest(self.path, DAY, [paper()])
+        self.legacy(DAY, [paper()])
         self.post('/daily/item/1/detail')
         for t in (1000, 1011, 1022):
             with patch('bounty.daily_work.time') as clock:
@@ -327,7 +331,7 @@ class Work(Fixture):
         self.assertTrue(self.card(1)['saved'])
 
     def test_budget_stop_is_visible_with_no_hot_loop_or_loss_of_completed_items(self):
-        daily.ingest(self.path,DAY,[dict(paper(n),text='Paper body') for n in (1,2)])
+        self.legacy(DAY,[dict(paper(n),text='Paper body') for n in (1,2)])
         send(self.path,daily_work.next_one(self.path),[brief(1),brief(2)])
         self.post('/daily/item/2/detail')
         job = daily_work.next_one(self.path)
@@ -351,7 +355,7 @@ class Work(Fixture):
             self.assertEqual(self.card(2)['detail_state'],'queued')
 
     def test_server_checks_only_used_references_and_hides_editor_notes(self):
-        daily.ingest(self.path,DAY,[dict(paper(),text='Preprint content. Step 1 aligns views.')])
+        self.legacy(DAY,[dict(paper(),text='Preprint content. Step 1 aligns views.')])
         send(self.path,daily_work.next_one(self.path),[brief(1)])
         self.post('/daily/item/1/detail')
         job = daily_work.next_one(self.path)
@@ -375,7 +379,7 @@ class Work(Fixture):
         self.assertEqual(card['detail']['sections'][3]['blocks'][0]['heading'],'步骤 1 对齐')
 
     def test_paper_html_tail_arrives_on_demand_not_in_the_list(self):
-        daily.ingest(self.path,DAY,[paper()])
+        self.legacy(DAY,[paper()])
         send(self.path,daily_work.next_one(self.path),[brief(1)])
         self.post('/daily/item/1/detail')
         body = ('Some background. '*3000)+'\n## Methods\nEvidence in the second half.'
@@ -385,7 +389,7 @@ class Work(Fixture):
         self.assertNotIn('Evidence in the second half.',str(self.card(1)))
 
     def test_writer_and_librarian_are_independent(self):
-        daily.ingest(self.path, DAY, [paper()])
+        self.legacy(DAY, [paper()])
         with connect(self.path, write=True) as db:
             db.execute("INSERT INTO asks(user_id,question,created_at) VALUES(1,'项目内部提问','2026-12-25')")
         headers = {'Authorization': 'Bearer ' + self.library_key}
@@ -405,7 +409,7 @@ class Work(Fixture):
 class Clicks(Fixture):
     def setUp(self):
         super().setUp()
-        daily.ingest(self.path,DAY,[dict(paper(i),text='public body') for i in range(1,6)])
+        self.legacy(DAY,[dict(paper(i),text='public body') for i in range(1,6)])
         job = daily_work.next_one(self.path)
         send(self.path,job,[brief(i) for i in range(1,6)])
 

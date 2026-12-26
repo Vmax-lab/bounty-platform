@@ -12,6 +12,9 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
+from bounty import daily_digest, daily_review
+from bounty.daily_evidence import Evidence
+from mission_daily_judge import compare, evaluate
 from bounty.daily_copy import BASES, BATCH, RANK_LIMIT, SECTIONS, validate
 from mission_daily_paper import compose, write_json
 from mission_daily_pool import Budget, Gate, PRICES, Pool, Unavailable, encode, openai, private_json
@@ -175,6 +178,7 @@ class Editor(Writer):
         info = self.drafts.stat()
         if not self.prompt.strip() or self.drafts.is_symlink() or info.st_uid!=os.getuid() or info.st_mode & 0o077:
             raise ValueError()
+        self.evidence = Evidence(daily_digest.POLICY)
         self.request = transport
         self.pool = Pool(profile['pool_file'], profile.get('prices_file',PRICES), transport=provider, gate=gate)
         if any(key==self.token for _,key,_ in self.pool.keys):
@@ -195,7 +199,7 @@ class Editor(Writer):
         if not job:
             return None
         phase, rows, day = job['phase'], job['items'], job['day']
-        limits = {'brief':BATCH,'rerank':RANK_LIMIT,'detail':1}
+        limits = {'brief':BATCH,'rerank':RANK_LIMIT,'detail':1,**daily_review.LIMITS}
         if (date.fromisoformat(day).isoformat()!=day or type(job['turn']) is not int or job['turn']<1
                 or phase not in limits or not 1<=len(rows)<=limits[phase]
                 or any(r['kind'] not in SECTIONS or type(r['id']) is not int or r['id']<1 for r in rows)
@@ -214,7 +218,14 @@ class Editor(Writer):
         folder = self.drafts / f"{day}-{phase}-{first['id']}-{job['turn']}-{time.time_ns()}"
         done, failed, stopped = [], False, ''
         try:
-            self.batch(phase, rows, budget, folder, done)
+            if phase in ('screen','compare'):
+                if phase=='compare' and first['kind']=='paper':
+                    self.evidence.bibliography(rows,day)
+                done = compare(self.pool,rows,budget,folder,daily_digest.POLICY,coarse=phase=='screen')
+            elif phase=='review':
+                done = [evaluate(self.pool,first,budget,folder,daily_digest.POLICY,manuscript=True)]
+            else:
+                self.batch(phase, rows, budget, folder, done)
         except Budget as error:
             stopped = str(error)
         except ERRORS:

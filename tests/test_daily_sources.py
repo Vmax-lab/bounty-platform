@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 from flask import Flask
+from jinja2 import DictLoader
+from tests.test_daily_reading import QUOTE, review
 
 from bounty import daily, daily_run as run, daily_sources as source, daily_work as work, dingtalk_tasks
 from bounty.db import connect
@@ -36,10 +38,10 @@ class Feeds(Fixture):
                   '<h3>Replacement submissions</h3>' + listing(4)).encode()
         cross, skip = source.announcements(second, 'cs.AI', DAY, skip)
         self.assertEqual(skip, 0)
-        ids = daily.ingest(self.path, DAY, batch + cross + [dict(paper(), url=paper()['url'] + 'v2')])
+        ids = self.legacy(DAY, batch + cross + [dict(paper(), url=paper()['url'] + 'v2')])
         self.assertEqual(len(ids), 2)
         self.assertIn('高斯泼溅', self.card(ids[-1])['tags'])
-        self.assertFalse(daily.ingest(self.path, '2026-12-26', batch))
+        self.assertFalse(self.legacy('2026-12-26', batch))
         with self.assertRaises(ValueError):
             source.announcements(b'<html>unavailable</html>', 'cs.RO', DAY, 0)
         with self.assertRaises(ValueError):
@@ -51,7 +53,7 @@ class Feeds(Fixture):
         batch, more = source.announcements(data.encode(), 'cs.RO', DAY, 0)
         self.assertEqual((len(batch), more), (160, 0))
         self.assertEqual(len(daily.ingest(self.path, DAY, batch)), 160)
-        self.assertEqual(len(self.client.get(f'/daily/{DAY}?format=json').json['data']['entries']), 160)
+        self.assertEqual(len(self.client.get(f'/daily/{DAY}?format=json').json['data']['entries']), 0)
         for clue in ('sparse 3D reconstruction', 'world models', 'Virtual try-on', 'VLA', 'embodied agents',
                      'garment draping', 'bimanual teleoperation', '3DGS', 'Gaussian splatting', 'SMPL-X', 'relighting',
                      'view synthesis', 'hand pose', 'diffusion policies', 'sim2real', 'visuomotor action'):
@@ -84,10 +86,10 @@ class Feeds(Fixture):
             dict(name='HF Papers', url='https://hf-mirror.com/papers/2612.00001')])
         for day, rows in [(DAY, [story, item]), ('2026-12-28', [
                 dict(paper(2), title='Second paper'), dict(story, title='Second paper', url=paper(2)['url'])])]:
-            first = daily.ingest(self.path, day, rows[:1])[0]
+            first = self.legacy(day, rows[:1])[0]
             self.post(f'/daily/item/{first}/save', dict(saved=1))
             old = work.next_one(self.path)
-            daily.ingest(self.path, day, rows[1:])
+            self.legacy(day, rows[1:])
             data = self.client.get(f'/daily/{day}?format=json').json['data']
             self.assertEqual(len(data['entries']), 1)
             entry = data['entries'][0]
@@ -134,7 +136,7 @@ class Feeds(Fixture):
         hf = source.news(json.dumps([dict(paper=dict(id='2612.00001', title='Daily paper'), publishedAt=stamp)]),
                          'HF Papers', at())
         all_rows = news + hn + hf + [dict(news[0], url='https://example.org/other', source='other')]
-        ids = daily.ingest(self.path, DAY, all_rows)
+        ids = self.legacy(DAY, all_rows)
         self.assertEqual(len(ids), 2)
         self.assertEqual(len(self.card(ids[0])['sources']), 3)
         with self.assertRaises(ValueError):
@@ -189,6 +191,7 @@ class Startup(Fixture):
     def instance(self, config):
         app = Flask('daily_integration', instance_path=str(self.root))
         app.config.update(DATABASE=self.path, CENTRAL_LOGIN=True)
+        app.jinja_loader = DictLoader({k:'' for k in ('daily.html','daily_archive.html','daily_item.html')})
         app.extensions['dingtalk'] = Mock(enabled={'daily'})
         app.add_url_rule('/healthz', 'health', lambda: 'OK')
         settings = self.root / 'daily.json'
@@ -199,7 +202,7 @@ class Startup(Fixture):
         return app
 
     def test_real_switch_requires_token_private_config_and_first_request(self):
-        good = dict(enabled=True, writer_token=self.key, no_papers=[DAY])
+        good = dict(enabled=True, pages=True, writer_token=self.key, no_papers=[DAY])
         self.assertIsNone(run.settings(self.instance(None)))
         with patch.object(run.threading, 'Thread') as create:
             for config in [dict(enabled=True), dict(good, enabled='true'), dict(good, no_papers=['bad']),
@@ -230,12 +233,12 @@ class Startup(Fixture):
         with connect(self.path, write=True) as db:
             db.executemany("INSERT INTO daily_issues(day,push) VALUES(?,'queued')",
                            [(daily.today(),), ('2001-01-01',)])
-        self.instance(dict(enabled=True, writer_token=self.key))
+        self.instance(dict(enabled=True, pages=True, writer_token=self.key))
         with connect(self.path) as db:
             self.assertEqual(dict(db.execute("SELECT day,push FROM daily_issues")),
                              {'2001-01-01': 'off', daily.today(): 'queued'})
         self.instance(dict(enabled=False))
-        self.instance(dict(enabled=True, writer_token=self.key))
+        self.instance(dict(enabled=True, pages=True, writer_token=self.key))
         with connect(self.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM daily_issues WHERE push='queued'").fetchone()[0], 0)
 
@@ -250,6 +253,7 @@ class Publication(Fixture):
         self.service.projects.return_value = ([], {})
         self.service.headlines.return_value = []
         self.service.read.return_value = ''
+        self.service.evidence.side_effect = lambda r:r.update(text=QUOTE+' '+r['abstract'], files=['src/'])
         self.channel = self.make_channel()
 
     def make_channel(self, result='sent'):
@@ -270,6 +274,25 @@ class Publication(Fixture):
                 return
         self.fail('collector never became idle')
 
+    def submit_all(self):
+        # r6: a title must not be visible before the five-part review is complete.
+        for _ in range(12):
+            self.collect()
+            job = work.next_one(self.path)
+            if not job:
+                return
+            if job['phase']=='review':
+                row = job['items'][0]
+                item = review(row['kind'])
+                if row['kind']=='paper':
+                    item['title_zh'] = '一篇论文 @所有人'
+                payload = [dict(id=row['id'],manuscript=item)]
+            else:
+                self.assertIn(job['phase'],('compare','screen'))
+                payload = [dict(id=r['id'],grade='值得看',reason='直接证据。') for r in job['items']]
+            self.assertEqual(send(self.path,job,payload),[r['id'] for r in payload])
+        self.fail('review queue never drained')
+
     def test_winter_summer_weekend_confirmed_holiday_and_old_data(self):
         self.assertEqual(run.opening(at(), {}).hour, 9)
         self.assertEqual(run.opening(at(day='2026-06-15'), {}).hour, 8)
@@ -287,13 +310,12 @@ class Publication(Fixture):
         self.service.papers.return_value = ([paper()], 0)
         self.collect()
         self.assertEqual(self.state()['paper_state'], 'ready')
-        self.assertEqual(len(self.client.get('/daily/' + DAY + '?format=json').json['data']['entries']), 1)
+        self.assertEqual(len(self.client.get('/daily/' + DAY + '?format=json').json['data']['entries']), 0)
         self.assertIsNone(self.state()['published_at'])
 
     def test_complete_edition_sends_once_then_is_unchanged_on_restart(self):
         self.collect()
-        job = work.next_one(self.path)
-        send(self.path, job, [dict(brief(1), title_zh='一篇论文 @所有人')])
+        self.submit_all()
         self.collect()
         self.assertTrue(self.state()['published_at'])
         self.assertTrue(self.card(1)['featured'])
@@ -325,7 +347,7 @@ class Publication(Fixture):
             ('github','离线回放抓取轨迹','用同一段轨迹比较不同控制器。'),
             ('news','抓取评测开放原始记录','可按遮挡程度重看失败案例。'),
             ('news','第六条','在网页查看。')]
-        daily.ingest(self.path,DAY,[dict(kind=k,title=t,url='https://example.org/demo/'+str(i))
+        self.legacy(DAY,[dict(kind=k,title=t,url='https://example.org/demo/'+str(i))
                                     for i,(k,t,_) in enumerate(items)])
         with connect(self.path,write=True) as db:
             db.execute("UPDATE daily_issues SET state='published',paper_state='ready'")
@@ -379,7 +401,7 @@ class Publication(Fixture):
         items = [('github','一键检查标定误差','开源工具把偏差最大的视角标在图上。'),
                  ('github','离线回放抓取轨迹','用同一段轨迹比较不同控制器。'),
                  ('news','抓取评测开放原始记录','可按遮挡程度重看失败案例。')]
-        daily.ingest(self.path,day,[dict(kind=k,title=t,url='https://example.org/demo/'+str(i))
+        self.legacy(day,[dict(kind=k,title=t,url='https://example.org/demo/'+str(i))
                                     for i,(k,t,_) in enumerate(items)])
         with connect(self.path,write=True) as db:
             db.execute("UPDATE daily_issues SET state='published',paper_state='none'")
@@ -400,30 +422,24 @@ class Publication(Fixture):
 
 [看完整早报](https://example.org/daily/2026-12-26)""")
 
-    def test_partial_at_eleven_continues_without_second_post(self):
+    def test_partial_at_forty_minutes_continues_without_second_post(self):
         self.service.papers.side_effect = OSError('fake')
-        self.service.headlines.return_value = [dict(kind='news', title='Demo', source='Mock',
-                                                    url='https://example.org/new', abstract='Example')]
-        self.now = at(10, 59)
+        self.service.headlines.return_value = [dict(kind='news', title='Introducing a model', source='Mock',
+                                                    url='https://research.google/blog/new/', abstract='Example')]
+        self.now = at(9, 39)
         self.collect()
         self.assertEqual(self.state()['paper_state'], 'failed')
         self.assertIsNone(self.state()['published_at'])
-        self.now = at(11)
+        self.now = at(9,40)
         self.collect()
         self.channel.tick()
         self.assertEqual(self.state()['state'], 'partial')
         initial = self.state()['published_at']
-        self.now = at(11, 15)
+        self.now = at(9,55)
         self.service.papers.side_effect = None
         self.collect()
-        job = work.next_one(self.path)
-        self.assertEqual(len(job['items']), 2)
-        send(self.path, job, [dict(brief(r['id']), summary='新进展') for r in job['items']])
-        self.collect()
-        rank = work.next_one(self.path)
-        self.assertEqual(rank['phase'],'rerank')
-        send(self.path,rank,[dict(id=r['id'],score=75,abstract_zh='根据原文重译。') for r in rank['items']])
-        self.collect()
+        self.submit_all()
+        self.assertEqual(self.client.get('/daily/'+DAY+'?format=json').json['data']['issue']['completed'],2)
         self.assertFalse(work.next_one(self.path))
         self.channel.tick()
         self.assertEqual(self.state()['state'], 'published')
@@ -431,8 +447,8 @@ class Publication(Fixture):
         self.assertEqual(len(self.sent), 1)
 
     def test_sunday_push_at_nine_no_papers_unknown_cannot_replay(self):
-        self.service.headlines.return_value = [dict(kind='news', title='Demo', source='Mock',
-                                                    url='https://example.org/demo')]
+        self.service.headlines.return_value = [dict(kind='news', title='Introducing a model', source='Mock',
+                                                    url='https://research.google/blog/demo/')]
         self.now = at(8, 55, '2026-12-27')
         self.collect()
         self.assertIsNone(self.state()['published_at'])
@@ -488,10 +504,10 @@ class Publication(Fixture):
     def test_confirmed_empty_announcement_waits_for_nine_in_summer(self):
         self.now = at(8, 0, '2026-06-15')
         self.service.papers.return_value = ([], 0)
-        self.service.headlines.return_value = [dict(kind='news', title='Research', source='Mock',
-                                                    url='https://example.org/tech')]
+        self.service.headlines.return_value = [dict(kind='news', title='Research model', source='Mock',
+                                                    url='https://research.google/blog/tech/')]
         self.collect()
-        send(self.path, work.next_one(self.path), [dict(brief(1), summary='进展')])
+        self.submit_all()
         self.collect()
         self.assertFalse(work.next_one(self.path))
         self.collect()
@@ -506,19 +522,21 @@ class Publication(Fixture):
         with connect(self.path, write=True) as db:
             db.execute("UPDATE daily_items SET brief_state='failed'")
         self.collect()
-        self.post('/daily/item/1/detail')
-        send(self.path, work.next_one(self.path), [brief(1)])
+        self.assertEqual(self.post('/daily/item/1/detail').status_code,404)
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_items SET brief_state='queued'")
+        self.submit_all()
         self.collect()
         self.assertTrue(self.card(1)['featured'])
 
     def test_slow_source_does_not_delay_the_first_partial_edition_or_hold_a_lock(self):
-        self.now = at(10, 50)
+        self.now = at(9, 30)
         self.service.papers.side_effect = OSError()
-        self.service.headlines.return_value = [dict(kind='news', title='Research', source='Mock',
-                                                    url='https://example.org/story')]
+        self.service.headlines.return_value = [dict(kind='news', title='Research model', source='Mock',
+                                                    url='https://research.google/blog/story/')]
         self.collect()
-        send(self.path, work.next_one(self.path), [dict(brief(1), summary='进展')])
-        self.now = at(11)
+        self.submit_all()
+        self.now = at(9,40)
         def slow(*_):
             self.assertEqual(self.state()['push'], 'queued')
             self.assertTrue(self.post('/daily/item/1/save', dict(saved=1)).json['data']['saved'])
@@ -534,7 +552,7 @@ class Publication(Fixture):
         self.channel.tick()
         initial = self.state()['published_at']
         self.now = at(1, 30, '2026-12-26')
-        send(self.path, work.next_one(self.path), [brief(1)])
+        self.submit_all()
         self.collect()
         self.assertFalse(work.next_one(self.path))
         self.channel.tick()
@@ -544,7 +562,7 @@ class Publication(Fixture):
         self.assertIsNone(self.state())
 
     def test_rerank_lease_whole_set_and_fallback(self):
-        daily.ingest(self.path,DAY,[paper(i) for i in range(45)])
+        self.legacy(DAY,[paper(i) for i in range(45)])
         with connect(self.path,write=True) as db:
             db.execute("""UPDATE daily_items SET score=id,brief_state='ready',summary='初稿',title_zh='标题'""")
         feeds = {name: dict(state='ready') for name in ('feed/paper/a','feed/github/b','feed/news/c')}
@@ -575,12 +593,12 @@ class Publication(Fixture):
         self.assertFalse(work.next_one(self.path))
 
     def test_new_batch_invalidates_unfinished_ranking(self):
-        daily.ingest(self.path,DAY,[paper(i) for i in range(3)])
+        self.legacy(DAY,[paper(i) for i in range(3)])
         send(self.path,work.next_one(self.path),[brief(i) for i in (1,2,3)])
         feeds = {name: dict(state='ready') for name in ('feed/paper/a','feed/github/b','feed/news/c')}
         run.publish(self.path,at(9),feeds,True)
         old = work.next_one(self.path)
-        daily.ingest(self.path,DAY,[paper(9)])
+        self.legacy(DAY,[paper(9)])
         self.assertEqual(send(self.path,old,[dict(id=i,score=i,abstract_zh='根据原文重译。') for i in (1,2,3)]),[])
         send(self.path,work.next_one(self.path),[brief(4)])
         run.publish(self.path,at(9),feeds,True)
@@ -594,7 +612,7 @@ class Publication(Fixture):
         self.assertEqual(data['picks'][0]['id'],4)
 
     def test_no_backfill_and_top_ten_out_of_all_papers(self):
-        daily.ingest(self.path, DAY, [paper(i) for i in range(20)])
+        self.legacy(DAY, [paper(i) for i in range(20)])
         with connect(self.path, write=True) as db:
             db.execute("UPDATE daily_items SET score=id,brief_state='ready'")
         feeds = {name: dict(state='ready') for name in ('feed/paper/a', 'feed/news/b', 'feed/github/c')}
