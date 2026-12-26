@@ -1,0 +1,82 @@
+{% extends 'base.html' %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/ui.html' import csrf %}
+{% from 'components/daily.html' import colors, topic, short_day, art, kind, speed, typing %}
+{% set issue, x = daily.issue, daily.entry %}
+{% set busy = x.detail_state in ('queued', 'fetching', 'writing') %}
+{# 四种来历四种长相：原文事实细实线，作者说法虚线，实验结果粗墨线，模型推断是贴上去的便签 #}
+{% set basis = {'source': '原文事实', 'claim': '作者的说法', 'experiment': '实验结果', 'inference': '模型推断'} %}
+{% set heads = {'问题': '要解决什么', '方法': '怎么做的', '代码与数据': '代码和数据', '启发': '对我们有什么用', '用途': '能做什么', '可用性': '能不能直接用', '上手': '怎么上手'} %}
+{% block title %}{{ x.title }} · 早报 · 結 YUI{% endblock %}
+{% block body_class %}page-daily{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='daily.js') }}" defer></script>{% endblock %}
+{% block content %}
+<div class="wrap m daily dl-read" style="--c:{{ colors[topic(x)|trim] }}" data-read="{{ x.id }}">
+  <a class="back" href="{{ url_for('daily.issue', day=x.day) }}">{{ icon('back') }}{{ short_day(x.day) }}早报</a>
+  <header class="dl-head">
+    <span class="dl-art" aria-hidden="true">{{ art(x) }}</span>
+    <div class="dl-lede">
+      <span class="dl-kick">{{ kind(x) }}</span>
+      <h1>{{ x.title }}</h1>
+      {% if x.original_title and x.original_title != x.title %}<p class="dl-orig" lang="en">{{ x.original_title }}</p>{% endif %}
+      {% if x.kind == 'github' %}<p class="dl-speed">{{ speed(x) }}</p>{% endif %}
+    </div>
+  </header>
+
+  <div class="dl-cols">
+    <article class="dl-body" data-body data-state="{{ x.detail_state }}">
+      {% set verdict = x.detail.takeaway if x.detail else x.summary %}
+      {% if verdict %}<p class="dl-verdict">{{ verdict }}</p>{% endif %}
+      {% if x.detail and x.detail_state == 'ready' %}
+        {% if x.material == 'abstract' %}<p class="dl-note">{{ icon('info') }}只读到了摘要，没有读全文。要用里面的结论，请先看原文。</p>{% endif %}
+        {% set used = x.detail.sections|rejectattr('text', 'equalto', '文中没有')|map(attribute='basis')|list %}
+        <p class="dl-key" aria-label="每段话的来历">{% for key, label in basis.items() if key in used %}<span class="{{ key }}">{{ label }}</span>{% endfor %}</p>
+        {% for part in x.detail.sections %}
+        <section>
+          <h2>{{ heads.get(part.label, part.label) }}</h2>
+          {% if part.text == '文中没有' %}<p class="dl-gap">文中没有</p>
+          {% else %}<div class="dl-say {{ part.basis if part.basis in basis else 'inference' }}"><p{% if part.basis != 'inference' %} data-figures{% endif %}>{{ part.text }}</p>
+            {% if part.quote %}<details><summary>{{ basis.get(part.basis, '来历不明') }}<i>看原文这句{{ icon('down') }}</i></summary><q lang="en">{{ part.quote }}</q></details>{% else %}<small>{{ basis.get(part.basis, '来历不明') }}</small>{% endif %}</div>{% endif %}
+        </section>
+        {% endfor %}
+      {% else %}
+        {% set step = {'queued': 0, 'fetching': 1, 'writing': 2}.get(x.detail_state, -1) %}
+        <section class="dl-making" data-making data-state="{{ x.detail_state }}" role="status">
+          {% if x.detail_state == 'failed' %}
+          <h2>这次详解没写成</h2><p>原文可能读不到，或者写出来的数字对不上。可以再写一次，也可以直接看原文。</p>
+          {% elif busy %}
+          {{ typing() }}<h2>{{ ['排上队了，轮到就写', '正在读原文', '正在写详解'][step] }}</h2>
+          <ol class="dl-steps">{% for name in ('排队', '读原文', '写详解') %}<li class="{{ 'done' if loop.index0 < step else 'on' if loop.index0 == step }}">{{ name }}</li>{% endfor %}</ol>
+          <p>写好会自动换上来。先去看别的也行，回来就能看到。</p>
+          {% else %}
+          <h2>还没有详解</h2><p>图书管理员读完原文会写一份：要解决什么、怎么做的、结果和局限。</p>
+          {% endif %}
+          <p class="dl-err" data-err role="alert"></p>
+          <form method="post" action="{{ url_for('daily.request_detail', item_id=x.id) }}" data-ask{% if busy %} hidden{% endif %}>{{ csrf() }}<button class="btn">{{ '再写一次' if x.detail_state == 'failed' else '写一份详解' }}</button></form>
+          <button type="button" class="btn btn-line" data-look hidden>再看一眼</button>
+        </section>
+      {% endif %}
+    </article>
+
+    <aside class="dl-side">
+      <div class="dl-do">
+        <a class="btn" href="{{ x.url }}" target="_blank" rel="noopener noreferrer">{{ icon('out') }}<span>{{ '打开仓库' if x.kind == 'github' else '看原文' }}</span></a>
+        <form method="post" action="{{ url_for('daily.save', item_id=x.id) }}" data-save>{{ csrf() }}<input type="hidden" name="saved" value="{{ 0 if x.saved else 1 }}"><button class="btn btn-line" aria-pressed="{{ 'true' if x.saved else 'false' }}">{{ icon('keep') }}<span>{{ '收藏了' if x.saved else '收藏' }}</span></button></form>
+        {% if x.talk_url %}<a class="btn btn-line" href="{{ x.talk_url }}">{{ icon('talk') }}<span>看讨论</span></a>
+        {% else %}<form method="post" action="{{ url_for('daily.discuss', item_id=x.id) }}">{{ csrf() }}<button class="btn btn-line">{{ icon('talk') }}<span>讨论</span></button></form>{% endif %}
+        <a class="btn btn-line" href="{{ url_for('daily.task', item_id=x.id) }}">{{ icon('plus') }}<span>转成任务</span></a>
+      </div>
+      <dl class="dl-facts">
+        {% if x.authors %}<div><dt>作者</dt><dd>{{ x.authors[:4]|join('、') }}{% if x.authors|length > 4 %} 等 {{ x.authors|length }} 人{% endif %}</dd></div>{% endif %}
+        {% if x.license %}<div><dt>许可</dt><dd>{{ x.license }}</dd></div>{% endif %}
+        {% if x.kind == 'github' and x.stars is not none %}<div><dt>星星</dt><dd class="num">{{ '{:,}'.format(x.stars) }}</dd></div>{% endif %}
+        {% if x.tags %}<div><dt>方向</dt><dd>{{ x.tags|join('、') }}</dd></div>{% endif %}
+        {% if x.score is not none %}<div><dt>相关</dt><dd><b class="num">{{ x.score }}</b> / 100</dd></div>{% endif %}
+        {% if x.published_at %}<div><dt>发表</dt><dd class="num">{{ x.published_at|md }}</dd></div>{% endif %}
+        <div><dt>来源</dt><dd>{% for one in x.sources or [{'name': x.source, 'url': x.url}] %}<a href="{{ one.url }}" target="_blank" rel="noopener noreferrer">{{ one.name }}{{ icon('out') }}</a>{% endfor %}</dd></div>
+      </dl>
+    </aside>
+  </div>
+  <nav class="dl-next" data-next aria-label="接着看" hidden><a href="#"><span><small>接着看</small><b></b></span>{{ icon('arrow') }}</a></nav>
+</div>
+{% endblock %}

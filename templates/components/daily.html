@@ -1,0 +1,75 @@
+{% from 'components/icon.html' import icon %}
+{# 早报的公用部件。所有标题、摘要、标签和正文都来自外部或模型，只当纯文字输出。 #}
+
+{# 七个方向各一种颜色。一篇可以有几个标签，排在最前面的已知方向决定它的颜色和归类；还没写的多半没有标签，单放一组 #}
+{% set topics = [
+  dict(key='rec', name='三维重建', color='#2866B1'), dict(key='gs', name='高斯泼溅', color='#00AEE0'), dict(key='human', name='数字人与服装', color='#F39800'),
+  dict(key='body', name='具身智能', color='#00A27A'), dict(key='grip', name='机器人操作', color='#F2B700'), dict(key='vla', name='VLA', color='#E54465'),
+  dict(key='world', name='世界模型', color='#1B1D2A'), dict(key='other', name='其他', color='#8A8D99'), dict(key='late', name='还没写好', color='#8A8D99')] %}
+{% set known = {'三维重建': 'rec', '高斯泼溅': 'gs', '3DGS': 'gs', '数字人与服装': 'human', '数字人': 'human', '服装': 'human', '具身智能': 'body', '机器人操作': 'grip', 'VLA': 'vla', '世界模型': 'world'} %}
+{% set colors = dict(rec='#2866B1', gs='#00AEE0', human='#F39800', body='#00A27A', grip='#F2B700', vla='#E54465', world='#1B1D2A', other='#61646F', late='#61646F') %}
+{% set names = dict(rec='三维重建', gs='高斯泼溅', human='数字人与服装', body='具身智能', grip='机器人操作', vla='VLA', world='世界模型', other='论文', late='论文') %}
+{% macro topic(x) -%}{%- for tag in x.tags if tag in known -%}{%- if loop.first -%}{{ known[tag] }}{%- endif -%}{%- else -%}{{ 'other' if x.brief_state == 'ready' else 'late' }}{%- endfor -%}{%- endmacro %}
+{# 一条沾到的全部方向，按方向筛的时候用 #}
+{% macro reach(x) -%}{%- for tag in x.tags if tag in known -%}{{ known[tag] }} {% else -%}{{ 'other' if x.brief_state == 'ready' else 'late' }}{%- endfor -%}{%- endmacro %}
+
+{% macro weekday(day) -%}
+{%- set y, m, d = day[:4]|int, day[5:7]|int, day[8:]|int -%}{%- set y = y - 1 if m < 3 else y -%}
+星期{{ '日一二三四五六'[(y + y // 4 - y // 100 + y // 400 + [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4][m - 1] + d) % 7] }}
+{%- endmacro %}
+{% macro short_day(day) -%}{{ day[5:7]|int }} 月 {{ day[8:]|int }} 日{%- endmacro %}
+
+{# 小图：七个方向各一个几何形，GitHub 和资讯各一个。颜色由外面的 --c 定 #}
+{% macro glyph(key) -%}
+<svg class="dl-g" viewBox="0 0 64 64" aria-hidden="true">
+{%- if key == 'rec' -%}<path class="l" d="M32 8 54 20 32 32 10 20Z"/><path class="m" d="M10 20 32 32V56L10 44Z"/><path class="d" d="M54 20 32 32V56L54 44Z"/>
+{%- elif key == 'gs' -%}<ellipse class="m" cx="24" cy="36" rx="19" ry="10" transform="rotate(-38 24 36)"/><ellipse class="l" cx="42" cy="30" rx="15" ry="7.5" transform="rotate(24 42 30)"/><ellipse class="d" cx="36" cy="45" rx="10" ry="5" transform="rotate(-12 36 45)"/><circle class="d" cx="48" cy="15" r="3.4"/><circle class="l" cx="14" cy="16" r="4.6"/>
+{%- elif key == 'human' -%}<circle class="l" cx="32" cy="12" r="7.5"/><path class="m" d="M23 23H41L57 36 49 45 44 41 50 58H14L20 41 15 45 7 36Z"/><path class="d" d="M26 23H38L32 33Z"/>
+{%- elif key == 'body' -%}<path class="s" d="M20 14 36 30 24 48M36 30 50 46"/><circle class="l" cx="20" cy="14" r="7"/><circle class="d" cx="36" cy="30" r="6"/><circle class="l" cx="24" cy="49" r="7"/><circle class="l" cx="50" cy="47" r="7"/>
+{%- elif key == 'grip' -%}<rect class="m" x="25" y="6" width="14" height="14"/><path class="l" d="M10 46A22 22 0 0 1 32 20V31A11 11 0 0 0 21 46V56H10Z"/><path class="m" d="M54 46A22 22 0 0 0 32 20V31A11 11 0 0 1 43 46V56H54Z"/><rect class="d" x="26" y="43" width="12" height="12"/>
+{%- elif key == 'vla' -%}<path class="l" d="M6 24A20 20 0 0 1 46 24Z"/><circle class="d" cx="26" cy="18" r="6"/><path class="m" d="M6 30H46V37H6ZM6 42H30V49H6Z"/><path class="d" d="M38 40 58 50 38 60Z"/>
+{%- elif key == 'world' -%}<circle class="m" cx="32" cy="32" r="25"/><path class="k" d="M32 8C18 20 18 44 32 56C46 44 46 20 32 8M8 32H56"/>
+{%- elif key == 'github' -%}<path class="m" d="M14 12H21V52H14Z"/><path class="l" d="M21 40C21 28 44 34 44 20H51C51 40 28 32 28 46H21Z"/><circle class="d" cx="17.5" cy="12" r="7"/><circle class="d" cx="47.5" cy="15" r="7"/><circle class="d" cx="17.5" cy="52" r="7"/>
+{%- elif key == 'news' -%}<path class="l" d="M8 10H56V22H8Z"/><path class="m" d="M8 28H30V54H8Z"/><path class="d" d="M36 28H56V34H36ZM36 38H56V44H36ZM36 48H48V54H36Z"/>
+{%- else -%}<path class="l" d="M12 8H40L52 20V56H12Z"/><path class="m" d="M40 8 52 20H40Z"/><path class="d" d="M20 28H44V33H20ZM20 38H44V43H20Z"/>
+{%- endif -%}</svg>
+{%- endmacro %}
+{% macro art(x) %}{{ glyph(topic(x)|trim if x.kind == 'paper' else x.kind) }}{% endmacro %}
+{% macro kind(x) %}{% if x.kind == 'paper' %}{{ names[topic(x)|trim] }}{% elif x.kind == 'github' %}GitHub{% else %}{{ x.source or '资讯' }}{% endif %}{% endmacro %}
+
+{# 印刷色标：一篇论文一格，实心是写好的，浅的还没写 #}
+{% macro ink(papers) -%}
+<div class="dl-ink" data-ink aria-hidden="true">{% for t in topics %}{% set all, done = namespace(n=0), namespace(n=0) %}{% for x in papers if topic(x)|trim == t.key %}{% set all.n = all.n + 1 %}{% if x.brief_state == 'ready' %}{% set done.n = done.n + 1 %}{% endif %}{% endfor %}{% if all.n %}<i data-topic="{{ t.key }}" style="--c:{{ t.color }};--n:{{ all.n }};--w:{{ done.n }}"></i>{% endif %}{% endfor %}</div>
+{%- endmacro %}
+
+{# 涨星速度。两次采集比出来的和建库以来平均的不是一回事，分开说 #}
+{% macro speed(x) -%}
+{% if x.stars_per_day is not none and x.stars_per_day is defined %}<b class="num">+{{ '{:,.0f}'.format(x.stars_per_day) if x.stars_per_day >= 10 else '{:.1f}'.format(x.stars_per_day) }}</b>颗星 / 天<i>{{ '建库以来平均' if x.growth_basis == 'since_creation' else '最近实测' }}</i>{% elif x.stars is not none %}<b class="num">{{ '{:,}'.format(x.stars) }}</b>颗星{% endif %}
+{%- endmacro %}
+
+{% macro marks(x, no=0) -%}
+<span class="dl-tags">
+  {%- if no %}<em class="hot">今天先看 {{ no }}</em>{% elif x.brief_state == 'ready' and x.score is not none and x.score >= 80 %}<em class="hot">很相关</em>{% endif %}
+  {%- if x.brief_state == 'writing' %}<em class="now">正在写</em>{% elif x.brief_state == 'queued' %}<em>还没写</em>{% elif x.brief_state == 'failed' %}<em class="bad">没写成</em>
+  {%- elif x.detail_state == 'ready' %}<em class="ok">有详解</em>{% elif x.detail_state in ('queued', 'fetching', 'writing') %}<em class="now">详解在写</em>{% endif %}
+  {%- if x.saved %}<em class="kept">{{ icon('keep') }}收藏了</em>{% endif -%}
+</span>
+{%- endmacro %}
+
+{# 列表里的一行 #}
+{% macro row(x, no=0, day=false) -%}
+<a class="dl-row" href="{{ url_for('daily.item', item_id=x.id) }}" data-item="{{ x.id }}" style="--c:{{ colors[topic(x)|trim] }}"{% if x.brief_state != 'ready' %} lang="en"{% endif %}><b>{{ x.title }}</b>{% if x.summary %}<small>{{ x.summary }}</small>{% endif %}
+  {%- if day %}<span class="dl-tags"><em>{{ short_day(x.day) }}</em><em>{{ kind(x) }}</em>{% if x.saved %}<em class="kept">{{ icon('keep') }}收藏了</em>{% endif %}</span>{% elif x.kind == 'news' %}<span class="dl-tags"><em>{{ x.source }}</em>{% if x.sources|length > 1 %}<em>另有 {{ x.sources|length - 1 }} 处在说</em>{% endif %}{% if x.saved %}<em class="kept">{{ icon('keep') }}收藏了</em>{% endif %}</span>{% else %}{{ marks(x, no) }}{% endif %}</a>
+{%- endmacro %}
+
+{# 正在写：一排铅字，一个个落下来 #}
+{% macro typing() -%}<span class="dl-type" aria-hidden="true">{% for i in range(7) %}<i style="--i:{{ i }};--c:{{ topics[i].color }}"></i>{% endfor %}</span>{%- endmacro %}
+
+{# 「发现」页上的入口。后端给了今天的头条就露出来 #}
+{% macro door(tease=none) -%}
+<a class="dl-door" href="{{ url_for('daily.today') }}"{% if tease %} style="--c:{{ colors[topic(tease)|trim] }}"{% endif %}>
+  <span class="dl-door-art">{{ art(tease) if tease and tease.title else glyph('news') }}</span>
+  <span class="dl-door-txt"><span><b class="dl-flag">早报</b>{% if tease %}<small class="num">{{ tease.day[5:7]|int }}/{{ tease.day[8:]|int }}</small>{% endif %}</span>
+    <b>{{ tease.title if tease and tease.title else '新论文、GitHub 热门项目和 AI 资讯' }}</b></span>
+  {{ icon('arrow') }}</a>
+{%- endmacro %}

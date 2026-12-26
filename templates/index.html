@@ -5,6 +5,7 @@
 {% from 'components/plain.html' import lock %}
 {% from 'components/projects.html' import panorama, family %}
 {% from 'components/art.html' import wave_key, level_card, direction_bar with context %}
+{% from 'components/daily.html' import door with context %}
 {% block title %}发现 · 結 YUI{% endblock %}
 {% block body_class %}page-home{% endblock %}
 {% block content %}
@@ -25,6 +26,7 @@
       {{ level_card() }}
     </div>
   </header>
+  {% if daily_enabled %}{{ door(daily_teaser() if daily_teaser else none) }}{% endif %}
 
   {% for note in notes %}{% set names = note.names.split('、') %}
   <a class="echo" href="{{ url_for('detail', task_id=note.id) }}">{{ icon('clap') }}<span><b>{{ names[:3]|join('、') }}{% if names|length > 3 %} 等 {{ names|length }} 人{% endif %}为你鼓掌</b> · {{ note.title|short }}</span></a>

@@ -1,0 +1,118 @@
+{% extends 'base.html' %}
+{% from 'components/icon.html' import icon %}
+{% from 'components/daily.html' import topics, colors, topic, reach, weekday, short_day, glyph, art, kind, ink, speed, row, typing %}
+{% set issue, papers = daily.issue, daily.entries|selectattr('kind', 'equalto', 'paper')|list %}
+{% set repos, news = daily.entries|selectattr('kind', 'equalto', 'github')|list, daily.entries|selectattr('kind', 'equalto', 'news')|list %}
+{% block title %}{{ short_day(issue.day) }}早报 · 結 YUI{% endblock %}
+{% block body_class %}page-daily{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='daily.js') }}" defer></script>{% endblock %}
+{% macro top(x, no) %}<a class="dl-top{{ ' lead' if no == 1 }}" href="{{ url_for('daily.item', item_id=x.id) }}" style="--c:{{ colors[topic(x)|trim] }}" data-item="{{ x.id }}">
+  {% if no == 1 %}<span class="dl-art" aria-hidden="true">{{ art(x) }}</span>{% endif %}
+  <span class="dl-no num">{{ no }}</span>
+  <span class="dl-txt"><span class="dl-kick">{{ kind(x) }}</span><b>{{ x.title }}</b><small>{{ x.summary }}</small></span>
+  {% if no > 1 %}{{ art(x) }}{% endif %}
+</a>{% endmacro %}
+{% block content %}
+{% set front = daily.picks|map(attribute='id')|list %}
+{% macro more(count, wide, slim) %}{% if count > slim %}<button type="button" class="dl-more{{ ' slim-only' if count <= wide }}" aria-expanded="false"><span class="wide">还有 {{ count - wide }} 条</span><span class="slim">还有 {{ count - slim }} 条</span><span class="less">收起</span>{{ icon('down') }}</button>{% endif %}{% endmacro %}
+<div class="wrap m daily" data-daily data-state="{{ issue.state }}" data-done="{{ issue.completed }}">
+  <header class="dl-mast">
+    <h1 class="dl-flag">早报</h1>
+    <p class="dl-date"><b class="num">{{ issue.day[5:7]|int }}<i>/</i>{{ issue.day[8:]|int }}</b><span>{{ weekday(issue.day) }}<small class="num">{{ issue.day[:4] }}</small></span></p>
+    <nav class="dl-flip" aria-label="翻看往期">
+      {% if daily.previous %}<a class="icon-btn" rel="prev" href="{{ url_for('daily.issue', day=daily.previous) }}" aria-label="前一期，{{ short_day(daily.previous) }}" title="{{ short_day(daily.previous) }}">{{ icon('back') }}</a>{% endif %}
+      {% if daily.following %}<a class="icon-btn" rel="next" href="{{ url_for('daily.issue', day=daily.following) }}" aria-label="后一期，{{ short_day(daily.following) }}" title="{{ short_day(daily.following) }}">{{ icon('arrow') }}</a>{% endif %}
+      <a class="chip" href="{{ url_for('daily.archive') }}">{{ icon('calendar') }}往期</a>
+    </nav>
+    {% if papers %}{{ ink(papers) }}{% else %}<div class="dl-ink bare" aria-hidden="true"></div>{% endif %}
+    {% if daily.entries %}<p class="dl-sum">{% if papers %}<a href="#papers"><b class="num">{{ papers|length }}</b>篇论文</a>{% elif issue.paper_state in ('none', 'failed') %}<a href="#papers">{{ '今天没有新论文' if issue.paper_state == 'none' else '论文没抓到' }}</a>{% endif %}{% if repos %}<a href="#repos"><b class="num">{{ repos|length }}</b>个项目</a>{% endif %}{% if news %}<a href="#news"><b class="num">{{ news|length }}</b>条资讯</a>{% endif %}</p>{% endif %}
+  </header>
+
+  {% if issue.state in ('writing', 'partial') and daily.entries %}
+  <div class="dl-now" role="status">{{ typing() }}<p><b>{{ '今天的正在写' if issue.state == 'writing' else '先发了写好的，剩下的还在补' if issue.completed < issue.total else '先发了项目和资讯，论文还没抓到' if issue.paper_state == 'failed' else '写好的先发了' }}</b><span>写好 <b class="num">{{ issue.completed }}</b> 条，一共 <b class="num">{{ issue.total }}</b> 条{% if issue.notice %}。{{ issue.notice }}{% endif %}</span></p></div>
+  {% elif issue.notice and daily.entries %}<p class="dl-note">{{ icon('info') }}{{ issue.notice }}</p>{% endif %}
+
+  {% if not daily.entries %}
+  <section class="dl-wait">{{ typing() }}
+    <h2>{{ '这一期还是空的' if issue.state == 'published' else '今天的早报还没来' }}</h2>
+    <p>{{ issue.notice or ('新论文一公布就开始写。' if issue.paper_state == 'waiting' else '正在收今天的内容，写好就放上来。') }}</p>
+    {% if daily.previous %}<a class="btn" href="{{ url_for('daily.issue', day=daily.previous) }}">先看 {{ short_day(daily.previous) }}的{{ icon('arrow') }}</a>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if daily.picks %}
+  <section class="dl-front{{ ' tall' if daily.picks|length in (5, 9) }}" aria-labelledby="dl-top"><h2 id="dl-top" class="sr-only">今天先看这几件</h2>
+    {# 头条旁边站三条，剩下的排在下面；五条、九条时旁边站四条，下面就不会剩一条孤零零的 #}
+    {% set by = 4 if daily.picks|length in (5, 9) else 3 %}{% set rest = daily.picks[1 + by:] %}
+    {{ top(daily.picks[0], 1) }}
+    {% if daily.picks|length > 1 %}<div class="dl-by">{% for x in daily.picks[1:1 + by] %}{{ top(x, loop.index + 1) }}{% endfor %}</div>{% endif %}
+    {% if rest %}<div class="dl-rest{{ ' two' if rest|length % 3 }}">{% for x in rest %}{{ top(x, loop.index + 1 + by) }}{% endfor %}</div>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if daily.weekly %}
+  <section class="dl-week"><h2>这一周的论文<em class="num">{{ daily.weekly|length }}</em></h2>
+    <ol>{% for x in daily.weekly %}<li>{{ row(x, day=true) }}</li>{% endfor %}</ol></section>
+  {% endif %}
+
+  {% if papers %}
+  <section class="dl-papers" id="papers">
+    <h2>论文<em class="num">{{ papers|length }}</em></h2>
+    {% if papers|length > 8 %}
+    <div class="dl-pick" data-pick>
+      <label class="search">{{ icon('search') }}<input type="search" placeholder="在这些论文里找" aria-label="在这些论文里找" autocomplete="off"></label>
+      <div class="dl-chips" role="group" aria-label="按方向看">
+        <button type="button" class="chip" data-topic="" aria-pressed="true">全部</button>
+        {% set hot = papers|selectattr('brief_state', 'equalto', 'ready')|rejectattr('score', 'none')|selectattr('score', 'ge', 80)|list %}
+        {% if hot %}<button type="button" class="chip" data-topic="hot" aria-pressed="false">很相关<span class="num">{{ hot|length }}</span></button>{% endif %}
+        {% for t in topics %}{% set hits = namespace(n=0) %}{% for x in papers if t.key in (reach(x)|string).split() %}{% set hits.n = hits.n + 1 %}{% endfor %}
+        {% if hits.n %}<button type="button" class="chip" data-topic="{{ t.key }}" aria-pressed="false" style="--c:{{ t.color }}"><i></i>{{ t.name }}<span class="num">{{ hits.n }}</span></button>{% endif %}{% endfor %}
+      </div>
+    </div>
+    <div class="dl-hits" data-hits hidden><p role="status"></p><ol></ol></div>
+    {% endif %}
+    {% set at = {} %}{% for x in papers %}{% set _ = at.update({x.id: loop.index0}) %}{% endfor %}
+    <div class="dl-groups" data-groups>
+    {% for t in topics %}{% set mine = namespace(rows=[], late=[]) %}
+    {% for x in papers if topic(x)|trim == t.key %}{% if x.id in front %}{% set mine.late = mine.late + [x] %}{% else %}{% set mine.rows = mine.rows + [x] %}{% endif %}{% endfor %}
+    {% set mine = mine.rows + mine.late %}{% if mine %}
+    <section class="dl-group" data-group="{{ t.key }}" style="--c:{{ t.color }}">
+      <h3>{{ glyph(t.key) }}{{ t.name }}</h3>
+      <ol class="dl-few four">{% for x in mine %}<li data-at="{{ at[x.id] }}" data-reach="{{ reach(x)|trim }}{{ ' hot' if x.brief_state == 'ready' and x.score is not none and x.score >= 80 }}">{{ row(x, front.index(x.id) + 1 if x.id in front else 0) }}</li>{% endfor %}</ol>
+      {{ more(mine|length, 4, 2) }}
+    </section>
+    {% endif %}{% endfor %}
+    </div>
+  </section>
+  {% elif daily.entries %}
+  <section class="dl-papers dl-none" id="papers"><h2>论文</h2>
+    {% if issue.paper_state == 'none' %}<p><b>arXiv 今天没有公布新论文</b>周末和放假时都这样，下一批出来就补上。</p>
+    {% elif issue.paper_state == 'failed' %}<p><b>今天的论文没抓到</b>不代表今天没有新论文，稍后会再试。</p>
+    {% else %}<p><b>还没看到今天的新论文</b>arXiv 一公布就开始写。</p>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if repos %}
+  <section class="dl-repos" id="repos"><h2>GitHub<em class="num">{{ repos|length }}</em></h2>
+    <ol class="dl-few six">{% for x in repos %}<li><a class="dl-repo" href="{{ url_for('daily.item', item_id=x.id) }}" data-item="{{ x.id }}"><span class="dl-speed">{{ speed(x) }}</span><b>{{ x.title }}</b>{% if x.original_title and x.original_title != x.title %}<code>{{ x.original_title }}</code>{% endif %}<small>{{ x.summary }}</small>
+      <span class="dl-tags">{% if x.license %}<em>{{ x.license }}</em>{% endif %}{% for tag in x.tags[:2] %}<em>{{ tag }}</em>{% endfor %}{% if x.brief_state in ('queued', 'writing') %}<em class="now">还没写</em>{% elif x.detail_state == 'ready' %}<em class="ok">有详解</em>{% endif %}{% if x.saved %}<em class="kept">{{ icon('keep') }}收藏了</em>{% endif %}</span></a></li>{% endfor %}</ol>
+    {{ more(repos|length, 6, 4) }}
+  </section>
+  {% endif %}
+
+  {% if news %}
+  <section class="dl-news" id="news"><h2>资讯<em class="num">{{ news|length }}</em></h2>
+    <ol class="dl-few eight">{% for x in news %}<li>{{ row(x) }}</li>{% endfor %}</ol>
+    {{ more(news|length, 8, 5) }}
+  </section>
+  {% endif %}
+
+  {% if daily.entries %}
+  <nav class="dl-turn" aria-label="翻看往期">
+    {% if daily.previous %}<a href="{{ url_for('daily.issue', day=daily.previous) }}">{{ icon('back') }}<span><small>前一期</small><b>{{ short_day(daily.previous) }} {{ weekday(daily.previous) }}</b></span></a>{% endif %}
+    {% if daily.following %}<a class="on" href="{{ url_for('daily.issue', day=daily.following) }}"><span><small>后一期</small><b>{{ short_day(daily.following) }} {{ weekday(daily.following) }}</b></span>{{ icon('arrow') }}</a>
+    {% else %}<a class="on" href="{{ url_for('daily.archive') }}"><span><small>更早的</small><b>全部往期和收藏</b></span>{{ icon('arrow') }}</a>{% endif %}
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}

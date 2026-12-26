@@ -44,6 +44,7 @@
   {% if request.blueprint == 'library' or request.endpoint == 'detail' %}<link rel="stylesheet" href="{{ url_for('static', filename='library.css') }}">{% endif %}
   {% if request.endpoint in ('index', 'project', 'mine', 'detail', 'archive.board', 'big_list') %}<link rel="stylesheet" href="{{ url_for('static', filename='projects.css') }}">{% endif %}
   {% if request.endpoint == 'recap_page' %}<link rel="stylesheet" href="{{ url_for('static', filename='recap.css') }}">{% endif %}
+  {% if request.blueprint == 'daily' or (daily_enabled and request.endpoint == 'index') %}<link rel="stylesheet" href="{{ url_for('static', filename='daily.css') }}">{% endif %}
   {% endset %}
   {% if not arriving %}{{ sheets }}{% endif %}
   <script type="application/json" id="block-data">{{ block_data|tojson }}</script>
@@ -65,7 +66,7 @@
   {% if here in ('mine', 'notes.mine', 'notes.at_me', 'archive.trash') %}{% set section = 'mine' %}
   {% elif here.startswith('talk.') or here.startswith('shame.') or here.startswith('work.') or here.startswith('library.') or here in ('notes.everyone', 'notes.person') %}{% set section = 'team' %}
   {% elif here in ('honors', 'recap_page') or here.startswith('play') %}{% set section = 'honors' %}
-  {% elif here in ('index', 'project', 'big_list', 'archive.board') %}{% set section = 'discover' %}
+  {% elif here in ('index', 'project', 'big_list', 'archive.board') or here.startswith('daily.') %}{% set section = 'discover' %}
   {% else %}{% set section = '' %}{% endif %}
   <header class="top">
     <div class="top-in">
