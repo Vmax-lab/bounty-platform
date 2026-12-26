@@ -146,7 +146,7 @@ class Editor(Fixture):
             self.assertEqual(self.editor.turn(demand_only=True),1)
             self.assertEqual(self.card(i)['detail_state'],'ready')
         self.assertEqual([call.args[0]['model'] for call in self.model.call_args_list],
-                         ['gpt-6-luna','gpt-6.3-astra','gpt-6.2-sol','gpt-6.3-astra'])
+                         ['gpt-6-luna','gpt-6.3-astra','gpt-6.3-astra','gpt-6.3-astra'])
         self.assertEqual(self.actions.count('/responses'),2)
         self.assertEqual(len(list(self.editor.drafts.glob('*/draft-1.json'))),4)
         ledger = self.editor.pool.db
@@ -158,6 +158,20 @@ class Editor(Fixture):
             self.assertIn('max_completion_tokens',payload)
             self.assertNotIn('temperature',payload)
         self.assertFalse(self.editor.turn())
+
+    def test_project_detail_uses_pro_and_its_own_demand_budget_only_after_a_click(self):
+        self.legacy(DAY,[dict(kind='github',url='https://github.com/example/code',title='Project',text='Source tree.')])
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_items SET brief_state='ready',material='full'")
+        self.assertIsNone(self.editor.turn())
+        self.model.assert_not_called()
+        self.assertEqual(self.post('/daily/item/1/detail').status_code,200)
+        self.model.return_value = completion([detail(1,'github')])
+        self.assertEqual(self.editor.turn(demand_only=True),1)
+        self.assertEqual(self.model.call_args.args[0]['model'],'gpt-6.3-astra')
+        self.assertFalse(self.actions.count('/responses'))
+        self.assertEqual(self.editor.pool.db.execute(
+            "SELECT count(*) FROM calls WHERE demand<>'' AND issue=''").fetchone()[0],1)
 
     def test_rerank_all_or_none_and_no_weak_format_fallback(self):
         self.legacy(DAY,[paper(1),paper(2)])

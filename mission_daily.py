@@ -152,7 +152,8 @@ class Writer:
         public = [{k:row.get(k) for k in fields} for row in rows]
         messages = [dict(role='system', content=prompt),dict(role='user', content=encode(public).decode())]
         cap = {'brief':9200,'score':4600,'translate':8100,'detail':5600}[phase]
-        tier = 'fast' if phase=='brief' else 'standard'
+        # Every member-requested detail uses pro. Papers take the dedicated compose path above.
+        tier = {'brief':'fast','detail':'pro'}.get(phase,'standard')
         name = f'draft-{attempt}.json'
         if (directory/name).is_file():
             data = json.loads((directory/name).read_bytes())['raw']

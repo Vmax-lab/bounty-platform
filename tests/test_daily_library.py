@@ -28,6 +28,32 @@ class Reports(Fixture):
             intuition='残差与输入相加。',basis='inference',quote='',refs=[]))
         self.assertEqual(send(self.path,job,[draft]),[n])
 
+    def test_additive_migration_and_restore_keep_existing_docs_and_source_labels(self):
+        import sqlite3
+        from contextlib import closing
+        ident = library.save(self.path,1,'项目手稿','原记录','示例')
+        with connect(self.path,write=True) as db:
+            db.execute('DROP INDEX daily_report')
+            db.execute('DROP INDEX daily_to_store')
+            db.execute('ALTER TABLE docs DROP COLUMN daily_item_id')
+            db.execute('ALTER TABLE daily_items DROP COLUMN library_due')
+        initialize(self.path)
+        initialize(self.path)
+        n = self.prepare()
+        self.assertTrue(store.flush(self.path,1))
+        copy = self.root/'restored.sqlite3'
+        with connect(self.path) as db, closing(sqlite3.connect(copy)) as dest:
+            db.backup(dest)
+        initialize(copy)
+        self.assertFalse(store.flush(copy,2))
+        with connect(copy) as db:
+            self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
+            old = library.get(db,ident,2)
+            self.assertEqual((old['body'],old['writer'],old['daily_item_id']),('项目手稿','成员甲',None))
+            doc = library.get(db,ident+1,2)
+            self.assertEqual((doc['daily_item_id'],doc['writer']),(n,library.DAILY_LABEL))
+            self.assertEqual(store.data(db,doc)['item_id'],n)
+
     def test_label_not_custodian_in_list_detail_revision_search_export_and_api(self):
         n = self.prepare()
         self.assertTrue(store.flush(self.path,1))
