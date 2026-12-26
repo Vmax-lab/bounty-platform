@@ -839,7 +839,8 @@ def doc_shelve(doc_id):
 @api.get('/leads')
 def lead_list():
     with connect(database()) as db:
-        return ok(dict(leads=library.leads(db), lead=library.is_lead(db, g.user['id'])))
+        ids = {row[0] for row in db.execute('SELECT user_id FROM leads')}
+        return ok(dict(leads=[p for p in roster(db) if p['id'] in ids], lead=g.user['id'] in ids))
 
 
 @api.post('/leads')

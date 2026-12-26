@@ -3,19 +3,20 @@ import os
 from pathlib import Path
 from flask import g, request, session, redirect, url_for, render_template, flash
 from team_accounts import TeamAccounts, AccountError, COOKIE_SECONDS
-from .db import connect
+from .db import _never_reuse, connect
 
 
 def _profiles(path):
     with connect(path) as db:
         if 'identity_id' in {row['name'] for row in db.execute('PRAGMA table_info(users)')}:
+            _never_reuse(db, 'users')  # Old links and assignments must never point at a replacement.
             return
         # Profile names are display data. The only unique login name lives in
         # the shared account store; local integer IDs continue owning all tasks.
         db.execute('PRAGMA foreign_keys=OFF')
         db.execute('BEGIN IMMEDIATE')
         db.execute('''CREATE TABLE users_team (
-            id INTEGER PRIMARY KEY, name TEXT NOT NULL, password TEXT NOT NULL DEFAULT '!',
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, password TEXT NOT NULL DEFAULT '!',
             title_key TEXT, play_seen TEXT NOT NULL DEFAULT '', notes_seen_at TEXT,
             identity_id TEXT UNIQUE)''')
         db.execute('''INSERT INTO users_team(id,name,password,title_key,play_seen,notes_seen_at)

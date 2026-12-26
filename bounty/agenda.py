@@ -211,13 +211,13 @@ def crew(db, viewer, args, filters, *, default_tz, at, hue):
             done.append(row['id'])
 
     everyone = {person['id']: dict(id=person['id'], name=person['name'], tasks=[], days=[], done=0) for person in roster(db)}
-    names = {row['id']: row['name'] for row in db.execute('SELECT id,name FROM users')}
     held, finished = set(), set(done)
     for row in db.execute('SELECT task_id,user_id FROM task_members ORDER BY task_id'):
         tid, uid = row['task_id'], row['user_id']
-        if tid in tasks:   # 已经不在的成员，手上还有没关的也列出来，好转给别人
+        if tid in tasks:
             held.add(tid)
-            everyone.setdefault(uid, dict(id=uid, name=names[uid], tasks=[], days=[], done=0))['tasks'].append(tasks[tid])
+            if uid in everyone:
+                everyone[uid]['tasks'].append(tasks[tid])
         elif tid in finished and uid in everyone:
             everyone[uid]['done'] += 1
 

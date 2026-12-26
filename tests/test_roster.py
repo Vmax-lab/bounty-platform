@@ -10,8 +10,10 @@ import time
 import unittest
 
 from app import create_app
+from bounty import library, notes, private
 from bounty.db import connect
 from bounty.service import act
+from bounty.team_auth import _profiles
 from bounty.teams import split_many
 
 
@@ -60,6 +62,151 @@ class RosterTest(unittest.TestCase):
         result = self.client.get('/api/v1/members', headers=self.headers)
         self.assertEqual(result.status_code, 200)
         return result.json['data']
+
+    def remove_accounts(self, *keys):
+        with sqlite3.connect(self.accounts) as db:
+            for key in keys:
+                db.execute('DELETE FROM identity_access WHERE user_id=?', (key,))
+                db.execute('DELETE FROM identity_users WHERE id=?', (key,))
+                db.execute('DELETE FROM accounts WHERE id=?', (key,))
+
+    def profiles(self):
+        with connect(self.path) as db:
+            return dict(db.execute('SELECT identity_id,id FROM users'))
+
+    def test_work_lists_only_current_ids_but_keeps_individual_history(self):
+        task, (new, twin) = self.handed_in('new', 'twin')
+        for n in range(5):
+            act(self.path, task, new, 'comment', f'进展 {n}', via='cli')
+        self.remove_accounts('orphan', 'new')
+        page = self.browser.get('/team/work?period=all')
+        self.assertEqual(page.status_code, 200)
+        for name in ('旧档案', '已移除', '已撤权'):
+            self.assertNotIn(name, page.text)
+        data = self.client.get('/api/v1/work?period=all', headers=self.headers).json['data']
+        self.assertEqual(data['people'], [])
+        self.assertEqual({p['id'] for p in data['idle']}, {twin, self.owner(task)})
+        history = self.client.get(f'/api/v1/work?period=all&user_id={new}', headers=self.headers).json['data']
+        self.assertEqual(history['person'], dict(id=new, name='同名'))
+        self.assertEqual((history['entries_total'], len(history['medals'])), (5, 1))
+        self.assertIn('进展 0', self.browser.get(f'/team/work/{new}?period=all').text)
+
+    def test_former_teammates_are_not_listed_on_calendar_or_in_notes(self):
+        task, (new, twin) = self.handed_in('new', 'twin')
+        notes.write(self.path, new, '之前的进展')
+        self.remove_accounts('orphan', 'new')
+        data = self.browser.get('/tasks/calendar/people').json['data']
+        self.assertEqual({p['id'] for p in data['people'] + data['rest']}, {twin, self.owner(task)})
+        self.assertEqual(data['spare'], [])
+        with self.app.app_context(), connect(self.path) as db:
+            for crew_only in (False, True):
+                cards = notes.team(db, self.owner(task), timezone.utc, crew_only)
+                self.assertEqual(cards['crew_size'], 1)
+                self.assertEqual([p['id'] for p in cards['people'] + cards['quiet']], [twin])
+        self.assertEqual(self.profiles()['new'], new)
+
+    def test_only_unreferenced_deleted_profiles_are_pruned(self):
+        self.remove_accounts('orphan')
+        self.members()
+        before = self.profiles()
+        self.assertNotIn('removed', before)
+        self.assertIn(None, before)
+        self.assertEqual(before['denied'], 4)
+        with connect(self.path, write=True) as db:
+            db.executemany("INSERT INTO users(name,identity_id) VALUES('同名',?)",
+                           [('disabled',), ('expired',), ('other',), ('',), ('unused',)])
+        highest = self.profiles()['unused']
+        self.remove_accounts('new')
+        self.members()
+        after = self.profiles()
+        self.assertEqual(set(after), {None, '', 'denied', 'owner', 'twin', 'disabled', 'expired', 'other'})
+        self.assertEqual(after['twin'], before['twin'])
+        self.allow('denied', 1)
+        self.assertIn(dict(id=4, name='denied'), self.members())
+        with connect(self.path, write=True) as db:
+            uid = db.execute("INSERT INTO users(name,identity_id) VALUES('同名','later')").lastrowid
+            self.assertGreater(uid, highest)
+
+    def test_existing_profile_database_upgrades_once_without_recycling_ids(self):
+        path = self.accounts.with_name('upgrade.sqlite')
+        with connect(path) as db:
+            db.executescript("""CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, identity_id TEXT UNIQUE);
+                CREATE TABLE leads(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
+                INSERT INTO users VALUES(8,'同名','kept'),(9,'同名','gone');
+                INSERT INTO leads VALUES(8);""")
+        _profiles(path)
+        with connect(path) as db:
+            db.execute('DELETE FROM users WHERE id=9')
+        _profiles(path)
+        with connect(path) as db:
+            self.assertEqual(db.execute('SELECT identity_id FROM leads JOIN users ON id=user_id').fetchone()[0], 'kept')
+            self.assertGreater(db.execute("INSERT INTO users(name,identity_id) VALUES('同名','later')").lastrowid, 9)
+            self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
+
+    def test_mentions_follows_roles_and_notification_references_survive(self):
+        self.remove_accounts('orphan')
+        task, _ = self.handed_in('new')
+        owner = self.owner(task)
+        with connect(self.path, write=True) as db:
+            for key in ('mentioned', 'following', 'lead', 'manager', 'actor', 'recipient', 'reader', 'unused'):
+                db.execute("INSERT INTO users(name,identity_id) VALUES(?,?)", (key, key))
+            ids = dict(db.execute('SELECT identity_id,id FROM users'))
+            db.execute("INSERT INTO topics(id,title,user_id,created_at,only_for) VALUES(1,'讨论',?,'',?)",
+                       (owner, f",{ids['reader']},"))
+            db.execute("INSERT INTO posts(id,topic_id,user_id,body,created_at) VALUES(1,1,?,'文字','')", (owner,))
+            db.execute('INSERT INTO post_mentions VALUES(1,?)', (ids['mentioned'],))
+            db.execute("INSERT INTO interests VALUES(?,'实验')", (ids['following'],))
+            db.execute('INSERT INTO leads VALUES(?)', (ids['lead'],))
+            db.execute("INSERT INTO projects(name,owner_id) VALUES('项目',?)", (ids['manager'],))
+            db.execute("""INSERT INTO dingtalk_events(task_id,kind,event_id,actor,recipients,state,created_at,due)
+                          VALUES(?,'assigned',1,?,?,'queued',0,0)""", (task, ids['actor'], json.dumps([ids['recipient']])))
+        self.members()
+        del ids['unused']
+        self.assertEqual(self.profiles(), ids)
+        self.assertEqual(self.client.get('/api/v1/leads', headers=self.headers).json['data']['leads'], [])
+        with self.app.app_context(), connect(self.path) as db:
+            self.assertEqual(private.keepers(db, '项目'), [])
+            self.assertEqual(db.execute('SELECT user_id FROM leads').fetchone()[0], ids['lead'])
+            self.assertEqual(db.execute("SELECT owner_id FROM projects WHERE name='项目'").fetchone()[0], ids['manager'])
+            self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
+
+    def test_document_visibility_list_omits_removed_readers_without_changing_permissions(self):
+        self.members()
+        ids = self.profiles()
+        doc = library.save(self.path, ids['owner'], '正文', '资料', '项目', closed=True, people=[ids['new']])
+        self.remove_accounts('orphan', 'new')
+        with self.app.app_context(), connect(self.path) as db:
+            row = db.execute('SELECT * FROM docs WHERE id=?', (doc,)).fetchone()
+            self.assertEqual(library.who(db, row)['text'], '主负责人')
+            self.assertEqual(db.execute('SELECT user_id FROM doc_people WHERE doc_id=?', (doc,)).fetchone()[0], ids['new'])
+
+    def test_incomplete_empty_stale_and_unavailable_directory_never_prune(self):
+        self.members()  # 有账号缺身份映射，不能判定已删除。
+        before = self.profiles()
+        self.assertIn('removed', before)
+        self.remove_accounts('orphan')
+        directory = self.app.extensions['team_accounts']
+        with sqlite3.connect(self.accounts) as db:
+            db.execute("UPDATE account_metadata SET value='0' WHERE key='updated_at'")
+        self.assertEqual(self.browser.get('/team/work').status_code, 503)
+        self.assertEqual(self.profiles(), before)
+        with sqlite3.connect(self.accounts) as db:
+            db.execute("UPDATE account_metadata SET value=? WHERE key='updated_at'", (str(time.time()*1000),))
+            db.execute('DELETE FROM identity_access')
+        with connect(self.path) as db:
+            self.assertEqual(directory.roster(db), [])
+        self.assertEqual(self.profiles(), before)
+        with sqlite3.connect(self.accounts) as db:
+            db.execute('DELETE FROM identity_users')
+            db.execute('DELETE FROM accounts')
+        with connect(self.path) as db:
+            self.assertEqual(directory.roster(db), [])
+        self.assertEqual(self.profiles(), before)
+        with sqlite3.connect(self.accounts) as db:
+            db.execute('DROP TABLE identity_users')
+        with connect(self.path) as db, self.assertRaises(sqlite3.OperationalError):
+            directory.roster(db)
+        self.assertEqual(self.profiles(), before)
 
     def assign(self, uid):
         return self.client.post('/api/v1/tasks', headers=self.headers, json=dict(

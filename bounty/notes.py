@@ -297,6 +297,7 @@ def ago(value):
 def team(db, viewer, tz, crew_only=False):
     """The 大家 page: open problems waiting for help, then one card per person (most recently active first), then the
     people who have been quiet for a week, shown only by what they are doing."""
+    current = {person['id'] for person in roster(db, exclude=viewer)}
     select, seen, can = note_select(db, viewer), see(db, viewer), visible(db, viewer)
     stuck = [note for note in _decorate(db, db.execute(f'''{select} WHERE n.kind='problem' AND {can}
         AND n.solved_at IS NULL AND n.user_id<>:viewer AND COALESCE(s.status,'')<>'done'
@@ -304,6 +305,7 @@ def team(db, viewer, tz, crew_only=False):
     crew = {row[0] for row in db.execute('''SELECT DISTINCT b.user_id FROM task_members a JOIN task_members b ON b.task_id=a.task_id
         JOIN tasks t ON t.id=a.task_id WHERE a.user_id=? AND t.deleted_at IS NULL AND t.status IN ('open','active','review')
           AND t.deadline>?''', (viewer, now()))}
+    crew &= current
     doing = defaultdict(list)
     for row in db.execute(f'''SELECT m.user_id,t.id,t.title,
             (SELECT d.title FROM todos d WHERE d.user_id=m.user_id AND d.task_id=t.id AND d.state='doing' AND d.private=0
@@ -321,7 +323,7 @@ def team(db, viewer, tz, crew_only=False):
             (SELECT n.tz FROM notes n WHERE n.user_id=u.id AND n.tz IS NOT NULL ORDER BY n.id DESC LIMIT 1) tz,
             (SELECT MAX(e.created_at) FROM events e WHERE e.user_id=u.id) acted
         FROM users u WHERE u.id<>? ORDER BY u.name''', (viewer,)):
-        if crew_only and user['id'] not in crew:
+        if user['id'] not in (crew if crew_only else current):
             continue
         last_at = max(filter(None, (user['noted'], user['acted'])), default=None)
         card = dict(id=user['id'], name=user['name'], doing=doing[user['id']], last_at=last_at,
@@ -335,7 +337,7 @@ def team(db, viewer, tz, crew_only=False):
         card['last'] = _decorate(db, [last], viewer)[0] if last else None
         people.append(card)
     people.sort(key=lambda card: card['last_at'], reverse=True)
-    return dict(stuck=stuck, people=people, quiet=quiet, crew_size=len(crew - {viewer}))
+    return dict(stuck=stuck, people=people, quiet=quiet, crew_size=len(crew))
 
 
 def _away(name, viewer_tz):
