@@ -161,7 +161,21 @@ def _blocks(text):
     return Markup('').join(out)
 
 
+class Reading(str):
+    """Generated reading text and its separately vetted navigation targets."""
+    def __new__(cls, body, targets):
+        value = super().__new__(cls, body)
+        value.targets = targets
+        return value
+
+
 def render(body):
+    if isinstance(body, Reading):
+        # No Markdown, bare URLs, task numbers or document references from outside text.
+        links = Markup(' · ').join(Markup('<a href="{}" rel="noopener noreferrer">{}</a>').format(url, title)
+                                   for url, title in body.targets.items())
+        text = Markup('<br>').join(body.splitlines())
+        return (Markup('<p>{}</p>').format(links) if links else Markup('')) + Markup('<p>{}</p>').format(text)
     body, parts, last = (body or '').replace('\r\n', '\n').strip('\n'), [], 0
     for block in FENCE.finditer(body):
         parts.append(_blocks(body[last:block.start()]))

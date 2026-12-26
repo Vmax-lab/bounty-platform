@@ -1210,6 +1210,8 @@ def create_app(config=None):
     from bounty.api import install as install_api
     install_api(app)
     talk.install(app)
+    from bounty import daily_pages
+    daily_pages.install(app)
     notes.install(app)
     alerts.install(app)
     shame.install(app)

@@ -1,0 +1,64 @@
+{
+  "as_of": "2026-12-25",
+  "source": "https://developers.openai.com/api/docs/pricing/",
+  "per_million_usd": {
+    "gpt-6-luna": {
+      "input": 0.1,
+      "cached": 0.01,
+      "output": 0.5
+    },
+    "gpt-6.2-sol": {
+      "input": 2,
+      "cached": 0.1,
+      "output": 10
+    },
+    "gpt-6.3-astra": {
+      "input": 8,
+      "cached": 0.4,
+      "output": 40
+    }
+  },
+  "long_input": 272000,
+  "long_input_rate": 2,
+  "long_output_rate": 1.5,
+  "web_search_usd": 0.01,
+  "limits_usd": {
+    "paper": 2,
+    "issue": 8,
+    "demand": 12,
+    "key": 20,
+    "trial": 10
+  },
+  "warn_fraction": 0.8,
+  "paper": {
+    "reasoning_effort": "high",
+    "max_completion_tokens": 24000,
+    "input_text_tokens": 96000,
+    "search_max_output_tokens": 4800,
+    "search_max_calls": 4,
+    "repair_max_completion_tokens": 5600
+  },
+  "forecast": {
+    "fast": "gpt-6-luna",
+    "standard": "gpt-6.2-sol",
+    "brief": [
+      4300,
+      0,
+      3700,
+      0
+    ],
+    "rerank": [
+      21000,
+      0,
+      2000,
+      0
+    ],
+    "translate": [
+      3900,
+      0,
+      3200,
+      0
+    ],
+    "margin": 1.6
+  }
+}

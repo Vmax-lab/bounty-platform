@@ -3,6 +3,7 @@ import base64
 import binascii
 from datetime import datetime, timezone
 import json
+import secrets
 import sqlite3
 import zlib
 
@@ -19,6 +20,7 @@ MACHINE = {f'mission_api.{name}' for name in ('vault_list', 'vault_read', 'vault
            'keeper_next', 'keeper_read', 'keeper_write', 'keeper_stored', 'keeper_gone', 'filing_next', 'filing_text', 'filing_done', 'filing_release',
            'tidy_next', 'tidy_page', 'tidy_done', 'tidy_release',
            'recap_next', 'recap_project', 'recap_done', 'recap_release')}   # 只给图书管理员用，成员的凭据不行
+DAILY = {'mission_api.daily_next', 'mission_api.daily_renew', 'mission_api.daily_done', 'mission_api.daily_release'}
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
 
 
@@ -39,6 +41,11 @@ def authenticate():
     header = request.headers.get('Authorization', '')
     provider = current_app.extensions.get('mission_cli_auth')
     token = header[7:] if header.startswith('Bearer ') else ''
+    writer = current_app.extensions.get('daily_writer')
+    if writer and token.isascii() and secrets.compare_digest(token, writer):
+        return None if request.endpoint in DAILY else failure('forbidden', '早报凭据只能领稿、续期、交稿和放回。', 403)
+    if request.endpoint in DAILY:
+        return failure('unauthorized', '早报未开启或写作凭据不对。', 401)
     if token.startswith(librarian.KEY) or request.endpoint in MACHINE:
         if len(token) > 2048 or not librarian.holds_key(database(), current_app.config['SECRET_KEY'], token):
             return failure('unauthorized', '图书管理员的钥匙不对，或者已经换过了。用 mission librarian-key 重新生成一把。', 401)
@@ -173,7 +180,7 @@ def my_dingtalk():
     if not g.user:
         return failure('unauthorized', '请重新登录后再设置手机号。', 401)
     channel = current_app.extensions.get('dingtalk')
-    available = bool(channel and channel.enabled)
+    available = bool(channel and any(kind != 'daily' for kind in channel.enabled))
     contacts = current_app.extensions.get('ding_contacts')
     writing = request.method == 'POST'
     if writing:
@@ -795,7 +802,12 @@ def doc_show(doc_id):
         if not doc:
             abort(404, description='这篇资料不存在，或者没有开放给你。')
         about = tidy.of(db, doc, g.user['id'])
-        return ok(dict(doc=dict(docs_json(db, [doc], True)[0], latest=doc['latest'], shelved=bool(doc['shelved_at']), guide=about['guide'], pages=about['pages']), revs=library.history(db, doc_id)))
+        entry = dict(docs_json(db,[doc],True)[0], latest=doc['latest'], shelved=bool(doc['shelved_at']),
+                     guide=about['guide'], pages=about['pages'])
+        if doc['daily_item_id'] is not None and doc['latest']==doc['rev']:
+            from . import daily_library
+            entry['reading'] = daily_library.data(db,doc)
+        return ok(dict(doc=entry,revs=library.history(db,doc_id)))
 
 
 def doc_receipt(doc_id, status=200, **more):
@@ -1084,6 +1096,29 @@ def tidy_done(doc_id):
 def tidy_release(doc_id):
     data = payload()
     return ok(tidy.release(database(), doc_id, integer(data.get('rev'), 'rev'), text(data, 'why')))
+
+
+# 早报凭据独立于成员和图书管理员，不能读项目资料。
+@api.post('/daily/next')
+def daily_next():
+    from . import daily_work
+    demand = payload().get('demand_only', False)
+    if type(demand) is not bool:
+        raise InvalidAction('请指定是否只领取成员点的稿件。')
+    return ok(dict(next=daily_work.next_one(database(), demand_only=demand)))
+
+
+@api.post('/daily/renew')
+def daily_renew():
+    from . import daily_work
+    return ok(daily_work.renew(database(), payload()))
+
+
+@api.post('/daily/done')
+@api.post('/daily/release', endpoint='daily_release')
+def daily_done():
+    from . import daily_work
+    return ok(daily_work.finish(database(), payload(), release=request.endpoint == 'mission_api.daily_release'))
 
 
 # 学期绘卷编纂，也凭图书管理员的钥匙

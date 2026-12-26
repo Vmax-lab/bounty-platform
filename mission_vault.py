@@ -1134,7 +1134,7 @@ PROSE = ('.md', '.markdown', '.txt')
 CATALOG, STATE, ASIDE, WAITING, OLD = '.目录.json', '.状态.json', '.对不上', '暂存', '归档'
 SETTLE = 5                              # 几秒内刚动过的可能还没写完，等下一轮
 FACTS = ('name', 'project', 'who', 'at')
-MORE = ('raw', 'guide', 'made', 'source')   # 图书管理员整理过的才有：拆过的原文、导读、它写的、来自哪份原文
+MORE = ('raw', 'guide', 'made', 'source', 'daily')   # 整理来源及早报标记，随资料同步，不由托管人的身份推断
 _told = {}
 
 

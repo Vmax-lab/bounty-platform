@@ -2,7 +2,7 @@
 
 - 写法不限：几篇、怎么分文件夹、怎么互相链接都随意，适应它是图书管理员（librarian.py）的事。任务上另有一段「上下文」
   （docs.task_id），接任务时一起读到。只放协作要用的，个人的资料留在各自本地。
-- 看得到的人都能改。改之前要先读到最新一版（rev 对得上才收），免得两个 AI 互相盖掉；旧版留 KEEP_REVS 份，改错了能找回。
+- 早报生成的解读由早报程序维护。其余看得到的人都能改。改之前要先读到最新一版（rev 对得上才收），免得两个 AI 互相盖掉；旧版留 KEEP_REVS 份，改错了能找回。
 - 默认全员能看。closed 的只给主负责人（leads）、写它的人和点了名的人（doc_people）；写它的人和主负责人能改给谁看。
   任务的上下文、从附件整理来的跟着任务走，主负责人也不例外。图书管理员从一份原文整理出来的几篇（doc_sources）跟着原文走，
   它们自己的 closed、点名都不算数（存成 1，漏看也只会少给）。谁能看只在 clear() 这一处判断，整份放到机器上时按 vault.py 分房间。
@@ -16,9 +16,23 @@ from collections import Counter
 from datetime import datetime
 from urllib.parse import unquote
 
-from . import private
+from . import daily_links, private
 from .db import connect, roster
 from .service import InvalidAction, now, plain_title
+
+DAILY_SHELF = '论文解读'
+DAILY_LABEL = '实验室早报（模型） · 未经人工核对'
+DAILY_READONLY = '早报解读由系统维护，欢迎在早报条目下讨论。'
+
+
+def author(column):
+    return f"CASE WHEN d.daily_item_id IS NOT NULL THEN '{DAILY_LABEL}' ELSE {column} END"
+
+
+def editable(doc):
+    if 'daily_item_id' in doc.keys() and doc['daily_item_id'] is not None:
+        raise InvalidAction(DAILY_READONLY)
+
 
 TITLE_LIMIT, FOLDER_LIMIT, BODY_LIMIT = 120, 200, 60000
 KEEP_REVS, SITTING = 30, 600   # 旧版留几份；同一个人隔多少秒以内接着存的，算一口气写的
@@ -188,11 +202,14 @@ def _on_task(db, doc):
 
 def can_share(db, viewer, doc):
     """能不能改给谁看：写它的人和主负责人；跟着任务走的在任务上改，整理出来的在原文上改。"""
+    if 'daily_item_id' in doc.keys() and doc['daily_item_id'] is not None:
+        return False
     return (doc['user_id'] == viewer or is_lead(db, viewer)) and not _on_task(db, doc) and not source(db, doc['id'])
 
 
 def _share(db, user_id, doc, closed, people):
     """改这一篇给谁看；和现在一样就不动，返回有没有改。"""
+    editable(doc)
     closed, people = bool(closed), sorted(set(people or ()) - {doc['user_id']})
     if people and not closed:
         raise InvalidAction('全员都看得到，不用再点人。')
@@ -233,9 +250,11 @@ def _source(db, viewer):
 
 def select(db, viewer, full=True):
     """这个人看得到的资料。项目名以任务现在的为准。只列目录时正文取开头一截。"""
-    return f'''SELECT d.id,d.project,d.task_id,d.folder,d.title,{'d.body' if full else 'SUBSTR(d.body,1,1200) body'},LENGTH(d.body) size,d.rev,d.user_id,d.via,
-            d.created_at,d.updated_at,d.updated_by,d.shelved_at,d.made,d.tidy,m.source_id,{CLOSED} closed,COALESCE(r.project,d.project,'') shelf,t.title task_title,t.brief task_brief,t.kind task_kind,
-            w.name writer,o.name author {_source(db, viewer)}'''
+    return f'''SELECT d.id,d.project,d.task_id,d.daily_item_id,
+            CASE WHEN d.daily_item_id IS NOT NULL THEN (SELECT source_key FROM daily_items WHERE id=d.daily_item_id) END daily_key,
+            d.folder,d.title,{'d.body' if full else 'SUBSTR(d.body,1,1200) body'},LENGTH(d.body) size,d.rev,CASE WHEN d.daily_item_id IS NULL THEN d.user_id END user_id,d.via,
+            d.created_at,d.updated_at,CASE WHEN d.daily_item_id IS NULL THEN d.updated_by END updated_by,d.shelved_at,d.made,d.tidy,m.source_id,{CLOSED} closed,COALESCE(r.project,d.project,'') shelf,t.title task_title,t.brief task_brief,t.kind task_kind,
+            {author('w.name')} writer,{author('o.name')} author {_source(db, viewer)}'''
 
 
 def _shelved(away):
@@ -245,8 +264,8 @@ def _shelved(away):
 
 def outline(db, viewer, shelved=False):
     """目录：每篇一行，不带正文。最近改过的在前。source_id 是从哪份原文整理来的，made 是还没有人动过；raw 是已经拆成几篇的原文。"""
-    rows = [dict({key: row[key] for key in ('id', 'title', 'folder', 'shelf', 'task_id', 'closed', 'size', 'rev', 'updated_at', 'writer', 'made', 'tidy', 'source_id')}, name=_name(row)) for row in db.execute(
-        f'''SELECT d.id,d.title,d.folder,COALESCE(r.project,d.project,'') shelf,d.task_id,{CLOSED} closed,d.rev,d.made,d.tidy,m.source_id,LENGTH(d.body) size,d.updated_at,w.name writer,
+    rows = [dict({key: row[key] for key in ('id', 'title', 'folder', 'shelf', 'task_id', 'daily_item_id', 'closed', 'size', 'rev', 'updated_at', 'writer', 'made', 'tidy', 'source_id')}, name=_name(row)) for row in db.execute(
+        f'''SELECT d.id,d.title,d.folder,d.daily_item_id,COALESCE(r.project,d.project,'') shelf,d.task_id,{CLOSED} closed,d.rev,d.made,d.tidy,m.source_id,LENGTH(d.body) size,d.updated_at,{author('w.name')} writer,
             t.title task_title,t.brief task_brief,t.kind task_kind {_source(db, viewer)} AND {_shelved(shelved)}
             ORDER BY d.task_id IS NOT NULL,d.updated_at DESC,d.id DESC''')]
     split = {row['source_id'] for row in rows}
@@ -273,8 +292,11 @@ def _name(row):
 
 def _row(row):
     doc = dict(row)
+    key = doc.pop('daily_key', None)
+    if doc.get('daily_item_id') is not None:
+        doc['body'] = daily_links.document(doc['body'], key)
     doc['name'] = _name(row)
-    doc['head'] = headline(row['body'])
+    doc['head'] = headline(doc['body'])
     return doc
 
 
@@ -285,10 +307,11 @@ def get(db, doc_id, viewer, rev=None):
     doc = _row(row)
     doc['latest'] = doc['rev']
     if rev is not None and rev != doc['rev']:
-        old = db.execute('''SELECT v.*,u.name writer FROM doc_revs v JOIN users u ON u.id=v.user_id WHERE v.doc_id=? AND v.rev=?''', (doc_id, rev)).fetchone()
+        old = db.execute(f'''SELECT v.*,{author("u.name")} writer FROM doc_revs v JOIN docs d ON d.id=v.doc_id JOIN users u ON u.id=v.user_id WHERE v.doc_id=? AND v.rev=?''', (doc_id, rev)).fetchone()
         if not old:
             return None
-        doc.update(title=old['title'], body=old['body'], size=len(old['body']), rev=old['rev'], writer=old['writer'], via=old['via'], updated_at=old['created_at'])
+        body = daily_links.document(old['body'], row['daily_key']) if doc['daily_item_id'] is not None else old['body']
+        doc.update(title=old['title'], body=body, size=len(body), rev=old['rev'], writer=old['writer'], via=old['via'], updated_at=old['created_at'])
     return doc
 
 
@@ -363,7 +386,7 @@ def table(db, viewer, at='', where=(), sort=''):
     列名和可选的值都只按 TA 看得到的算。只看开头那一截，不读全部正文。"""
     inside, values = _inside(db, viewer, at)
     rows = []
-    for row in db.execute(f'''SELECT d.id,d.title,d.folder,{CLOSED} closed,d.updated_at,w.name writer,CASE WHEN d.body LIKE '---%' THEN SUBSTR(d.body,1,{FRONT_SIZE}) ELSE '' END front
+    for row in db.execute(f'''SELECT d.id,d.title,d.folder,{CLOSED} closed,d.updated_at,{author('w.name')} writer,CASE WHEN d.body LIKE '---%' THEN SUBSTR(d.body,1,{FRONT_SIZE}) ELSE '' END front
             {_source(db, viewer)} AND {' AND '.join([*inside, 'd.shelved_at IS NULL', 'd.task_id IS NULL'])} ORDER BY d.updated_at DESC,d.id DESC''', values):
         rows.append(dict(id=row['id'], name=row['title'], folder=row['folder'], closed=bool(row['closed']), updated_at=row['updated_at'], writer=row['writer'], props=props(row['front'])))
     has = lambda row, key: row['props'].get(key, []) if isinstance(row['props'].get(key, []), list) else [row['props'][key]]
@@ -401,7 +424,7 @@ def _link(db, doc_id, body):
 def relink(db):
     """启动时补上：第一次升级补全部，以后只补上次启动之后改过的（中间可能退回过不记这个的旧版）。"""
     last = db.execute("SELECT value FROM meta WHERE key='linked_at'").fetchone()
-    for (doc_id,) in db.execute('SELECT id FROM docs WHERE updated_at>=? ORDER BY id', (last[0] if last else '',)).fetchall():
+    for (doc_id,) in db.execute('SELECT id FROM docs WHERE daily_item_id IS NULL AND updated_at>=? ORDER BY id', (last[0] if last else '',)).fetchall():
         _link(db, doc_id, db.execute('SELECT body FROM docs WHERE id=?', (doc_id,)).fetchone()[0])
     db.execute("INSERT INTO meta (key,value) VALUES ('linked_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (now(),))
 
@@ -427,6 +450,9 @@ def resolver(db, viewer):
 
 def readable(db, doc, viewer):
     """页面上看的正文：去掉开头的属性，双链换成能点的链接；找不到的只留名字。"""
+    if doc.get('daily_item_id') is not None:
+        from . import daily_library
+        return daily_library.readable(db, doc)
     find = resolver(db, viewer)
 
     def swap(found):
@@ -443,6 +469,8 @@ def readable(db, doc, viewer):
 
 def links(db, doc, viewer):
     """这一篇链到了哪些资料（按出现的顺序）。"""
+    if doc.get('daily_item_id') is not None:
+        return []
     find = resolver(db, viewer)
     found = [find(target, doc) for target in map(_pointed, LINKS.finditer(doc['body'])) if target]
     wanted = [doc_id for doc_id in dict.fromkeys(found) if doc_id and doc_id != doc['id']]
@@ -457,7 +485,7 @@ def backlinks(db, doc, viewer):
     name, found = doc['title'].lower(), []
     find = resolver(db, viewer)
     alone = find(doc['title'], dict(shelf=None, folder=None)) == doc['id']
-    for row in db.execute(f"{select(db, viewer, False)} AND d.id<>? AND d.shelved_at IS NULL AND d.id IN (SELECT doc_id FROM doc_links WHERE name=?)", (doc['id'], name)).fetchall():
+    for row in db.execute(f"{select(db, viewer, False)} AND d.id<>? AND d.daily_item_id IS NULL AND d.shelved_at IS NULL AND d.id IN (SELECT doc_id FROM doc_links WHERE name=?)", (doc['id'], name)).fetchall():
         if alone or any(find(target, row) == doc['id'] for target in map(_pointed, LINKS.finditer(
                 db.execute('SELECT body FROM docs WHERE id=?', (row['id'],)).fetchone()[0])) if target):
             found.append(_row(row))
@@ -475,7 +503,7 @@ def alike(db, doc_id, viewer):
 
 
 def history(db, doc_id):
-    return [dict(row) for row in db.execute('''SELECT v.rev,v.title,LENGTH(v.body) size,v.via,v.created_at,u.name writer FROM doc_revs v
+    return [dict(row) for row in db.execute(f'''SELECT v.rev,v.title,LENGTH(v.body) size,v.via,v.created_at,{author("u.name")} writer FROM doc_revs v JOIN docs d ON d.id=v.doc_id
         JOIN users u ON u.id=v.user_id WHERE v.doc_id=? ORDER BY v.rev DESC''', (doc_id,))]
 
 
@@ -484,7 +512,7 @@ def for_task(db, task, viewer):
     parent = task['parent_id']
     own = {row['task_id']: row for task_id in (task['id'], parent) if task_id for row in listing(db, viewer, task_id=task_id, full=True)}
     top = private.root(db, task['id'])
-    docs = [row for row in listing(db, viewer, project=top['project']) if not row['task_id']] if top and top['project'] else []
+    docs = [row for row in listing(db, viewer, project=top['project']) if not row['task_id'] and not row['daily_item_id']] if top and top['project'] else []
     return dict(own=own.get(task['id']), big=own.get(parent) if parent else None, docs=docs, project=top['project'] if top else None)
 
 
@@ -534,6 +562,8 @@ def put(db, user_id, body, title=None, project=None, task_id=None, doc_id=None, 
             raise InvalidAction('任务不存在，或者没有开放给你。')
         found = db.execute('SELECT id FROM docs WHERE task_id=?', (task_id,)).fetchone()
         old = get(db, found[0], user_id) if found else None
+    if old:
+        editable(old)
     on_task = old['task_id'] if old else task_id
     title = CONTEXT if on_task else _text(title if title is not None else old['title'] if old else '', '标题', TITLE_LIMIT)
     check_secrets(title, '标题')
@@ -589,7 +619,8 @@ def _new(db, user_id, project, folder, title, body, via='cli', task_id=None, **m
                   created_at=stamp, updated_at=stamp, updated_by=user_id, **more)
     made = db.execute(f"INSERT INTO docs ({','.join(values)}) VALUES ({','.join('?' * len(values))})", list(values.values())).lastrowid
     _keep(db, made)
-    _link(db, made, body)
+    if not more.get('daily_item_id'):
+        _link(db, made, body)
     return made
 
 
@@ -611,6 +642,8 @@ def add(db, user_id, project, folder, title, body):
 
 def rewrite(db, doc_id, body, fresh=True, **columns):
     """图书管理员改正文，算原来的作者写的。fresh=False 是还算这一版（原件刚抽出文字），谁拿着这一版都照样能接着改。"""
+    if db.execute('SELECT 1 FROM docs WHERE id=? AND daily_item_id IS NOT NULL', (doc_id,)).fetchone():
+        raise InvalidAction(DAILY_READONLY)
     if fresh:
         columns.setdefault('updated_at', now())
     db.execute(f"UPDATE docs SET body=?,rev=rev+{int(fresh)},via='cli',updated_by=user_id{''.join(f',{key}=?' for key in columns)} WHERE id=?", (body, *columns.values(), doc_id))
@@ -623,6 +656,8 @@ def erase(db, ids):
     """彻底删掉几篇，连同从它们整理出来的。"""
     for doc_id in ids:
         for (one,) in db.execute('SELECT doc_id FROM doc_sources WHERE source_id=? UNION SELECT ?', (doc_id, doc_id)).fetchall():
+            if db.execute('SELECT 1 FROM docs WHERE id=? AND daily_item_id IS NOT NULL', (one,)).fetchone():
+                raise InvalidAction(DAILY_READONLY)
             db.execute('DELETE FROM doc_revs WHERE doc_id=?', (one,))
             db.execute('DELETE FROM docs WHERE id=?', (one,))
 
@@ -649,6 +684,7 @@ def move(path, user_id, doc_id, project=None, folder=None, title=None):
         row = db.execute(f'{select(db, user_id, False)} AND d.id=?', (doc_id,)).fetchone()
         if not row:
             raise InvalidAction('这篇资料不存在，或者没有开放给你。')
+        editable(row)
         if row['task_id']:
             raise InvalidAction('任务的上下文跟着任务走，不能单独挪。')
         project = row['shelf'] if project is None else _text(project, '项目', 60)
@@ -708,6 +744,7 @@ def shelve(path, user_id, doc_id, away=True, pages=False):
         old = get(db, doc_id, user_id)
         if not old:
             raise InvalidAction('这篇资料不存在，或者没有开放给你。')
+        editable(old)
         stamp, mine = (old['shelved_at'] or now()) if away else None, 'id IN (SELECT doc_id FROM doc_sources WHERE source_id=?)'
         if away and pages:
             db.execute(f'UPDATE docs SET shelved_at=? WHERE shelved_at IS NULL AND {mine}', (stamp, doc_id))

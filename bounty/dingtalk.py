@@ -11,7 +11,7 @@ from urllib.parse import urlencode, urlsplit
 from .config import read_private
 
 ROBOT = 'oapi.dingtalk.com'
-KINDS = ('published', 'assigned', 'review', 'returned')
+KINDS = ('published', 'assigned', 'review', 'returned', 'daily')
 MOBILE = re.compile(r'\+?[0-9]{6,15}')
 
 

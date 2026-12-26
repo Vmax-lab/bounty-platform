@@ -2,7 +2,7 @@
 
 谁能看是整个项目的事：给项目发第一个大任务时定，之后在大任务或项目页上改，任务、分工、讨论和资料一起变（见 private.py）。"""
 
-from . import private, teams
+from . import library, private, teams
 from .db import connect, roster
 from .service import InvalidAction, list_tags, now, pick_people
 
@@ -153,7 +153,7 @@ def _roots(db, name):
 
 
 def _docs(db, name):
-    return db.execute('SELECT id,shelved_at FROM docs WHERE task_id IS NULL AND project=? COLLATE NOCASE AND (closed=0 OR by_project=1)', (name,)).fetchall()
+    return db.execute('SELECT id,shelved_at FROM docs WHERE task_id IS NULL AND daily_item_id IS NULL AND project=? COLLATE NOCASE AND (closed=0 OR by_project=1)', (name,)).fetchall()
 
 
 def _count(roots, docs):
@@ -177,17 +177,25 @@ def _heads(db):
 def _others(db, user_id, name):
     """项目里有没有别人的任务或资料。"""
     return db.execute('''SELECT 1 FROM tasks WHERE parent_id IS NULL AND purged=0 AND owner_id<>:me AND project=:name COLLATE NOCASE
-        UNION ALL SELECT 1 FROM docs WHERE user_id<>:me AND project=:name COLLATE NOCASE LIMIT 1''', dict(me=user_id, name=name)).fetchone()
+        UNION ALL SELECT 1 FROM docs WHERE daily_item_id IS NULL AND user_id<>:me AND project=:name COLLATE NOCASE LIMIT 1''', dict(me=user_id, name=name)).fetchone()
+
+
+def _system(name):
+    return (name or '').strip() == library.DAILY_SHELF
 
 
 def claim(db, user_id, name):
     """给一个新项目发第一个大任务的人，以后能改它谁能看。记下来，不按任务编号猜：旧任务挪进来，编号可能更早。"""
+    if _system(name):
+        raise InvalidAction('论文解读是系统书架，请换一个项目名。')
     if not _others(db, user_id, name):
         db.execute('INSERT INTO projects (name,owner_id) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET owner_id=excluded.owner_id WHERE private=0', (name, user_id))
 
 
 def runs(db, user_id, name):
     """能不能改这个项目谁能看。"""
+    if _system(name):
+        return False
     row = db.execute('SELECT owner_id FROM projects WHERE name=?', (name,)).fetchone()
     return user_id in _heads(db) or (row['owner_id'] == user_id if row and row['owner_id'] else not _others(db, user_id, name))
 
@@ -228,6 +236,8 @@ def _chosen(db, name):
 def level(db, user_id, name, shut, viewers=None, was=None):
     """定整个项目谁能看：任务、分工、讨论、资料一起变。viewers 是另外选的人，没说就照现在的；was 是打开页面时的样子，中间有人改过就停下。
     返回跟着变的有几个任务、几篇资料，新加了谁、去掉了谁，和写过里面的资料、现在看不到了的是谁。"""
+    if _system(name):
+        raise InvalidAction('论文解读是系统书架，始终对全员开放。')
     before = private.enter(db, user_id, name)[1]
     name = _called(db, name)
     if was is not None and was != _spell(before):
@@ -240,7 +250,7 @@ def level(db, user_id, name, shut, viewers=None, was=None):
     heads = _heads(db)
     inside = ({user_id} | chosen | heads | _doers(db, name)) if shut else None
     loose = shut and db.execute('''SELECT 1 FROM tasks WHERE parent_id IS NULL AND private=0 AND project=:name COLLATE NOCASE
-        UNION ALL SELECT 1 FROM docs WHERE task_id IS NULL AND closed=0 AND project=:name COLLATE NOCASE''', dict(name=name)).fetchone()   # 退回旧版那阵子新写的，还没收进来
+        UNION ALL SELECT 1 FROM docs WHERE task_id IS NULL AND daily_item_id IS NULL AND closed=0 AND project=:name COLLATE NOCASE''', dict(name=name)).fetchone()   # 退回旧版那阵子新写的，还没收进来
     same = inside == before and not loose
     db.execute('INSERT INTO projects (name,private) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET private=excluded.private', (name, int(shut)))
     if shut:
@@ -312,7 +322,7 @@ def refresh(db):
 def begin(db):
     """刚升级上来：每个已有的项目记下最早给它发大任务的人。"""
     db.execute('''INSERT OR IGNORE INTO projects (name,owner_id) SELECT project,owner_id FROM tasks
-        WHERE kind='team' AND parent_id IS NULL AND purged=0 AND COALESCE(project,'')<>'' ORDER BY id''')
+        WHERE kind='team' AND parent_id IS NULL AND purged=0 AND COALESCE(project,'')<>'' AND trim(project)<>? ORDER BY id''', (library.DAILY_SHELF,))
 
 
 def mend(db):
@@ -374,7 +384,7 @@ def names(db, viewer):
         if row[0]:
             found[row[0]] = dict(tasks=row[1], docs=0)
     for row in library.outline(db, viewer):
-        if row['shelf']:
+        if row['shelf'] and not row['daily_item_id']:
             found.setdefault(row['shelf'], dict(tasks=0, docs=0))['docs'] += 1
     closed = set(shut(db, viewer))
     return [dict(name=name, private=name in closed, **found[name]) for name in sorted(found)]

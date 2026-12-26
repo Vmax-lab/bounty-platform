@@ -127,6 +127,52 @@ class Notices(DirectoryFixture):
         self.check([2], '@' + NUMBERS[2] + ' 拆分人 有新任务给你', '已指定', f'{ORIGIN}/tasks/{second}')
         self.assertEqual(self.states(), [('published', 'sent', 1)] * 2)
 
+    def test_daily_and_tasks_share_a_slot_but_only_tasks_read_and_mention_contacts(self):
+        from bounty import daily, daily_run
+        self.now = int(datetime(2026, 12, 25, 4, tzinfo=timezone.utc).timestamp() * 1000)
+        self.channel.daily = daily_run.deliver
+        self.bind(2)
+        task = self.publish(members=[2])
+        day = '2026-12-25'
+        daily.ingest(self.path, day, [dict(kind='paper', title='Synthetic',
+                                         url='https://arxiv.org/abs/2612.00001', source='arXiv')])
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_items SET title_zh='实验：验证对照 @全员', summary='合成数据。',
+                          stage='selected',brief_state='ready',featured=1""")
+            db.execute("""UPDATE daily_issues SET state='published',paper_state='ready',
+                          published_at='2026-12-25T09:10:00+08:00',push='queued'""")
+        contacts = self.app.extensions['ding_contacts']
+        with patch.object(contacts, 'read', wraps=contacts.read) as read, \
+                patch.object(self.channel, 'members', wraps=self.channel.members) as members:
+            self.tick(60)
+            self.assertEqual(len(self.sent), 1)
+            self.assertEqual(self.sent[0]['msgtype'], 'markdown')
+            self.assertEqual(self.sent[0]['at'], dict(isAtAll=False, atMobiles=[]))
+            self.assertIn('实验：验证对照', self.sent[0]['markdown']['text'])
+            self.assertNotIn('@', self.sent[0]['markdown']['text'])
+            self.assertNotIn(NUMBERS[2], str(self.sent[0]))
+            read.assert_not_called()
+            members.assert_not_called()
+            # A change in the shared store before the task gets its turn must take effect.
+            contacts.save('2', NUMBERS[3])
+            self.tick(19)
+            self.assertEqual(len(self.sent), 1)
+            self.tick(1)
+            read.assert_called_once_with('2')
+        self.assertEqual(len(self.sent), 2)
+        self.check([3], '@' + NUMBERS[3] + ' 有新任务给你', f'{ORIGIN}/tasks/{task}')
+        self.assertEqual(self.states(), [('published', 'sent', 1)])
+
+    def test_daily_alone_does_not_enable_contact_registration_or_restore_local_storage(self):
+        self.start(('daily',))
+        user = self.headers[2]
+        self.assertFalse(self.api.get(API, headers=user).json['data']['available'])
+        self.assertEqual(self.api.post(API, json=dict(mobile=NUMBERS[2]), headers=user).status_code, 409)
+        self.app.extensions['ding_contacts'].save('2', NUMBERS[3])
+        self.assertEqual(self.api.get(API, headers=user).json['data'], dict(available=False, masked='•••• 0003'))
+        self.assertFalse((self.root / 'dingtalk.key').exists())
+        self.assertTrue(self.shared.exists())
+
     def test_current_deadlines_and_display_name_matching_login(self):
         with sqlite3.connect(self.directory) as db:
             db.execute("UPDATE accounts SET username=name WHERE id='2'")

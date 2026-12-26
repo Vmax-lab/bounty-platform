@@ -171,6 +171,8 @@ def install(app):
                 inside = [row for row in inside if row['id'] in lined]
             elif not query and not shelved:
                 base.update(tray=tray_for(db, here, len(lined), dropped), recent=None if here else lately(tidy.recent(db, me), about, originals(db, rows), g.tz))
+                if not here:  # The dedicated shelf remains in the tree and search, not members' recent edits.
+                    inside = [row for row in inside if row['daily_item_id'] is None]
                 whole, neat = inside, [row for row in inside if not row['raw']]
                 if neat:   # 拆过的原文收在最后一行；这里全是原文，就直接列
                     base['raws'], inside = [row for row in inside if row['raw']] if here else [], neat
@@ -351,6 +353,8 @@ def install(app):
                 return editor(404, closed=True, doc=None, rev='', task=None, action=url_for('library.new'), **{key: request.form.get(key, '') for key in ('title', 'project', 'folder', 'body')})
             if not doc:
                 abort(404)
+            if doc['daily_item_id'] is not None:
+                abort(403,description=library.DAILY_READONLY)
             task = db.execute('SELECT * FROM tasks WHERE id=?', (doc['task_id'],)).fetchone() if doc['task_id'] else None
             linked = [row['name'] for row in library.backlinks(db, doc, g.user['id']) if not (row['made'] and row['source_id'] == doc_id)] if request.form.get('title', doc['title']).strip() != doc['title'] else []
         values = dict(doc=doc, task=task, title=doc['title'], project=doc['shelf'], folder=doc['folder'], body=doc['body'], rev=doc['rev'])
