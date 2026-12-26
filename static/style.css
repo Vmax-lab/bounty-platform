@@ -155,6 +155,38 @@ img,svg{max-width:100%}
 .me-menu .me-out{display:block;height:auto;min-height:44px;padding-top:9px;padding-bottom:9px;color:var(--ink)}
 .me-menu>a:not(.me-head),.me-row{min-height:44px}
 
+/* 钉钉提醒：菜单里的一行，点开就地填号码 */
+.dt{border-radius:14px}
+.dt:has(.dt-row[aria-expanded="true"]){margin-block:2px 8px;background:var(--ground)}
+.dt-at{position:relative;display:grid;border-radius:50%}
+.dt-at::after{content:"";position:absolute;inset:-2px;border-radius:50%;background:var(--blue);opacity:0;pointer-events:none}
+.dt-at.ring::after{animation:alert-ring 1s var(--arrive) 2}
+.dt-now{margin-left:auto;font-size:12.5px;font-weight:600;color:var(--sub)}
+.me-menu .dt-row>svg{width:16px;height:16px;transition:transform 240ms var(--arrive)}
+.dt-row[aria-expanded="true"]>svg{transform:rotate(180deg)}
+.dt-panel{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:2px 12px 12px;scroll-margin-bottom:8px}
+.dt-line{display:flex;align-items:center;gap:8px;margin-bottom:4px;font-size:21px;font-weight:700;line-height:1.4}
+.dt-line svg{display:none}
+.dt-line.gone{font-size:16px;font-weight:800;color:var(--green-text)}
+.me-menu .dt-line.gone svg{display:block;width:20px;height:20px;color:inherit}
+.dt-say{font-size:12.5px;line-height:1.7;color:var(--ink-2);white-space:pre-line}
+.me-menu .dt-form{display:flex;gap:8px;margin:0;padding:0;border:0}
+.dt-form input{flex:1;min-width:0;height:44px;padding:0 14px;border:1.5px solid var(--line-2);border-radius:14px;background:var(--paper);font:600 16px var(--num);transition:border-color 160ms}
+.dt-form input::placeholder{font-weight:400;color:var(--sub)}
+.dt-form .btn{height:44px;min-width:76px;padding:0 16px}
+.dt-err{font-size:13px;font-weight:700;color:var(--red-text)}
+.dt-err:empty,.dt-acts:not(:has(button:not([hidden]))){display:none}
+.dt-acts{display:flex;flex-wrap:wrap;gap:8px}
+.dt-acts .btn{height:38px;padding:0 16px;font-size:13px}
+/* 「我的」页面上的一次性提示：桌面放在页签右边的空处，不挤动下面 */
+.dt-hint{display:flex;align-items:center;gap:10px;padding:4px 4px 4px 16px;border-radius:999px;background:var(--paper);font-size:13.5px;font-weight:700}
+.dt-hint>svg{width:18px;height:18px;color:var(--blue)}
+.dt-hint>span{flex:1;min-width:0;line-height:1.45}
+.dt-shut{display:grid;place-items:center;width:34px;height:34px;padding:0;border:0;border-radius:50%;background:none;color:var(--sub);cursor:pointer}
+.dt-shut:hover{background:var(--ground);color:var(--ink)}
+@media(min-width:761px){.mine>.section-tabs,.mine>.dt-hint{grid-area:1/1}.dt-hint{justify-self:end}}
+@media(max-width:760px),(pointer:coarse){.dt-acts .btn,.dt-hint .btn,.dt-shut{height:44px}.dt-shut{width:44px}}
+
 @media(min-width:761px) and (max-width:900px){.nav a{padding-inline:10px}}
 @media(max-width:760px){
   body:has(.top-login){padding-bottom:env(safe-area-inset-bottom,0px)}
