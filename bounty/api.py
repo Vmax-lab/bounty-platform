@@ -3,12 +3,13 @@ import base64
 import binascii
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import sqlite3
 import zlib
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import agenda, archive, attach, cli_auth, discover, extend, librarian, library, news, notes, private, progress, projects, recap_story, stages, tags, talk, teams, tidy, vault, work, wrapup
+from . import agenda, archive, attach, cli_auth, dingtalk, discover, extend, librarian, library, news, notes, private, progress, projects, recap_story, stages, tags, talk, teams, tidy, vault, work, wrapup
 from .db import connect, roster
 from .honors import IMPORTANCE
 from .service import InvalidAction, PLACES, TEAM_TZ, act, clap, create_task, edit_task, now, STATUSES
@@ -165,6 +166,36 @@ def detail(task_id):
 def me():
     with connect(database()) as db:
         return ok(dict(user=dict(g.user), progress=progress.person_progress(db, g.user['id'])))
+
+
+@api.route('/me/dingtalk', methods=['GET', 'POST'])
+def my_dingtalk():
+    if not g.user:
+        return failure('unauthorized', '请重新登录后再设置手机号。', 401)
+    channel = current_app.extensions.get('dingtalk')
+    available = bool(channel and channel.enabled)
+    root, uid = Path(current_app.instance_path), g.user['id']
+    writing = request.method == 'POST'
+    if writing:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or 'mobile' not in data:
+            return failure('invalid_action', '请填写手机号，或选择删除。', 400)
+        mobile = data['mobile']
+        if mobile is not None:
+            if not isinstance(mobile, str) or not dingtalk.MOBILE.fullmatch(mobile.strip()):
+                return failure('invalid_action', '请填写钉钉绑定的手机号，可带 +，共 6 到 15 位数字。', 400)
+            if not available:
+                return failure('not_enabled', '本站还没有开启钉钉群通知。', 409)
+            mobile = mobile.strip()
+    try:
+        with connect(database(), write=writing) as db:
+            if writing:
+                dingtalk.save(db, root, uid, mobile)
+            else:
+                mobile = dingtalk.read(db, root, uid)
+    except (OSError, ValueError, sqlite3.Error):
+        return failure('temporarily_unavailable', '手机号暂时无法读写，请稍后重试或删除后重新设置。', 503)
+    return ok(dict(available=available, masked='•••• ' + mobile[-4:] if mobile else None))
 
 
 @api.post('/logout')
@@ -1150,6 +1181,7 @@ def todo_update(todo_id):
 def install(app):
     cli_auth.install(app)
     app.register_blueprint(api)
+    app.add_url_rule('/me/dingtalk', view_func=my_dingtalk, methods=['GET', 'POST'])
     app.add_url_rule('/tasks/calendar', view_func=task_calendar, methods=['GET'])
     app.add_url_rule('/tasks/calendar/flow', view_func=task_flow, methods=['GET'])
     app.add_url_rule('/tasks/calendar/people', view_func=task_crew, methods=['GET'])

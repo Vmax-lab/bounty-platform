@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.10.0'
+VERSION = '0.11.0'
 READS = ('/docs/read', '/vault/list', '/vault/read')   # 用 POST 问、其实只是读的：断了可以再问一次
 
 
@@ -302,6 +302,11 @@ def build_parser():
                             ('mine', '按轮到谁处理分组列出我的任务'), ('members', '列出当前有 Mission 权限的成员编号'),
                             ('tags', '列出团队标签'), ('schema', '输出供 AI 使用的命令和输入说明，无需登录')]:
         root.add_parser(name, help=help_text)
+    ding = root.add_parser('dingtalk', help='本人的钉钉群提醒手机号').add_subparsers(dest='operation', required=True)
+    ding.add_parser('show', help='查看是否开启和本人尾号')
+    ding.add_parser('delete', help='删除本人的号码')
+    ding.add_parser('set', help='填写或更改号码，输入不回显').add_argument(
+        '--stdin', action='store_true', help='从标准输入读取一行，不把手机号写进命令参数')
     task = root.add_parser('task', help='查询和处理任务').add_subparsers(dest='operation', required=True)
     listing = task.add_parser('list', help='分页查询任务')
     calendar = task.add_parser('calendar', help='跨项目按截止日查看任务与分工')
@@ -659,6 +664,30 @@ def perform(args, global_args, parser):
         return result
     if args.command in ('me', 'mine', 'members', 'tags'):
         return client.call('GET', '/' + args.command)
+    if args.command == 'dingtalk':
+        if args.operation == 'show':
+            return client.call('GET', '/me/dingtalk')
+        mobile = None
+        if args.operation == 'set':
+            if sys.stdin.isatty():
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter('error', getpass.GetPassWarning)
+                    try:
+                        mobile = getpass.getpass('钉钉绑定的手机号（输入不显示） ')
+                    except (getpass.GetPassWarning, EOFError):
+                        raise CLIError('无法隐藏输入，请在交互终端重试。', 'input_error') from None
+            elif args.stdin:
+                mobile = sys.stdin.readline(128)
+            else:
+                raise CLIError('非交互设置请用 mission dingtalk set --stdin。', 'input_error')
+            mobile = mobile.strip()
+        try:
+            return client.call('POST', '/me/dingtalk', dict(mobile=mobile))
+        except CLIError as error:
+            if error.code == 'outcome_unknown':
+                raise CLIError('设置结果未知，请先运行 mission dingtalk show 查看。', error.code, 5, error.status) from None
+            raise
     if args.command == 'wrap':
         return client.call('GET', '/wrapup')
     if args.command == 'work':
@@ -1227,7 +1256,10 @@ def show(result, machine):
         print(json.dumps(result, ensure_ascii=False))
         return
     data = result['data']
-    if isinstance(data, dict) and data.get('logged_out') is True:
+    if isinstance(data, dict) and 'masked' in data and 'available' in data:
+        print(('本站已开启钉钉群通知。' if data['available'] else '本站未开启钉钉群通知。') +
+              ('本人号码 ' + data['masked'] if data['masked'] else '未设置手机号。'))
+    elif isinstance(data, dict) and data.get('logged_out') is True:
         print('已退出当前命令行会话。网页登录不受影响。')
         if os.environ.get('MISSION_TOKEN'):
             print('环境变量 MISSION_TOKEN 仍在，请在当前环境中移除或更新它。')
@@ -1479,7 +1511,12 @@ def main(argv=None):
     try:
         common, parser = build_parser()
         global_args, remaining = common.parse_known_args(argv)
-        args = parser.parse_args(remaining)
+        try:
+            args = parser.parse_args(remaining)
+        except CLIError:
+            if remaining[:1] == ['dingtalk']:
+                raise CLIError('请用 mission dingtalk show、set 或 delete，手机号不要写进命令。', 'usage_error') from None
+            raise
         result = perform(args, global_args, parser)
         display(result, machine)
         if argv_from_shell and args.command not in ('schema', 'update', 'logout'):

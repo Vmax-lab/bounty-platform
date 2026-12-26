@@ -65,6 +65,18 @@ mission --server https://mission.example.test login --token-stdin < /private/mis
 
 CLI 只向指定站点发送凭据，不跟随 HTTP 重定向；远程地址必须是 HTTPS。本机开发可使用 `http://127.0.0.1:5080`。服务器地址优先级：`--server`、`MISSION_SERVER`、配置文件。
 
+## 钉钉群提醒
+
+```bash
+mission dingtalk show
+mission dingtalk set
+mission dingtalk delete
+```
+
+`show` 只显示本站是否开启通知和本人尾号。用 `set` 填写或更换绑定钉钉的号码，输入时不会显示。可带前缀 `+`，其余为 6 到 15 位数字。非交互时用 `mission dingtalk set --stdin` 从受保护的标准输入读一行，勿把号码放进命令参数或脚本。写入结果不明时先用 `show` 查看。
+
+关闭群通知时仍可 `delete`。没填号码时，符合条件的公开任务照常发到群里，正文写显示名，不会点名提醒你。查看[通知范围与隐私说明](DINGTALK.md)。
+
 ## 查询和处理任务
 
 ```bash

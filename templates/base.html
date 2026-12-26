@@ -2,6 +2,7 @@
 {% from 'components/sites.html' import site_windows, account_target, site_logo, top_out, state with context %}
 {% from 'components/ui.html' import ava %}
 {% from 'components/doors.html' import doors %}
+{% from 'components/dingtalk.html' import dingtalk_row %}
 {# 从主站走进来：先画主站最后那一帧（纸门），样式表排在它后面，慢网下也不会先白一下。 #}
 {% set arriving = request.endpoint == 'index' and request.args.get('from') == 'home' %}
 <!doctype html>
@@ -51,7 +52,8 @@
   <script src="{{ url_for('static', filename='iso.js') }}" defer></script>
   <script src="{{ url_for('static', filename='board.js') }}" defer></script>
   {% if g.user %}<script src="{{ url_for('static', filename='notes.js') }}" defer></script>
-  <script src="{{ url_for('static', filename='alerts.js') }}" defer></script>{% endif %}
+  <script src="{{ url_for('static', filename='alerts.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='dingtalk.js') }}" defer></script>{% endif %}
   {% block scripts %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
@@ -89,6 +91,7 @@
             {% endif %}
             <a href="{{ url_for('team_tags') }}">{{ icon('tag') }}标签管理</a>
             <a href="{{ url_for('mission_cli.access') }}">{{ icon('term') }}命令行与 AI</a>
+            {{ dingtalk_row() }}
             <button type="button" class="me-row" data-sound-toggle aria-pressed="false" title="音效：关"><span data-icon>{{ icon('mute') }}</span>音效<span class="sw" aria-hidden="true"><i></i></span></button>
             <button type="button" class="me-row motion-row" data-motion-toggle aria-pressed="false" title="动效：开">{{ icon('motion') }}动效<span class="sw" aria-hidden="true"><i></i></span></button>
             <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="me-out">{% if g.get('logout_together') %}退出登录<small>主站、STARGATE 和 Mission 会一起退出。其他设备、命令行和正在跑的任务不受影响。</small>{% else %}退出{% if config.CENTRAL_LOGIN %}<small>只退出 Mission，其他网站已有的登录不受影响。</small>{% endif %}{% endif %}</button></form>

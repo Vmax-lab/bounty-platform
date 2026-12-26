@@ -1,0 +1,24 @@
+{% from 'components/icon.html' import icon %}
+{# 头像菜单里的一行，点开就地填号码。读到能用或者填过才出现，见 static/dingtalk.js。
+   输入框没有 name，也不让浏览器记，号码进不了网址和填表记录。 #}
+{% macro dingtalk_row() %}
+<div class="dt" data-dingtalk="/me/dingtalk" hidden>
+  <button type="button" class="me-row dt-row" aria-expanded="false" aria-controls="dt-panel"><span class="dt-at">{{ icon('at') }}</span>钉钉提醒<small class="dt-now num"></small>{{ icon('down') }}</button>
+  <div class="dt-panel" id="dt-panel" hidden>
+    <div role="status"><p class="dt-line num">{{ icon('check') }}<span></span></p><p class="dt-say"></p></div>
+    <form class="dt-form" novalidate>
+      <input type="tel" inputmode="tel" autocomplete="off" maxlength="24" placeholder="手机号" aria-label="钉钉用的手机号" aria-describedby="dt-err">
+      <button class="btn">保存</button>
+    </form>
+    <p class="dt-err" id="dt-err" role="alert"></p>
+    <div class="dt-acts">
+      {% for act in ('reload', 'again', 'change', 'drop', 'cancel') %}<button type="button" class="btn btn-line" data-do="{{ act }}" hidden></button>{% endfor %}
+    </div>
+  </div>
+</div>
+{% endmacro %}
+
+{# 「我的」页面上的一次性提示：只给还没填的人，点过任何一个按钮就不再出现 #}
+{% macro dingtalk_hint() %}
+<aside class="dt-hint" data-dingtalk-hint aria-label="钉钉提醒" hidden>{{ icon('at') }}<span>轮到你时，让钉钉群 @ 你</span><button type="button" class="btn btn-sm">填手机号</button><button type="button" class="dt-shut" aria-label="不再提示" title="不再提示">{{ icon('close') }}</button></aside>
+{% endmacro %}

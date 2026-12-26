@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from . import private as privacy
 from .db import connect, roster
+from .dingtalk_tasks import capture, reviewers
 from .honors import COLD_DAYS, IMPORTANCE, URGENCY, cold_bonus, medal_key
 
 # Suggested starter tags only: teams add their own tags and projects freely, nothing is limited to this list.
@@ -222,7 +223,7 @@ def create_task(path, user_id, data, tz=None):
             _join(db, db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone(), user_id)
             db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
                        (task_id, user_id, 'join', '我也一起做。', now()))
-        assign_new(db, task_id, user_id, people)
+        event = assign_new(db, task_id, user_id, people, publishing=True)
         viewers = [person['id'] for person in pick_people(db, data.get('viewers') or [])]
         if private:
             inside = privacy.folk(db, project)
@@ -234,6 +235,8 @@ def create_task(path, user_id, data, tz=None):
             projects.claim(db, user_id, project)
             if private and inside is None:   # 给新项目发的第一个大任务：它定了谁能看，项目就跟着
                 projects.lead_with(db, user_id, task_id, viewers)
+        if kind == 'team' or people or not data.get('join_self'):
+            capture(db, 'published', task_id, user_id, event or 0, [p['id'] for p in people])
         return task_id
 
 
@@ -244,7 +247,7 @@ def assignment(db, user_id, picked):
     return people
 
 
-def assign_new(db, task_id, user_id, people):
+def assign_new(db, task_id, user_id, people, *, publishing=False):
     """发布或拆分时指定做的人，加入任务并沿用指定提醒。"""
     if not people:
         return
@@ -255,8 +258,11 @@ def assign_new(db, task_id, user_id, people):
         body = f'指定 {people[0]["name"]} 来做。'
     else:
         body = '指定 ' + '、'.join(person['name'] for person in people) + ' 一起做。'
-    db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-               (task_id, user_id, 'assign', body, now()))
+    event = db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+                       (task_id, user_id, 'assign', body, now())).lastrowid
+    if not publishing:  # 发布时指定的人随新任务一起通知
+        capture(db, 'assigned', task_id, user_id, event, [p['id'] for p in people])
+    return event
 
 
 def members_of(db, task_id):
@@ -406,12 +412,14 @@ def act(path, task_id, user_id, action, body='', credit=None, people=(), via='we
             pick_people(db, people)
             from .stages import record
             record(db, task, user_id, body, people, final=True, via=via)
-            db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
-                       (task_id, user_id, 'submit', body, now()))
+            event = db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at) VALUES (?,?,?,?,?)',
+                               (task_id, user_id, 'submit', body, now())).lastrowid
             if on_own(task, parent, members):
                 return finish(db, task, user_id, alone=True)
             db.execute("UPDATE tasks SET status='review' WHERE id=?", (task_id,))
             db.execute("UPDATE extensions SET status='closed' WHERE task_id=? AND status='pending'", (task_id,))
+            checkers = reviewers(task['owner_id'], (parent or task)['owner_id'], user_id)
+            capture(db, 'review', task_id, user_id, event, checkers)
             return 'review'
         elif action in ('accept', 'return'):
             if not (owner or lead) or status != 'review':
@@ -430,6 +438,8 @@ def act(path, task_id, user_id, action, body='', credit=None, people=(), via='we
             raise InvalidAction('未知操作。')
         event = db.execute('INSERT INTO events (task_id,user_id,kind,body,created_at,via) VALUES (?,?,?,?,?,?)',
                            (task_id, user_id, action, body, now(), via if action == 'comment' else '')).lastrowid
+        if action == 'return':
+            capture(db, 'returned', task_id, user_id, event, [uid for uid in members if uid != user_id])
         if action == 'return' or (action == 'comment' and (progress or via == 'cli')):   # 退回也是验收；命令行写的归在工作记录，就是进展
             from .stages import record
             record(db, task, user_id, kind='check' if action == 'return' else 'log', event_id=event, via=via)
