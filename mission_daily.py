@@ -249,7 +249,7 @@ class Editor(Writer):
     def grouped_vote(self, job, budget, policies):
         """One edition lease, one independent lock and replay scope per group of at most 40."""
         digests = job['source_digest']
-        groups, ranked, held = [], [], []
+        groups, ranked, deferred = [], [], []
         for i, digest in enumerate(digests):
             rows = job['items'][i::len(digests)]
             part = dict(job, items=rows, source_digest=digest)
@@ -265,13 +265,16 @@ class Editor(Writer):
                     result = next(votes)
             except PaidStep as error:
                 log_hold(job['day'], 'decide', ids, error)
-                held.extend(dict(id=n, hold=min(ids)) for n in ids)
+                deferred.extend(dict(id=n, hold=min(ids)) for n in ids)
+            except (Unavailable, TimeoutError, ConnectionError, http.client.HTTPException, json.JSONDecodeError):
+                # Retry provider failures by group. LostLease and local I/O failures still stop the writer.
+                deferred.extend(dict(id=n, retry=min(ids)) for n in ids)
             else:
                 if result is None:
                     groups.append((checks, votes, ids))
                 else:
                     ranked.extend(result)
-        return [item for _, item in sorted(ranked)] + held
+        return [item for _, item in sorted(ranked)] + deferred
 
     def turn(self, demand_only=False):
         if self.pool.resume>time.monotonic():

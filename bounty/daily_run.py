@@ -371,7 +371,7 @@ def _bulletin(db, day, origin):
     elif issue['paper_state'] != 'ready':
         notes.append('论文还在补')
     if not rows and issue['state']=='published':
-        notes.append('今天没有特别值得看的')
+        notes.append(daily.unfinished_notice(db, day) or '今天没有特别值得看的')
     if issue['state'] == 'partial':
         notes.append('部分内容待补，请在网页查看进度')
     if when.weekday() == 6 and db.execute("""SELECT 1 FROM daily_items WHERE kind='paper'

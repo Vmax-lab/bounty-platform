@@ -111,7 +111,7 @@ def _cancel_pending(db, where, args, budget=''):
             WHERE detail_state IN ('queued','fetching') AND {where}""", (budget,*args))
 
 
-def _retry(db, row, phase, now, transient=False, budget=''):
+def _retry(db, row, phase, now, transient=False, budget='', *, vote_retry=None):
     failed = bool(budget) or row['tries'] >= MAX_TRIES
     wait = 60 * row['tries'] if transient else 10
     updates = {phase + '_state': 'failed' if failed else 'queued', 'due': 0 if failed else now + wait}
@@ -130,6 +130,8 @@ def _retry(db, row, phase, now, transient=False, budget=''):
             _cancel_pending(db, 'requested_day=?', (row['requested_day'],), 'demand')
         if row['detail_state'] != 'idle':
             updates['detail_state'] = 'failed'
+    elif vote_retry is not None:
+        updates['assessment'] = encode(dict(json.loads(row['assessment']), vote_retry=vote_retry))
     _update(db, row['id'], updates)
 
 

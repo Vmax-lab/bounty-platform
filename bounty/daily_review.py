@@ -130,7 +130,8 @@ def inputs(row):
 
 def lease(db, now, ttl):
     # Final comparison spans all kinds. Keep one lease per edition and leave time for the editors.
-    first = db.execute(f"""SELECT i.day,i.stage,i.kind,json_extract(i.assessment,'$.hold')
+    first = db.execute(f"""SELECT i.day,i.stage,i.kind,json_extract(i.assessment,'$.hold'),
+               json_extract(i.assessment,'$.vote_retry') AS vote_retry
         FROM daily_items i JOIN daily_issues d ON d.day=i.day
         WHERE {PENDING} AND i.due<=? AND i.brief_state='queued'
         AND (stage<>'compare' OR NOT EXISTS(
@@ -145,15 +146,16 @@ def lease(db, now, ttl):
             AND (d.final_window=2 OR NOT EXISTS(SELECT 1 FROM daily_items x WHERE x.day=i.day
              AND x.stage IN ('screen','compare','review','pdf','read','source')
              AND json_extract(x.assessment,'$.hold') IS NULL))))
-        ORDER BY i.day DESC,stage='edit' DESC,stage='decide' DESC,stage='compare' DESC,
+        ORDER BY i.day DESC,vote_retry IS NOT NULL DESC,stage='edit' DESC,stage='decide' DESC,stage='compare' DESC,
                  stage='screen' DESC,review_order,i.id LIMIT 1""",(now,now,now)).fetchone()
     if not first:
         return None
-    day, phase, kind, hold = first
+    day, phase, kind, hold, vote_retry = first
     columns = 'id,kind,original_title,meta,turn,assessment,stage' if phase=='decide' else '*'
     rows = db.execute(f"""SELECT {columns} FROM daily_items WHERE day=? AND stage=? AND (kind=? OR stage='decide')
                   AND brief_state='queued' AND due<=? AND json_extract(assessment,'$.hold') IS ?
-                  ORDER BY review_order,id LIMIT ?""", (day,phase,kind,now,hold,LIMITS[phase]))
+                  AND json_extract(assessment,'$.vote_retry') IS ?
+                  ORDER BY review_order,id LIMIT ?""", (day,phase,kind,now,hold,vote_retry,LIMITS[phase]))
     batch, size, turn = [], 0, 1
     for row in rows:
         item = inputs(row)
@@ -215,6 +217,7 @@ def checked(row, phase, value, position):
         if grade not in daily_digest.LEVELS:
             raise ValueError('请按约定的四档给出判断。')
         if phase=='decide':
+            info.pop('vote_retry', None)
             defect = value['defect']
             if defect not in daily_digest.DEFECTS:
                 raise ValueError('终审未标注硬伤。')
@@ -287,12 +290,17 @@ def finish(db, data, records, release, now, retry, update):
                              (n,data['phase'],data['turn'],now)).fetchone()
         if not row:
             continue
-        if not release and data['phase'] == 'decide' and 'hold' in v:
-            # group() checked the entire lease. Commit completed votes and parked groups atomically.
-            cohort = v['hold']
-            if type(cohort) is not int or cohort not in {r['id'] for r in records}:
+        if not release and data['phase'] == 'decide' and ('hold' in v or 'retry' in v):
+            # group() checked the whole lease. Preserve group membership for checkpoint replay.
+            action = 'hold' if 'hold' in v else 'retry'
+            cohort = v[action]
+            if (type(cohort) is not int or ('hold' in v and 'retry' in v)
+                    or not any(r['id'] == cohort and r.get(action) == cohort for r in records)):
                 raise InvalidAction('请核对待处理的终审分组。')
-            park(db, 'id=?', [n], cohort, now)
+            if action == 'hold':
+                park(db, 'id=?', [n], cohort, now)
+            else:
+                retry(db, row, 'brief', now, transient=True, vote_retry=cohort)
             continue
         if release:
             retry(db,row,'brief',now,data.get('transient') is True,data.get('budget',''))

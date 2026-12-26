@@ -359,6 +359,64 @@ class Reuse(WritingFixture):
         self.assertIn('已暂停', log.getvalue())
         self.assertEqual(self.charges(), 1)
 
+    def test_transient_vote_only_exhausts_its_group_and_preserves_paid_holds(self):
+        self.stage(count=120)
+        attempts = {1: 0, 2: 0, 3: 0}
+
+        def respond(body):
+            rows = ballot(body)
+            group = min(row['id'] for row in rows)
+            attempts[group] += 1
+            if group == 2:
+                return 503, dict(usage=dict(prompt_tokens=31, completion_tokens=0))
+            if group == 3 and attempts[group] > 1:
+                return 503, {}
+            return completion(rows)
+
+        self.model.side_effect = respond
+        with patch('sys.stderr', new_callable=io.StringIO):
+            self.assertEqual(self.editor.turn(), 40)
+        for delay in (61, 121):
+            self.restart()
+            self.now += delay
+            with self.assertRaises(OSError):
+                self.editor.turn()
+        with connect(self.path) as db:
+            states = {r[0]: r[1] for r in db.execute('SELECT id,stage FROM daily_items')}
+        self.assertEqual(states, {i: ('failed', 'edit', 'decide')[i % 3] for i in range(1, 121)})
+        status = daily_rehearsal.status(Path(self.path), DAY)
+        self.assertEqual(status.count('等人核对 decide 条目 '), 40)
+        self.assertIn('等人核对 decide 条目 2', status.splitlines())
+        self.assertEqual(attempts, {1: 2, 2: 1, 3: 4})
+        self.assertEqual(self.charges(), 4)
+
+    def test_only_admitted_article_on_hold_is_not_announced_as_rejected(self):
+        with connect(self.path, write=True) as db:
+            db.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('daily_items',40)")
+        self.stage(count=1)
+        self.model.side_effect = [completion([answer(41, True)]), completion([answer(41, True)]),
+                                  (503, dict(usage=dict(prompt_tokens=31, completion_tokens=0)))]
+        self.assertEqual(self.editor.turn(), 1)
+        with patch('sys.stderr', new_callable=io.StringIO):
+            self.assertEqual(self.editor.turn(), 0)
+        feeds = {'feed/paper/test': dict(state='ready')}
+        daily_run.publish_reviewed(self.path, DAY, at(9, 41), at(), feeds, True, False)
+        channel = Mock(path=self.path, origin='https://example.org')
+        channel.clock.return_value = int(at(9, 42).timestamp() * 1000)
+        channel.send.return_value = 'sent'
+        self.assertTrue(daily_run.deliver(channel))
+        self.assertFalse(daily_run.deliver(channel))
+        channel.send.assert_called_once()
+        message = channel.send.call_args.args[0]
+        self.assertEqual(message['at'], dict(isAtAll=False, atMobiles=[]))
+        with connect(self.path) as db:
+            notice = daily.issue(db, DAY)['notice']
+        self.assertEqual(notice, '1 篇还没定稿。')
+        text = message['markdown']['text']
+        self.assertIn(notice, text)
+        for private in ('今天没有特别值得看的', '条目', '账目', 'edit', '核对'):
+            self.assertNotIn(private, text)
+
     def test_held_vote_isolated_to_one_comparison_group_and_recovers_without_rebuy(self):
         self.stage(count=120)
         problem = []
