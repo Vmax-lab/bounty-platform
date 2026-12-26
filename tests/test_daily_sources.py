@@ -1,6 +1,8 @@
 """Only local response bodies and injected clocks. No public HTTP, robot, or real member directory."""
 from datetime import datetime, timedelta
 import json
+from pathlib import Path
+from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
@@ -191,6 +193,86 @@ class Feeds(Fixture):
             source.Collector(self.path, get).read('paper', '2612.00001')
         self.assertGreater(timestamps[1] - timestamps[0], 3)
 
+
+
+class SourceTiming(TestCase):
+    def transfer(self, size, bytes_per_second):
+        clock = 0
+        remaining = size
+
+        def read1(limit):
+            nonlocal clock, remaining
+            count = min(limit, remaining)
+            remaining -= count
+            clock += count / bytes_per_second
+            return b'x' * count
+
+        with patch.object(source.http.client, 'HTTPSConnection') as create, patch.object(source, 'time') as timer:
+            reply = create.return_value.getresponse.return_value
+            reply.status = 200
+            reply.getheader.return_value = 'identity'
+            reply.read1.side_effect = read1
+            timer.monotonic.side_effect = lambda: clock
+            try:
+                return len(source._get('arxiv.org', '/test', size))
+            finally:
+                create.assert_called_once_with('arxiv.org', timeout=8)
+                create.return_value.close.assert_called_once()
+
+    def test_progress_allows_shared_link_without_a_second_get(self):
+        for size, rate in ((4_000_000, 156_250), (5_000_000, 312_500), (10_000_000, 625_000)):
+            with self.subTest(size=size):
+                self.assertEqual(self.transfer(size, rate), size)
+
+    def test_sluggish_and_overlong_streams_remain_bounded(self):
+        # Each chunk arrives in under 8 seconds, but neither stream should be allowed to finish.
+        with self.assertRaises(OSError):
+            self.transfer(512_000, 10_000)
+        with self.assertRaises(OSError):
+            self.transfer(16_000_000, 160_000)
+
+
+class PrivateSettings(TestCase):
+    def install(self, content):
+        app = Mock(testing=False, instance_path='/unused', extensions={},
+                   config=dict(CENTRAL_LOGIN=True, DATABASE=':memory:'))
+        with patch('bounty.config.read_private') as read, patch.object(run, 'connect') as connect_db:
+            if isinstance(content, Exception):
+                read.side_effect = content
+            else:
+                read.return_value = content
+            connect_db.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = None
+            run.install(app)
+            read.assert_called_once_with(Path(app.instance_path) / 'daily.json', 4096)
+        return app
+
+    def test_central_login_reads_private_settings_before_fork_without_enabling_pages(self):
+        key = 'synthetic_' + 'w' * 40
+        app = self.install(json.dumps(dict(enabled=True, writer_token=key)).encode())
+        self.assertEqual(app.extensions['daily_writer'], key)
+        self.assertFalse(app.config['DAILY_ENABLED'])
+        app.before_request.assert_called_once()
+        app.logger.warning.assert_not_called()
+        for absent in (FileNotFoundError(), b'{"enabled":false}'):
+            app = self.install(absent)
+            self.assertNotIn('daily_writer', app.extensions)
+            app.before_request.assert_not_called()
+            app.logger.warning.assert_not_called()
+
+    def test_settings_errors_explain_failure_without_printing_private_values(self):
+        for content, reason in ((PermissionError(13, 'sensitive'), '读取'),
+                                (ValueError('sensitive'), '0600'),
+                                (b'{"sensitive"', 'JSON'),
+                                (b'[]', 'JSON'),
+                                (b'{"enabled":true,"writer_token":"sensitive"}', 'writer_token')):
+            with self.subTest(reason=reason):
+                app = self.install(content)
+                self.assertNotIn('daily_writer', app.extensions)
+                app.before_request.assert_not_called()
+                app.logger.warning.assert_called_once()
+                warning = str(app.logger.warning.call_args)
+                self.assertIn(reason, warning)
+                self.assertNotIn('sensitive', warning)
 
 
 class Startup(Fixture):

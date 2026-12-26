@@ -86,7 +86,6 @@
             <a class="me-head" href="{{ url_for('honors') }}">{{ ava(account_name, g.user.id) }}<span><b>{{ account_name }}{% if config.CENTRAL_LOGIN %}<i>Mission</i>{% endif %}</b><small>Lv.{{ me.level }} {{ me.name }} · 再 {{ me.to_next }} 经验升级</small></span></a>
             {% if portal_home %}
             <a class="me-two" {{ account_target() }}>{{ icon('person') }}<span>账号与安全<small>资料、密码和我的服务</small></span></a>
-            <a class="me-two" {{ account_target('#network') }}>{{ icon('laptop') }}<span>我的设备<small>查看 Tail 资格</small></span></a>
             <p class="me-group">本站</p>
             {% endif %}
             <a href="{{ url_for('team_tags') }}">{{ icon('tag') }}标签管理</a>

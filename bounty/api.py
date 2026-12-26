@@ -144,7 +144,7 @@ def task(db, task_id, at=None):
     at = at or now()
     result['overdue'] = archive.is_expired(row, at)
     root_status, root_deadline = result.pop('root_status'), result.pop('root_deadline')
-    result['archived'] = root_status != 'done' and root_deadline <= at
+    result['archived'] = row['archived_by'] is not None or (root_status != 'done' and root_deadline <= at)
     result['private'] = bool(row['private'])
     if row['private']:
         result['viewers'] = [dict(id=person['id'], name=person['name']) for person in private.current_people(db, task_id)]
@@ -160,7 +160,8 @@ def detail(task_id):
         result['deliveries'] = stages.listing(db, task_id)[:50]
         pieces = [dict(r) for r in db.execute('SELECT id,title,status FROM tasks WHERE parent_id=? AND deleted_at IS NULL ORDER BY id', (task_id,))]
         crews = teams.members_by_task(db, [piece['id'] for piece in pieces])
-        result['pieces'] = [dict(piece, members=crews[piece['id']]) for piece in pieces]
+        result['pieces'] = [dict(piece, archived=result['overdue'], archived_by=None, members=crews[piece['id']])
+                            for piece in pieces]
         context = library.for_task(db, result, g.user['id'])
         own, big = ((docs_json(db, [context[key]], True)[0] if context[key] else None) for key in ('own', 'big'))
         result['context'] = dict(task=own, big_task=big, project=context['project'], project_docs=docs_json(db, context['docs']))
@@ -229,8 +230,14 @@ def tag_list():
 
 @api.get('/mine')
 def mine():
+    def summary(row):
+        item = dict(row, archived=bool(row['archived']))
+        del item['big_archived_by']
+        return item
+
     with connect(database()) as db:
-        return ok({key: [dict(r) for r in rows] for key, rows in discover.my_tasks(db, g.user['id']).items()})
+        return ok({key: [summary(r) for r in rows]
+                   for key, rows in discover.my_tasks(db, g.user['id']).items()})
 
 
 @api.get('/wrapup')
@@ -285,7 +292,7 @@ def project_show():
         if request.args.get('brief') == '1':
             return ok(dict(project=here))
         rows = [dict(row) for row in db.execute(f'''SELECT t.id,t.title,t.brief,t.kind,t.status,t.deadline,o.name owner_name FROM tasks t JOIN users o ON o.id=t.owner_id
-            WHERE t.parent_id IS NULL AND t.deleted_at IS NULL AND t.status<>'done' AND t.project=? AND {private.see(db, g.user['id'])} ORDER BY t.kind<>'team',t.deadline''', (here['name'],))]
+            WHERE t.parent_id IS NULL AND t.deleted_at IS NULL AND t.archived_by IS NULL AND t.status<>'done' AND t.project=? AND {private.see(db, g.user['id'])} ORDER BY t.kind<>'team',t.deadline''', (here['name'],))]
         crews = teams.members_by_task(db, [row['id'] for row in rows])
         return ok(dict(project=here, tasks=[dict(row, members=[person['name'] for person in crews[row['id']]]) for row in rows],
                        docs=docs_json(db, library.listing(db, g.user['id'], here['name']))))
@@ -340,9 +347,13 @@ def task_filters(at, *, calendar=False, default_limit='50'):
     clauses, values = ['t.deleted_at IS NULL'], []
     archived = request.args.get('archived', 'all' if calendar else '')
     if archived in ('1', 'true'):
-        clauses.extend(["r.status<>'done'", 'r.deadline<=?']); values.append(at)
+        clauses.append("(t.archived_by IS NOT NULL OR (r.status<>'done' AND r.deadline<=?))"); values.append(at)
     elif archived in ('0', 'false', ''):
-        clauses.append("(r.status='done' OR r.deadline>?)"); values.append(at)
+        if not archived and request.args.get('q', '').strip():
+            clauses.append("(t.archived_by IS NOT NULL OR r.status='done' OR r.deadline>?)")
+        else:
+            clauses.append("(t.archived_by IS NULL AND (r.status='done' OR r.deadline>?))")
+        values.append(at)
     elif archived != 'all':
         raise InvalidAction('archived 请选择 1、0 或 all。')
     for key, allowed in [('status', STATUSES), ('kind', ('solo', 'team')), ('place', PLACES), ('importance', IMPORTANCE)]:
@@ -607,10 +618,23 @@ def split(task_id):
     return ok(carrying(files, piece_id), 201)
 
 
+@api.post('/tasks/<int:task_id>/archive', defaults={'archived': True})
+@api.post('/tasks/<int:task_id>/unarchive', defaults={'archived': False})
+def archive_task(task_id, archived):
+    archive.set_archived(database(), task_id, g.user['id'], archived)
+    return ok(detail(task_id))
+
+
 @api.delete('/tasks/<int:task_id>')
 def delete_task(task_id):
     title, _ = archive.soft_delete(database(), task_id, g.user['id'])
     return ok(dict(deleted=True, task_id=task_id, title=title, trash_days=archive.TRASH_DAYS))
+
+
+@api.post('/tasks/<int:task_id>/restore')
+def restore_task(task_id):
+    archive.restore(database(), task_id, g.user['id'])
+    return ok(detail(task_id))
 
 
 @api.post('/tasks/<int:task_id>/clap')

@@ -9,7 +9,8 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
-from . import daily, daily_review, daily_work, dingtalk
+from . import config as site_config
+from . import daily, daily_review, daily_work
 from .daily_links import clean_text, site_origin
 from .db import connect
 
@@ -20,17 +21,38 @@ def settings(app):
     if not app.config.get('CENTRAL_LOGIN'):
         return None
     try:
-        raw = json.loads(dingtalk._private(Path(app.instance_path) / 'daily.json', 4096))
-        trial = raw.get('rehearsal_day')
-        if trial is not None and not daily.valid_day(trial):
-            return None
-        days, token = raw.get('no_papers', []), raw.get('writer_token')
-        if (raw.get('enabled') is True and isinstance(days, list) and all(daily.valid_day(day) for day in days)
-                and isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{32,256}', token)):
-            return dict(no_papers=set(days), writer_token=token, pages=raw.get('pages') is True,
-                        rehearsal_day=trial,library_user_id=raw.get('library_user_id'))
-    except (ValueError, OSError, AttributeError, RecursionError):
-        pass
+        data = site_config.read_private(Path(app.instance_path) / 'daily.json', 4096)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        app.logger.warning('早报配置读取失败（系统错误号 %s），请检查文件及读取权限。', exc.errno)
+        return None
+    except ValueError:
+        app.logger.warning('早报配置须为权限 0600、最多 4096 字节的普通文件。')
+        return None
+    try:
+        raw = json.loads(data)
+    except (ValueError, RecursionError):
+        app.logger.warning('早报配置无法解析，请检查 JSON 格式。')
+        return None
+    if not isinstance(raw, dict):
+        app.logger.warning('早报配置须为 JSON 对象。')
+        return None
+    if raw.get('enabled') is False:
+        return None
+    trial = raw.get('rehearsal_day')
+    days, token = raw.get('no_papers', []), raw.get('writer_token')
+    if raw.get('enabled') is not True:
+        app.logger.warning('早报配置的 enabled 须为布尔值。')
+    elif trial is not None and not daily.valid_day(trial):
+        app.logger.warning('早报配置的 rehearsal_day 须为有效日期。')
+    elif not isinstance(days, list) or not all(daily.valid_day(day) for day in days):
+        app.logger.warning('早报配置的 no_papers 须为日期列表。')
+    elif not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{32,256}', token):
+        app.logger.warning('早报配置的 writer_token 缺失或格式有误。')
+    else:
+        return dict(no_papers=set(days), writer_token=token, pages=raw.get('pages') is True,
+                    rehearsal_day=trial, library_user_id=raw.get('library_user_id'))
     return None
 
 

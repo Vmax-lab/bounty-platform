@@ -4,33 +4,21 @@ import hashlib
 import hmac
 import http.client
 import json
-import os
 import re
-import stat
 import time
 from urllib.parse import urlencode, urlsplit
+
+from .config import read_private
 
 ROBOT = 'oapi.dingtalk.com'
 KINDS = ('published', 'assigned', 'review', 'returned', 'daily')
 MOBILE = re.compile(r'\+?[0-9]{6,15}')
 
 
-def _private(path, limit):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as file:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
-            raise ValueError
-        data = file.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError
-        return data
-
-
 def configure(root, origin):
     """A missing or invalid config disables delivery. Never print config or upstream errors."""
     try:
-        config = json.loads(_private(root / 'dingtalk.json', 4096))
+        config = json.loads(read_private(root / 'dingtalk.json', 4096))
         if not isinstance(config, dict) or config.get('origin') != origin:
             return frozenset(), None
         url = urlsplit(origin)

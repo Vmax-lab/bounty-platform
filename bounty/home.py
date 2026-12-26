@@ -16,7 +16,9 @@ def _when(value):
 
 def turn(db, user_id, tz, rows=None):
     """手上的事，最该先看的在前：今天要的，等我回应的，正在做的，最后是已经过期的。"""
-    rows = wrapup.hand(discover.my_tasks(db, user_id), user_id) if rows is None else rows
+    if rows is None:  # 手动归档后首页隐藏整组。「我的任务」传入自己的列表，仍可办理每份分工。
+        rows = [t for t in wrapup.hand(discover.my_tasks(db, user_id), user_id)
+                if t['archived_by'] is None and t['big_archived_by'] is None]
     split = teams.share_counts(db, [row['id'] for row in rows if row['kind'] == 'team'])
     close = wrapup.reasons(db, user_id, rows)   # 做完了还没关的，说清楚为什么
     today = datetime.now(tz).date()

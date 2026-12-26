@@ -26,6 +26,6 @@
     <div class="projs">{% for item in rows %}{{ big_card(item, i=loop.index0) }}{% endfor %}</div></div>
   {% endfor %}</section>
   {% endif %}
-  <p class="m-foot">{% if archived_big %}<a href="{{ url_for('archive.board', kind='team') }}">{{ icon('archive') }}已过期的 {{ archived_big }} 个</a>{% endif %}</p>
+  <p class="m-foot">{% if archived_big %}<a href="{{ url_for('archive.board', kind='team') }}">{{ icon('archive') }}已归档的 {{ archived_big }} 个</a>{% endif %}</p>
 </div>
 {% endblock %}

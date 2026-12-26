@@ -36,6 +36,8 @@ KINDS = {
     'accept': ('check doer crew', '验收通过，做完了', False),
     'phase': ('doer', '收了一期，没做完的转到下一期', False),
     'delete': ('check doer', '把任务移进了回收站', False),
+    'archive': ('check doer', '归档了任务', False),
+    'unarchive': ('check doer', '取消了任务归档', False),
     'restore': ('check doer', '从回收站恢复了任务', False),
 }
 EXCERPT = ('comment', 'return', 'deliver', 'split', 'extend_ask', 'extend_no', 'edit', 'phase')   # 附上原话的几种
@@ -77,7 +79,8 @@ ROLES = '''(t.owner_id=:me OR COALESCE(r.owner_id=:me,0)) is_check,
 
 def _events(db, me, after, upto):
     name = db.execute('SELECT name FROM users WHERE id=?', (me,)).fetchone()[0]
-    rows = db.execute(f'''SELECT e.id,e.kind,e.body,e.created_at at,e.user_id who_id,u.name who,
+    rows = db.execute(f'''SELECT e.id,e.kind,e.body,e.created_at at,e.user_id who_id,
+            CASE WHEN e.via='admin' THEN '管理员'||u.name ELSE u.name END who,
             t.id task_id,t.title,t.brief,t.kind task_kind,t.parent_id,t.deadline,{ROLES.format(at='e.created_at')},
             INSTR(e.body,'@'||:name)>0 named
         FROM events e JOIN tasks t ON t.id=e.task_id JOIN users u ON u.id=e.user_id LEFT JOIN tasks r ON r.id=t.parent_id

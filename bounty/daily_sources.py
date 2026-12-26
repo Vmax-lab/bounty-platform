@@ -410,10 +410,13 @@ def _get(host, path, limit):
         if reply.status != 200 or reply.getheader('Content-Encoding', 'identity') != 'identity':
             raise OSError('source unavailable')
         body = bytearray()
-        deadline = time.monotonic() + 15
+        started = time.monotonic()
         while chunk := reply.read1(65536):
             body.extend(chunk)
-            if len(body) > limit or time.monotonic() > deadline:
+            # Allow for a shared 5 Mbit/s link at one quarter throughput. Only bytes
+            # received buy time. Keep a hard ceiling even for the mini's larger PDFs.
+            budget = min(90, 15 + len(body) / 156_250)
+            if len(body) > limit or time.monotonic() - started > budget:
                 raise OSError('source budget exceeded')
         return bytes(body)
     finally:

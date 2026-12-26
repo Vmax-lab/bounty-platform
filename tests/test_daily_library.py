@@ -9,6 +9,46 @@ from tests import test_api_cli
 from tests.test_daily import Fixture, DAY, detail, send
 from tests.test_daily_review import article
 from tests.test_daily_sources import at
+from tests.test_dingtalk import DirectoryFixture
+
+
+class TaskAdminBoundary(DirectoryFixture):
+    def test_archive_authority_cannot_write_reports_or_change_the_shelf(self):
+        admins = self.root / 'admins.json'
+        admins.write_text('["2"]')
+        admins.chmod(0o600)
+        self.app.config.update(DAILY_ENABLED=True, DAILY_WRITER_TOKEN='synthetic-' + 'w' * 40)
+        daily_run.install(self.app)
+        writer = {'Authorization': 'Bearer ' + self.app.config['DAILY_WRITER_TOKEN']}
+        admin = self.headers[2]
+        base = '/api/v1/'
+        task = self.publish(kind='team')
+        action = base + f'tasks/{task}/archive'
+        self.assertEqual(self.api.post(action, json={}, headers=admin).status_code, 200)
+        self.assertEqual(self.api.post(action, json={}, headers=writer).status_code, 403)
+        for route in ('next', 'renew', 'done', 'release'):
+            response = self.api.post(base+'daily/'+route, json={}, headers=admin)
+            self.assertEqual(response.status_code, 401, route)
+        self.assertEqual(self.api.post(base+'daily/next', json={}, headers=writer).status_code, 200)
+        article(self.path)
+        daily_run.publish_reviewed(self.path, DAY, at(), at(), {}, False, False)
+        self.assertTrue(store.flush(self.path, 1))
+        with connect(self.path) as db:
+            doc = db.execute('SELECT id FROM docs WHERE daily_item_id IS NOT NULL').fetchone()[0]
+        self.assertEqual(self.api.get(base+f'docs/{doc}', headers=admin).status_code, 200)
+        for route, args in (('project', dict(name=library.DAILY_SHELF, private=True)),
+                            ('docs', dict(id=doc, rev=1, body='修改')),
+                            ('docs/share', dict(ids=[doc], to='leads')),
+                            (f'docs/{doc}/move', dict(title='改名')),
+                            (f'docs/{doc}/shelve', dict(away=True))):
+            response = self.api.post(base+route, json=args, headers=admin)
+            self.assertEqual(response.status_code, 400, route)
+            self.assertIn('书架' if route == 'project' else '早报', response.json['error']['message'])
+        initialize(self.path)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT archived_by FROM tasks WHERE id=?', (task,)).fetchone()[0], 2)
+            self.assertEqual(library.get(db, doc, 3)['rev'], 1)
+            self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
 
 
 class Reports(Fixture):
