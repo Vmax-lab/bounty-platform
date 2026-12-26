@@ -1,0 +1,224 @@
+"""实验室早报。条目独立于项目资料，页面只读短评、来源和成稿。"""
+from datetime import date, datetime, timedelta, timezone
+import json
+import math
+import re
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from .db import connect
+from .service import InvalidAction
+
+BEIJING = timezone(timedelta(hours=8))
+KINDS = ('paper', 'github', 'news')
+PAGE = 30
+CARD = '''SELECT i.id,i.day,i.kind,i.original_title,i.title_zh,i.summary,i.tags,i.score,i.meta,
+    i.featured,i.brief_state,i.detail_state,s.user_id IS NOT NULL saved'''
+SAVED = ' FROM daily_items i LEFT JOIN daily_saves s ON s.item_id=i.id AND s.user_id=:me '
+RANK = 'i.score IS NULL,i.score DESC,i.id'
+
+
+def today():
+    return datetime.now(BEIJING).date().isoformat()
+
+
+def valid_day(day):
+    try:
+        return date.fromisoformat(day).isoformat() == day
+    except (ValueError, TypeError):
+        return False
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+def plain(value, limit):
+    if not isinstance(value, str):
+        return ''
+    return ' '.join(value.encode('utf-8', 'ignore').decode().replace('\0', '').split())[:limit]
+
+
+def public_url(raw):
+    """Only for links shown to a reader. The collector never follows these."""
+    if not isinstance(raw, str) or len(raw) > 1000 or re.search(r'[\x00-\x20\\\x7f]', raw):
+        return ''
+    try:
+        u = urlsplit(raw)
+        host = u.hostname or ''
+        if (u.scheme != 'https' or u.username is not None or u.port not in (None, 443)
+                or not re.fullmatch(r'[a-z0-9.-]+\.[a-z]{2,}', host)
+                or host.endswith(('.local', '.internal', '.localhost'))):
+            return ''
+        args = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True, max_num_fields=50)
+                if not k.lower().startswith('utm_') and k.lower() not in ('fbclid', 'gclid')]
+        return urlunsplit(('https', host, u.path, urlencode(args), ''))
+    except ValueError:
+        return ''
+
+
+def sources(item):
+    result = []
+    for info in [dict(name=item.get('source'), url=item.get('url')), *(item.get('sources') or [])]:
+        if not isinstance(info, dict):
+            continue
+        url = public_url(info.get('url'))
+        if url and not any(old['url'] == url for old in result):
+            result.append(dict(name=plain(info.get('name'), 50) or urlsplit(url).hostname, url=url))
+            if len(result) == 6:
+                break
+    return result
+
+
+def _key(kind, link):
+    u = urlsplit(link)
+    if kind in ('paper', 'news'):
+        match = re.fullmatch(r'/abs/(\d{4}\.\d{4,5})(?:v\d+)?', u.path)
+        if match and u.hostname in ('arxiv.org', 'www.arxiv.org'):
+            return match[1]
+    if kind == 'github' and u.hostname == 'github.com':
+        return u.path.strip('/').lower()
+    return link.rstrip('/')
+
+
+def _meta(item, links):
+    meta = dict(url=links[0]['url'], source=links[0]['name'], sources=links,
+                authors=[plain(a, 80) for a in (item.get('authors') or [])[:20] if isinstance(a, str)],
+                published_at=plain(item.get('published_at'), 40) or None,
+                stars=None, stars_per_day=None, growth_basis='', license='')
+    if item['kind'] == 'github':
+        stars, rate = item.get('stars'), item.get('stars_per_day')
+        if type(stars) is int and stars >= 0:
+            meta['stars'] = stars
+        if type(rate) in (float, int) and math.isfinite(rate) and item.get('growth_basis') in ('observed', 'since_creation'):
+            meta.update(stars_per_day=round(rate, 2), growth_basis=item['growth_basis'])
+        meta['license'] = plain(item.get('license'), 100)
+    return meta
+
+
+def _story(title):
+    title = re.sub(r'^(?:show hn|ask hn):\s*', '', title.casefold())
+    return re.sub(r'[^\w.]+|\.(?!\d)', ' ', title).strip()
+
+
+def ingest(path, day, items):
+    """Import one bounded source batch. Refresh links without erasing a draft or a member's save."""
+    if not valid_day(day):
+        raise InvalidAction('早报日期不对。')
+    ids, changed = [], False
+    with connect(path, write=True) as db:
+        db.execute('INSERT OR IGNORE INTO daily_issues(day) VALUES(?)', (day,))
+        by_title = {_story(row['original_title']): row['source_key'] for row in db.execute(
+            "SELECT original_title,source_key FROM daily_items WHERE day=? AND kind='news'", (day,))}
+        for item in items:
+            kind, title = item.get('kind'), plain(item.get('title'), 300)
+            links = sources(item)
+            if not title or not links or kind not in KINDS:
+                continue
+            key = _key(kind, links[0]['url'])
+            if kind == 'news' and _story(title):
+                key = by_title.setdefault(_story(title), key)
+            # A mirror can announce a paper before arXiv. Keep its item, saves and topic,
+            # but invalidate any news-format lease when the real paper arrives.
+            related = ('news' if kind == 'paper' else 'paper') if re.fullmatch(r'\d{4}\.\d{4,5}', key) else kind
+            old = db.execute('SELECT id,kind,meta FROM daily_items WHERE day=? AND kind IN (?,?) AND source_key=?',
+                             (day, kind, related, key)).fetchone()
+            if old:
+                meta = json.loads(old['meta'])
+                if kind == 'paper' and old['kind'] == 'news':
+                    links = sources(dict(item, sources=links + meta['sources']))
+                else:
+                    meta['sources'] = sources(dict(meta, sources=meta['sources'] + links))
+                    db.execute('UPDATE daily_items SET meta=? WHERE id=?', (encode(meta), old['id']))
+                    continue
+            # arXiv cross-lists and recurring news feeds may show the same link over several days.
+            if kind != 'github' and db.execute('SELECT 1 FROM daily_items WHERE kind IN (?,?) AND source_key=? LIMIT 1',
+                                               (kind, related if kind == 'news' else kind, key)).fetchone():
+                continue
+            tags = list(dict.fromkeys(plain(t, 16) for t in (item.get('tags') or []) if plain(t, 16)))
+            text = plain(item.get('text'), 32000)
+            fields = (title, encode(_meta(item, links)), plain(item.get('abstract'), 4000),
+                      encode(tags[:4]), 'full' if text else 'pending', text)
+            if old:
+                db.execute("""UPDATE daily_items SET kind='paper',original_title=?,meta=?,abstract=?,tags=?,
+                    material=?,body=?,title_zh='',summary='',score=NULL,featured=0,detail=NULL,brief_state='queued',
+                    detail_state=CASE WHEN detail_state='idle' THEN 'idle' ELSE 'queued' END,turn=turn+1,
+                    due=0,tries=0 WHERE id=?""", (*fields, old['id']))
+            else:
+                row = db.execute('''INSERT INTO daily_items(day,kind,source_key,original_title,meta,abstract,tags,material,body)
+                    VALUES(?,?,?,?,?,?,?,?,?)''', (day, kind, key, *fields))
+                ids.append(row.lastrowid)
+            changed = True
+        if changed:
+            db.execute("""UPDATE daily_issues SET state=CASE WHEN published_at IS NULL THEN 'writing' ELSE 'partial' END,
+                          selected=0 WHERE day=?""", (day,))
+    return ids
+
+
+def issue(db, day):
+    row = db.execute('SELECT day,state,paper_state,notice,published_at FROM daily_issues WHERE day=?', (day,)).fetchone()
+    if not row and day != today():
+        return None
+    result = dict(row) if row else dict(day=day, state='waiting', paper_state='waiting', notice='', published_at=None)
+    counts, completed = dict.fromkeys(KINDS, 0), 0
+    for kind, n, done in db.execute("""SELECT kind,count(*),sum(brief_state='ready')
+                                     FROM daily_items WHERE day=? GROUP BY kind""", (day,)):
+        counts[kind], completed = n, completed + done
+    return dict(result, counts=counts, total=sum(counts.values()), completed=completed)
+
+
+def _card(row):
+    card = dict(row)
+    card.update(json.loads(card.pop('meta')))
+    card.update(title=card.pop('title_zh') or card['original_title'], tags=json.loads(row['tags']),
+                saved=bool(row['saved']), featured=bool(row['featured']))
+    if 'detail' in card:
+        card['detail'] = json.loads(row['detail']) if row['detail'] else None
+        topic = card.pop('topic_id')
+        card['talk_url'] = f'/talk/{topic}' if topic else None
+    return card
+
+
+def picks(entries, limit=5):
+    selected = [entry for entry in entries if entry['featured']]
+    # The headlines should not crowd out the best repository or news story.
+    first = [next((e for e in selected if e['kind'] == kind), None) for kind in KINDS]
+    return ([e for e in first if e] + [e for e in selected if e not in first])[:limit]
+
+
+def edition(db, me, day):
+    current = issue(db, day)
+    if not current:
+        return None
+    entries = [_card(row) for row in db.execute(CARD + SAVED + f'WHERE i.day=:day ORDER BY {RANK}', dict(me=me, day=day))]
+    weekly = []
+    when = date.fromisoformat(day)
+    if when.weekday() == 6:
+        weekly = [_card(row) for row in db.execute(CARD + SAVED + f"""WHERE i.kind='paper' AND i.day>=:start
+                  AND i.day<:day AND i.brief_state='ready' ORDER BY {RANK} LIMIT 10""",
+                  dict(me=me, day=day, start=(when - timedelta(days=6)).isoformat()))]
+    previous = db.execute('SELECT max(day) FROM daily_issues WHERE day<?', (day,)).fetchone()[0]
+    following = db.execute('SELECT min(day) FROM daily_issues WHERE day>?', (day,)).fetchone()[0]
+    return dict(issue=current, entries=entries, picks=picks(entries), weekly=weekly, previous=previous, following=following)
+
+
+def entry(db, me, item_id):
+    row = db.execute(CARD + ',i.detail,i.material,i.topic_id' + SAVED + 'WHERE i.id=:item', dict(me=me, item=item_id)).fetchone()
+    return _card(row) if row else None
+
+
+def archive(db, me, q='', kind='', tag='', saved=False, page=1):
+    params = dict(q=q, kind=kind, tag=tag, saved=saved, page=page)
+    result = dict(params, entries=[], issues=[])
+    args = dict(params, me=me, token=encode(tag), limit=PAGE, offset=(page - 1) * PAGE)
+    if q or kind or tag or saved:
+        where = SAVED + """WHERE (NOT :saved OR s.user_id IS NOT NULL) AND (:kind='' OR i.kind=:kind)
+            AND (:tag='' OR instr(i.tags,:token)>0) AND (:q='' OR instr(lower(i.original_title || ' ' || i.title_zh
+            || ' ' || i.summary || ' ' || i.tags || ' ' || coalesce(i.detail,'')),lower(:q))>0)"""
+        total = db.execute('SELECT COUNT(*)' + where, args).fetchone()[0]
+        result['entries'] = [_card(row) for row in db.execute(CARD + where +
+            f' ORDER BY i.day DESC,{RANK} LIMIT :limit OFFSET :offset', args)]
+    else:
+        total = db.execute('SELECT COUNT(*) FROM daily_issues').fetchone()[0]
+        result['issues'] = [issue(db, row[0]) for row in db.execute(
+            'SELECT day FROM daily_issues ORDER BY day DESC LIMIT :limit OFFSET :offset', args)]
+    return dict(result, total=total, pages=(total + PAGE - 1) // PAGE)

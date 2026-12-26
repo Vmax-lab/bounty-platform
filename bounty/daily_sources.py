@@ -1,0 +1,383 @@
+"""Fixed public feeds only. No browser, cookies, credentials, redirects or requests to links in an article."""
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+import http.client
+import json
+import re
+import time
+from urllib.parse import urlencode, urlsplit
+from xml.etree import ElementTree
+
+from .daily import BEIJING, encode, plain, public_url
+from .db import connect
+
+ARXIV = ('cs.RO', 'cs.CV', 'cs.GR', 'cs.AI', 'cs.LG', 'cs.MM', 'eess.IV', 'cs.HC', 'cs.CL')
+TOPICS = ('robotics', 'embodied-ai', 'vision-language-action', 'world-model', '3d-reconstruction',
+          'gaussian-splatting', '3d-gaussian-splatting', 'computer-vision', 'machine-learning', 'llm')
+BLOGS = {
+    'OpenAI': ('openai.com', '/news/rss.xml'),
+    'DeepMind': ('deepmind.google', '/blog/rss.xml'),
+    'Google AI': ('blog.google', '/technology/ai/rss/'),
+}
+NEWS = (*BLOGS, 'Hacker News', 'HF Papers')
+HOSTS = {'arxiv.org', 'api.github.com', 'hn.algolia.com', 'hf-mirror.com', *(h for h, _ in BLOGS.values())}
+PAPER = re.compile(r'\d{4}\.\d{4,5}')
+REPO = re.compile(r'[A-Za-z0-9][-A-Za-z0-9]{0,38}/[A-Za-z0-9_.-]{1,100}')
+PER_PAGE = 200
+DIRECTIONS = {
+    '高斯泼溅': r'gaussian (?:splat|surf|represent|primitive|render|slam)|\b(?:[234]d|dyn|sparse)gs\b|splatting',
+    '三维重建': r'\b[34]d\b|reconstruct(?:ion|ing) of (?:scenes|objects)|scene reconstruct|'
+                r'\bnerf\b|neural radiance|novel.view|multi.view|structure.from.motion|view synthesis|'
+                r'radiance field|neural rendering|relighting|mesh reconstruction|'
+                r'photogrammetr|inverse rendering|point cloud|surface reconstruct|monocular depth|'
+                r'simultaneous localization|\bslam\b|text.to.3d|mesh generation',
+    '数字人与服装': r'avatar|digital human|human (?:mesh|body|reconstruction|pose|motion)|'
+                  r'try.on\b|garment|cloth(?:ing|es|ed)?\b|draping|talking head|human digitization|'
+                  r'\bsmpl|motion capture|mocap|hand (?:pose|reconstruction)|motion retargeting',
+    '具身智能': r'embodied|humanoid|physical ai|vision.language.action|agent navigation|sim.to.real|'
+                r'sim2real|tactile|visuomotor|imitation learning|diffusion polic|locomotion|action chunking',
+    '机器人操作': r'robot|bimanual|grasp(?:ing| synthesis)|dexterous|manipulation polic|manipulator|teleoperat|'
+                  r'dual.arm|pick.and.place|bipedal|quadruped|whole.body control|motion planning|trajectory optim',
+    'VLA': r'\bvlas?\b|vision.language.action|openvla',
+    '世界模型': r'world.model|world.simulat|action.conditioned video|video prediction',
+}
+
+
+def _tags(text, robotics):
+    hits = [name for name, pattern in DIRECTIONS.items() if re.search(pattern, text, re.I)]
+    if robotics and '机器人操作' not in hits and '具身智能' not in hits:
+        hits.append('机器人')
+    return hits
+
+
+def _stamp(value):
+    try:
+        stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except (ValueError, TypeError, AttributeError):
+        try:
+            stamp = parsedate_to_datetime(value)
+        except (ValueError, TypeError, OverflowError, AttributeError):
+            return None
+    return stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+class _Text(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.hide = None
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if not self.hide and tag in ('script', 'style', 'svg', 'nav', 'footer', 'noscript', 'template'):
+            self.hide = tag
+
+    def handle_endtag(self, tag):
+        if tag == self.hide:
+            self.hide = None
+
+    def handle_data(self, data):
+        if not self.hide and not data.isspace():
+            self.parts.append(data)
+
+
+def as_text(html, limit):
+    parser = _Text()
+    parser.feed(html)
+    parser.close()
+    text = plain(' '.join(parser.parts), len(html) * 2)
+    if len(text) <= limit:
+        return text
+    # Keep the end too, where results and limitations often appear.
+    tail = limit // 3
+    return text[:limit - tail - 3] + ' … ' + text[-tail:]
+
+
+class _Announcements(HTMLParser):
+    """Read /list/<category>/new, including cross-lists but excluding replacement sections."""
+    def __init__(self, category):
+        super().__init__()
+        self.category, self.rows, self.day = category, [], None
+        self.count = 0
+        self.in_dt = self.replacements = False
+        self.field = self.stop = ''
+        self.data = {}
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = (attrs.get('class') or '').split()
+        if tag == 'h3':
+            self.field, self.stop, self.data = 'heading', tag, {'heading': []}
+        elif tag == 'dt':
+            self.in_dt, self.data = True, {}
+        elif tag == 'a' and self.in_dt:
+            match = re.fullmatch(r'/abs/(\d{4}\.\d{4,5})(?:v\d+)?', attrs.get('href') or '')
+            if match:
+                self.data['id'] = match[1]
+        elif tag == 'div':
+            for name in ('title', 'authors', 'subjects'):
+                if 'list-' + name in classes:
+                    self.field, self.stop, self.data[name] = name, tag, []
+        elif tag == 'p' and 'mathjax' in classes:
+            self.field, self.stop, self.data['abstract'] = 'abstract', tag, []
+
+    def handle_data(self, data):
+        if self.field:
+            self.data[self.field].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == self.stop:
+            self.field = self.stop = ''
+        if tag == 'h3':
+            heading = ' '.join(' '.join(self.data.get('heading', [])).split())
+            when = re.search(r'\b(\d{1,2} [A-Za-z]+ \d{4})\b', heading)
+            if when and not self.day:
+                pattern = '%d %b %Y' if len(when[1].split()[1]) == 3 else '%d %B %Y'
+                self.day = datetime.strptime(when[1], pattern).date().isoformat()
+            self.replacements = 'replace' in heading.lower()
+        elif tag == 'dt':
+            self.in_dt = False
+        elif tag == 'dd':
+            self.count += 1
+            if self.replacements:
+                return
+            number = self.data.get('id')
+            text = lambda name: ' '.join(''.join(self.data.get(name, [])).split())
+            title = re.sub('^Title: *', '', text('title'))
+            if not number or not title:
+                raise ValueError('arXiv listing format')
+            abstract = text('abstract')
+            tags = _tags(title + ' ' + abstract, self.category == 'cs.RO' or 'cs.RO' in text('subjects'))
+            if tags:
+                authors = text('authors').removeprefix('Authors:').split(',')
+                self.rows.append(dict(kind='paper', title=title, abstract=abstract, tags=tags, source='arXiv',
+                                      authors=[a.strip() for a in authors if a.strip()],
+                                      url=f'https://arxiv.org/abs/{number}'))
+
+
+def announcements(raw, category, day, skip):
+    page = _Announcements(category)
+    html = raw.decode('utf8', 'replace')
+    page.feed(html)
+    page.close()
+    if not page.day:
+        raise ValueError('missing arXiv announcement date')
+    if page.day != day:
+        return None, 0
+    count = re.search(r'Total of\s+([\d,]+)\s+entr(?:y|ies)', html, re.I)
+    total = int(count[1].replace(',', '')) if count else None
+    if not page.count and (skip or total or 'No updates today' not in html):
+        raise ValueError('incomplete arXiv listing')
+    next_page = skip + page.count
+    more = next_page < total if total is not None else page.count >= PER_PAGE
+    return page.rows, next_page if more else 0
+
+
+# Do not give a fast-growing spam/list repository or a corporate announcement a slot.
+SKIP_REPO = re.compile(r'awesome[-_ ]|curated list|prompt.collection|\b(?:nsfw|uncensored|keygen|activator|'
+                       r'crack|adult|hentai|porn|undress)\b|成人|色情|破解版', re.I)
+TECH = re.compile(r'\b(?:ai|ml|llms?|vlms?|gpt|cuda|openai|deepmind|pytorch|transformer|inference|'
+                  r'quantization|dataset|diffusion|benchmark|deep learning|machine learning|generative|'
+                  r'genai|chatgpt|gemini|open.weight|embeddings?|neural|multimodal)\b|人工智能|大模型', re.I)
+COMPANY = re.compile(r'new office|board of directors|fundraising|valuation|series [abc]\b|raises \$|上市|融资', re.I)
+
+
+def repositories(raw, now, previous):
+    payload = json.loads(raw)
+    if payload.get('incomplete_results') or not isinstance(payload.get('items'), list):
+        raise ValueError('incomplete repository search')
+    observations, rows = {}, []
+    for repo in payload['items']:
+        name, stars = repo.get('full_name'), repo.get('stargazers_count')
+        created = _stamp(repo.get('created_at'))
+        if (not REPO.fullmatch(name or '') or type(stars) is not int or not created or repo.get('fork')
+                or repo.get('archived') or repo.get('private') or created > now):
+            continue
+        key = name.lower()
+        observations[key] = [int(now.timestamp()), stars]
+        old = previous.get(key)
+        if old and now.timestamp() - old[0] >= 3600:
+            rate, basis = (stars - old[1]) * 86400 / (now.timestamp() - old[0]), 'observed'
+        else:
+            rate, basis = stars / max(1, (now - created).total_seconds() / 86400), 'since_creation'
+        text = ' '.join((name, repo.get('description') or '', ' '.join(repo.get('topics') or [])))
+        if (rate <= 0 or SKIP_REPO.search(text) or repo.get('size') == 0
+                or ('language' in repo and repo['language'] in (None, 'HTML', 'CSS', 'TeX', 'Markdown'))
+                or (stars >= 200 and repo.get('forks_count') == 0 and repo.get('open_issues_count') == 0)):
+            continue
+        rows.append(dict(kind='github', title=name, abstract=repo.get('description') or '',
+                         url='https://github.com/' + name, source='GitHub', tags=repo.get('topics') or [],
+                         published_at=created.isoformat(), stars=stars, stars_per_day=rate, growth_basis=basis,
+                         license=(repo.get('license') or {}).get('spdx_id') or ''))
+    rows.sort(key=lambda r: (-r['stars_per_day'], -r['stars'], r['title']))
+    return rows[:3], observations
+
+
+def news(raw, source, now):
+    floor = now - timedelta(days=3)
+    rows = []
+
+    def add(title, abstract, url, at, extra=None):
+        stamp, url = _stamp(at), public_url(url)
+        title = as_text(title or '', 260)
+        if not title or not url or not stamp or not floor <= stamp <= now:
+            return
+        summary = as_text(abstract or '', 1200)
+        signals = title + ' ' + summary
+        if (COMPANY.search(title) or
+                (source == 'Hacker News' and not (TECH.search(signals) or _tags(signals, False)))):
+            return
+        rows.append(dict(kind='news', title=title, abstract=summary,
+                         url=url, source=source, published_at=stamp.isoformat(),
+                         sources=[extra] if extra else [], tags=['AI 资讯']))
+
+    if source == 'HF Papers':
+        for hit in json.loads(raw):
+            paper = hit.get('paper') or {}
+            aid = paper.get('id') or ''
+            if PAPER.fullmatch(aid):
+                add(paper.get('title'), paper.get('summary'), 'https://arxiv.org/abs/' + aid,
+                    hit.get('publishedAt') or paper.get('publishedAt'),
+                    dict(name=source, url='https://hf-mirror.com/papers/' + aid))
+    elif source == 'Hacker News':
+        for hit in json.loads(raw)['hits']:
+            number = str(hit.get('objectID', ''))
+            if not number.isdigit():
+                continue
+            thread = 'https://news.ycombinator.com/item?id=' + number
+            add(hit.get('title'), hit.get('story_text'), public_url(hit.get('url')) or thread,
+                hit.get('created_at'), dict(name='Hacker News', url=thread))
+    else:
+        if b'\0' in raw or re.search(br'<!DOCTYPE|<!ENTITY', raw, re.I):
+            raise ValueError('unexpected XML declarations')
+        doc = ElementTree.fromstring(raw)
+        for node in doc.iter():
+            node.tag = node.tag.rsplit('}', 1)[-1]
+        if doc.tag not in ('feed', 'rss', 'RDF'):
+            raise ValueError('invalid news feed')
+        for item in doc.iter():
+            if item.tag not in ('item', 'entry'):
+                continue
+            link = item.find('link')
+            if link is not None:
+                add(item.findtext('title'), item.findtext('description') or item.findtext('summary'),
+                    link.get('href') or link.text, item.findtext('pubDate') or item.findtext('published')
+                    or item.findtext('updated'))
+    rows.sort(key=lambda r: r['published_at'], reverse=True)
+    return rows[:8]
+
+
+class Backoff(OSError):
+    """Don't hold up other sources while one origin is rate limited."""
+
+
+def _get(host, path, limit):
+    if host not in HOSTS or not path.startswith('/') or path.startswith('//'):
+        raise ValueError('unknown feed')
+    headers = {'User-Agent': 'MissionDaily/1.0', 'Accept-Encoding': 'identity'}
+    if host == 'api.github.com' and path.endswith('/readme'):
+        headers['Accept'] = 'application/vnd.github.raw+json'
+    connection = http.client.HTTPSConnection(host, timeout=8)
+    try:
+        connection.request('GET', path, headers=headers)
+        reply = connection.getresponse()
+        if reply.status in (403, 429, 503):
+            retry = reply.getheader('Retry-After') or ''
+            stamp = _stamp(retry)
+            pause = int(retry) if retry.isdigit() and len(retry) < 10 else stamp.timestamp() - time.time() if stamp else 600
+            raise Backoff(max(60, pause))
+        if reply.status != 200 or reply.getheader('Content-Encoding', 'identity') != 'identity':
+            raise OSError('source unavailable')
+        body = bytearray()
+        deadline = time.monotonic() + 15
+        while chunk := reply.read1(65536):
+            body.extend(chunk)
+            if len(body) > limit or time.monotonic() > deadline:
+                raise OSError('source budget exceeded')
+        return bytes(body)
+    finally:
+        connection.close()
+
+
+def previous(db, name):
+    row = db.execute('SELECT value FROM daily_sources WHERE name=?', (name,)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def record(db, name, values):
+    db.execute('INSERT OR REPLACE INTO daily_sources(name,value) VALUES(?,?)', (name, encode(values)))
+
+
+class Collector:
+    def __init__(self, path, get=_get):
+        self.path, self.get = path, get
+
+    def _read(self, host, path, limit=2_000_000):
+        # Both listings and articles use the same persistent clock, even after a worker restart.
+        search = host == 'api.github.com' and path.startswith('/search/')
+        github = host == 'api.github.com' and not search
+        gap = 3.2 if host == 'arxiv.org' else 6.2 if search else 1.1
+        while True:
+            with connect(self.path, write=True) as db:
+                now = time.time()
+                slot = previous(db, host)
+                wait = slot.get('after', 0) - now
+                history = [t for t in slot.get('reads', []) if t > now - 3600]
+                if github and len(history) >= 55:
+                    raise Backoff(history[0] + 3600 - now)
+                if wait <= 0:
+                    if github:
+                        history.append(now)
+                    record(db, host, dict(after=now + gap, reads=history))
+                    break
+            if wait > 7:
+                raise Backoff(wait)
+            time.sleep(wait)
+        try:
+            return self.get(host, path, limit)
+        except Backoff as exc:
+            with connect(self.path, write=True) as db:
+                slot = previous(db, host)
+                slot['after'] = max(slot['after'], time.time() + exc.args[0])
+                record(db, host, slot)
+            raise
+
+    def read(self, kind, key):
+        try:
+            if kind == 'paper' and PAPER.fullmatch(key):
+                data = self._read('arxiv.org', '/html/' + key + 'v1', 5_000_000)
+                return as_text(data.decode('utf-8', 'replace'), 32000)
+            if kind == 'github' and REPO.fullmatch(key) and key.split('/')[1] not in ('.', '..'):
+                data = self._read('api.github.com', '/repos/' + key + '/readme', 512_000)
+                return as_text(data.decode('utf-8', 'replace'), 16000)
+        except (OSError, http.client.HTTPException, ValueError):
+            pass
+        return ''  # Missing HTML or README: make the lower evidence level explicit.
+
+    def papers(self, category, day, skip):
+        if category not in ARXIV:
+            raise ValueError('unknown category')
+        params = urlencode(dict(skip=skip, show=PER_PAGE))
+        data = self._read('arxiv.org', f'/list/{category}/new?' + params, 4_000_000)
+        return announcements(data, category, day, skip)
+
+    def projects(self, topic, now, stars):
+        if topic not in TOPICS:
+            raise ValueError('unknown topic')
+        start = (now - timedelta(days=30)).date().isoformat()
+        q = f'topic:{topic} created:>={start} archived:false fork:false stars:>=3'
+        params = urlencode(dict(q=q, sort='stars', order='desc', per_page=100))
+        data = self._read('api.github.com', '/search/repositories?' + params)
+        return repositories(data, now, stars)
+
+    def headlines(self, source, now):
+        if source == 'HF Papers':
+            host, path = 'hf-mirror.com', '/api/daily_papers'
+        elif source == 'Hacker News':
+            floor = int(now.timestamp()) - 72 * 3600
+            params = urlencode(dict(query='AI', tags='story', numericFilters=f'created_at_i>{floor},points>=20',
+                                    hitsPerPage=40))
+            host, path = 'hn.algolia.com', '/api/v1/search?' + params
+        else:
+            host, path = BLOGS[source]
+        return news(self._read(host, path, 4_000_000), source, now)

@@ -24,6 +24,7 @@ _READ_PAGES = {
     'talk.board', 'talk.new', 'talk.thread', 'notes.mine', 'notes.person', 'notes.everyone', 'notes.at_me',
     'notes.go', 'library.board', 'library.show', 'library.new', 'library.edit', 'library.share',
     'library.leads', 'library.question',
+    'daily.today', 'daily.issue', 'daily.item', 'daily.archive',
 }
 
 
@@ -292,6 +293,8 @@ def install(app, accounts_path, config_path):
         session.pop('user_id', None)
         g.identity = g.user = None
         g.logout_together = False
+        if request.blueprint == 'daily' and not app.config['DAILY_ENABLED']:
+            abort(404)
         if request.endpoint != 'static' and request.path not in ('/auth/callback', '/auth/login', '/auth/register', '/resume', '/healthz', '/logout'):
             try:
                 g.identity, is_linked = accounts.web_principal(request.cookies.get(cookie), check_link=one_sign_out)

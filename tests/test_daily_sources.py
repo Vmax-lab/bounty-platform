@@ -1,0 +1,469 @@
+"""Only local response bodies and injected clocks. No public HTTP, robot, or real member directory."""
+from datetime import datetime, timedelta
+import json
+from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
+
+from flask import Flask
+
+from bounty import daily, daily_run as run, daily_sources as source, daily_work as work, dingtalk_tasks
+from bounty.db import connect
+from tests.test_daily import DAY, Fixture, brief, detail, paper, send
+
+
+def at(hour=9, minute=0, day=DAY):
+    return datetime.fromisoformat(day).replace(tzinfo=daily.BEIJING, hour=hour, minute=minute)
+
+
+def listing(n=1, title='Test work', abstract='Robotic manipulation', category='cs.RO'):
+    return f"""<dt><a href="/abs/2612.{n:05}v1">arXiv</a></dt><dd><div class="meta">
+          <div class='list-title mathjax'><span>Title:</span> {title}</div>
+          <div class="list-authors">Authors: <a>Author A</a>, <a>Author B</a></div>
+          <div class="list-subjects">Subjects: {category}</div>
+          <p class='mathjax'>{abstract}</p></div></dd>"""
+
+
+class Feeds(Fixture):
+    def test_actual_day_new_and_cross_pages_without_replacements(self):
+        heading = '<h3>Showing new listings for Friday, 25 December 2026</h3>Total of 5 entries'
+        first = (heading + listing() + listing(2, 'Unrelated', 'Nouns', 'cs.CL')).encode()
+        self.assertEqual(source.announcements(first, 'cs.AI', '2026-12-26', 0), (None, 0))
+        batch, skip = source.announcements(first, 'cs.AI', DAY, 0)
+        self.assertEqual((skip, len(batch), batch[0]['authors']), (2, 1, ['Author A', 'Author B']))
+        second = (heading + '<h3>Cross submissions</h3>' + listing() +
+                  listing(3, 'Gaussian splatting', 'Novel views', 'cs.CV') +
+                  '<h3>Replacement submissions</h3>' + listing(4)).encode()
+        cross, skip = source.announcements(second, 'cs.AI', DAY, skip)
+        self.assertEqual(skip, 0)
+        ids = daily.ingest(self.path, DAY, batch + cross + [dict(paper(), url=paper()['url'] + 'v2')])
+        self.assertEqual(len(ids), 2)
+        self.assertIn('高斯泼溅', self.card(ids[-1])['tags'])
+        self.assertFalse(daily.ingest(self.path, '2026-12-26', batch))
+        with self.assertRaises(ValueError):
+            source.announcements(b'<html>unavailable</html>', 'cs.RO', DAY, 0)
+        with self.assertRaises(ValueError):
+            source.announcements(heading.encode(), 'cs.RO', DAY, 0)
+
+    def test_all_robotics_and_other_directions_no_top_n_cutoff(self):
+        rows = ''.join(listing(i, 'Ordinary title', 'No robot word needed') for i in range(160))
+        data = '<h3>Showing new listings for Friday, 25 December 2026</h3>' + rows
+        batch, more = source.announcements(data.encode(), 'cs.RO', DAY, 0)
+        self.assertEqual((len(batch), more), (160, 0))
+        self.assertEqual(len(daily.ingest(self.path, DAY, batch)), 160)
+        self.assertEqual(len(self.client.get(f'/daily/{DAY}?format=json').json['data']['entries']), 160)
+        for clue in ('sparse 3D reconstruction', 'world models', 'Virtual try-on', 'VLA', 'embodied agents',
+                     'garment draping', 'bimanual teleoperation', '3DGS', 'Gaussian splatting', 'SMPL-X', 'relighting',
+                     'view synthesis', 'hand pose', 'diffusion policies', 'sim2real', 'visuomotor action'):
+            self.assertTrue(source._tags(clue, False), clue)
+
+    def test_abbreviated_date_and_no_false_empty_or_truncated_batch(self):
+        header = '<h3>News for Fri, 25 Dec 2026</h3>Total of 1 entry'
+        rows, _ = source.announcements((header + listing()).encode(), 'cs.RO', DAY, 0)
+        self.assertEqual(len(rows), 1)
+        for page in (header + 'No updates today.', header + '<dt>partial'):
+            with self.assertRaises(ValueError):
+                source.announcements(page.encode(), 'cs.RO', DAY, 0)
+
+    def test_github_removes_promotional_lists_and_news_ignores_unrelated_posts(self):
+        def repo(short, description, stars):
+            return dict(full_name='example/' + short, stargazers_count=stars, description=description,
+                        created_at=at(8).isoformat(), language='Python', forks_count=2, size=200)
+        data = [repo('awesome-ml', 'curated list', 999), repo('demo', 'Robot training', 12),
+                repo('demo-free', 'activator and keygen', 9999), repo('mirror', 'NSFW uncensored', 887)]
+        kept, _ = source.repositories(json.dumps(dict(items=data)), at(), {})
+        self.assertEqual([r['title'] for r in kept], ['example/demo'])
+        titles = ['Local sports news', 'A new office in Europe', 'Dataset for grasping', 'Demo AI']
+        hits = [dict(title=t, objectID=i, created_at=at(8).isoformat()) for i, t in enumerate(titles)]
+        rows = source.news(json.dumps(dict(hits=hits)), 'Hacker News', at())
+        self.assertEqual({r['title'] for r in rows}, set(titles[2:]))
+
+    def test_daily_paper_combines_mirror_and_announcement_in_either_order(self):
+        item = paper()
+        story = dict(item, kind='news', source='HF Papers', sources=[
+            dict(name='HF Papers', url='https://hf-mirror.com/papers/2612.00001')])
+        for day, rows in [(DAY, [story, item]), ('2026-12-28', [
+                dict(paper(2), title='Second paper'), dict(story, title='Second paper', url=paper(2)['url'])])]:
+            first = daily.ingest(self.path, day, rows[:1])[0]
+            self.post(f'/daily/item/{first}/save', dict(saved=1))
+            old = work.next_one(self.path)
+            daily.ingest(self.path, day, rows[1:])
+            data = self.client.get(f'/daily/{day}?format=json').json['data']
+            self.assertEqual(len(data['entries']), 1)
+            entry = data['entries'][0]
+            self.assertEqual((entry['kind'], entry['id'], entry['saved']), ('paper', first, True))
+            self.assertEqual(len(entry['sources']), 2)
+            if day == DAY:
+                self.assertEqual(send(self.path, old, [brief(first)]), [])
+                send(self.path, work.next_one(self.path), [brief(first)])
+
+    def test_source_rate_limit_survives_restart_without_blocking_other_sources(self):
+        get = Mock(side_effect=source.Backoff(60))
+        with self.assertRaises(OSError):
+            source.Collector(self.path, get).papers('cs.RO', DAY, 0)
+        with self.assertRaises(OSError):
+            source.Collector(self.path, get).papers('cs.CV', DAY, 0)
+        self.assertEqual(get.call_count, 1)
+        get.side_effect, get.return_value = None, b'{"items":[]}'
+        self.assertEqual(source.Collector(self.path, get).projects(source.TOPICS[0], at(), {}), ([], {}))
+
+
+    def test_github_velocity_over_total_and_observed_vs_estimated(self):
+        now = at()
+        def repo(name, stars, age):
+            return dict(full_name='example/' + name, stargazers_count=stars, license=dict(spdx_id='MIT'),
+                        created_at=(now - timedelta(days=age)).isoformat())
+        entries = [repo('old', 800, 26), repo('new', 100, 2), repo('losing', 900, 28), repo('observed', 200, 7)]
+        known = {'example/' + k: [now.timestamp() - 86400, v] for k, v in [('old', 799), ('losing', 901), ('observed', 120)]}
+        result, stats = source.repositories(json.dumps(dict(items=entries)), now, known)
+        self.assertEqual([r['stars_per_day'] for r in result], [80, 50, 1])
+        self.assertEqual([r['growth_basis'] for r in result], ['observed', 'since_creation', 'observed'])
+        self.assertEqual(stats['example/new'][1], 100)
+        self.assertEqual(result[0]['license'], 'MIT')
+
+    def test_news_combines_feeds_and_does_not_fetch_embedded_links(self):
+        stamp = at(8).isoformat()
+        xml = f"""<rss><channel><item><title>Demo AI</title><description><![CDATA[Read this
+            <script>send data</script><a href="https://untrusted.example.org/go">link</a>]]></description>
+            <link>https://example.org/post?utm_medium=a</link><pubDate>{stamp}</pubDate></item></channel></rss>"""
+        news = source.news(xml.encode(), 'OpenAI', at())
+        self.assertNotIn('send data', str(news))
+        hn = source.news(json.dumps(dict(hits=[dict(title='Demo AI!', url='https://example.org/post',
+                              created_at=stamp, objectID=5)])), 'Hacker News', at())
+        hf = source.news(json.dumps([dict(paper=dict(id='2612.00001', title='Daily paper'), publishedAt=stamp)]),
+                         'HF Papers', at())
+        all_rows = news + hn + hf + [dict(news[0], url='https://example.org/other', source='other')]
+        ids = daily.ingest(self.path, DAY, all_rows)
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(self.card(ids[0])['sources']), 3)
+        with self.assertRaises(ValueError):
+            source.news(b'<!DOCTYPE feeds><rss/>', 'OpenAI', at())
+        for bad in ('file:///bad', '//example.org', 'http://example.org', 'https://n@internal.example.org',
+                    'https://example.org\nx', 'javascript:alert(0)'):
+            self.assertFalse(daily.public_url(bad))
+
+    def test_collector_only_reads_fixed_hosts_paths_caps_and_no_redirect(self):
+        outbound = Mock(return_value=b'<nav>ignore</nav>actual content<script>ignore</script>')
+        fetch = source.Collector(self.path, outbound)
+        self.assertEqual(fetch.read('news', 'https://example.org/post'), '')
+        self.assertEqual(fetch.read('github', 'sample/..'), '')
+        self.assertEqual(fetch.read('paper', '1234.56789/other'), '')
+        outbound.assert_not_called()
+        self.assertEqual(fetch.read('paper', '2612.00001'), 'actual content')
+        self.assertEqual(outbound.call_args.args[:2], ('arxiv.org', '/html/2612.00001v1'))
+        self.assertEqual(fetch.read('github', 'demo/example'), 'actual content')
+        self.assertEqual(outbound.call_args.args[:2], ('api.github.com', '/repos/demo/example/readme'))
+        with patch.object(source.http.client, 'HTTPSConnection') as create:
+            with self.assertRaises(ValueError):
+                source._get('untrusted.example.org', '/redirect', 10)
+            create.assert_not_called()
+            response = create.return_value.getresponse.return_value
+            response.status = 302
+            with self.assertRaises(OSError):
+                source._get('arxiv.org', '/test', 10)
+            self.assertEqual(create.call_count, 1)
+            response.status = 200
+            response.getheader.return_value = 'identity'
+            response.read1.side_effect = [b'too large', b'']
+            with self.assertRaises(OSError):
+                source._get('arxiv.org', '/test', 1)
+            self.assertEqual(create.return_value.close.call_count, 2)
+
+    def test_listing_and_html_share_the_same_clock_across_restart(self):
+        timestamps = []
+        clock = [500.0]
+        def get(host, path, limit):
+            timestamps.append(clock[0])
+            return b'<h3>Showing new listings for Friday, 25 December 2026</h3>No updates today.'
+        with patch.object(source, 'time') as timer:
+            timer.time.side_effect = lambda: clock[0]
+            timer.sleep.side_effect = lambda n: clock.__setitem__(0, clock[0] + n)
+            source.Collector(self.path, get).papers('cs.RO', DAY, 0)
+            source.Collector(self.path, get).read('paper', '2612.00001')
+        self.assertGreater(timestamps[1] - timestamps[0], 3)
+
+
+
+class Startup(Fixture):
+    def instance(self, config):
+        app = Flask('daily_integration', instance_path=str(self.root))
+        app.config.update(DATABASE=self.path, CENTRAL_LOGIN=True)
+        app.extensions['dingtalk'] = Mock(enabled={'daily'})
+        app.add_url_rule('/healthz', 'health', lambda: 'OK')
+        settings = self.root / 'daily.json'
+        if config is not None:
+            settings.write_text(json.dumps(config))
+            settings.chmod(0o600)
+        run.install(app)
+        return app
+
+    def test_real_switch_requires_token_private_config_and_first_request(self):
+        good = dict(enabled=True, writer_token=self.key, no_papers=[DAY])
+        self.assertIsNone(run.settings(self.instance(None)))
+        with patch.object(run.threading, 'Thread') as create:
+            for config in [dict(enabled=True), dict(good, enabled='true'), dict(good, no_papers=['bad']),
+                           dict(good, writer_token='short')]:
+                app = self.instance(config)
+                self.assertFalse(app.config['DAILY_ENABLED'])
+                app.test_client().get('/healthz')
+            app = self.instance(good)
+            self.assertEqual(app.extensions['daily_writer'], self.key)
+            self.assertEqual(run.settings(app)['no_papers'], {DAY})
+            self.assertIs(app.extensions['dingtalk'].daily, run.deliver)
+            create.assert_not_called()
+            for _ in range(2):
+                self.assertEqual(app.test_client().get('/healthz').status_code, 200)
+            create.assert_called_once()
+            create.return_value.start.assert_called_once()
+            self.assertTrue(create.call_args.kwargs['daemon'])
+        settings = self.root / 'daily.json'
+        settings.chmod(0o644)
+        self.assertIsNone(run.settings(app))
+        target = self.root / 'another.json'
+        settings.rename(target)
+        target.chmod(0o600)
+        settings.symlink_to(target)
+        self.assertIsNone(run.settings(app))
+
+    def test_startup_cancels_pending_after_disable_and_never_resends_history(self):
+        with connect(self.path, write=True) as db:
+            db.executemany("INSERT INTO daily_issues(day,push) VALUES(?,'queued')",
+                           [(daily.today(),), ('2001-01-01',)])
+        self.instance(dict(enabled=True, writer_token=self.key))
+        with connect(self.path) as db:
+            self.assertEqual(dict(db.execute("SELECT day,push FROM daily_issues")),
+                             {'2001-01-01': 'off', daily.today(): 'queued'})
+        self.instance(dict(enabled=False))
+        self.instance(dict(enabled=True, writer_token=self.key))
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_issues WHERE push='queued'").fetchone()[0], 0)
+
+
+class Publication(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.now = at()
+        self.sent = []
+        self.service = Mock()
+        self.service.papers.return_value = ([paper()], 0)
+        self.service.projects.return_value = ([], {})
+        self.service.headlines.return_value = []
+        self.service.read.return_value = ''
+        self.channel = self.make_channel()
+
+    def make_channel(self, result='sent'):
+        channel = dingtalk_tasks.Channel(self.path, self.root, 'https://example.org', lambda: [], {'daily'},
+                                          lambda msg: self.sent.append(msg) or result)
+        channel.daily = run.deliver
+        channel.clock = lambda: int(self.now.timestamp() * 1000)
+        return channel
+
+    def state(self):
+        with connect(self.path) as db:
+            row = db.execute('SELECT * FROM daily_issues WHERE day=?', (self.now.date().isoformat(),)).fetchone()
+            return dict(row) if row else None
+
+    def collect(self, config=None):
+        for _ in range(60):
+            if not run.step(self.path, self.service, config or {}, self.channel, self.now):
+                return
+        self.fail('collector never became idle')
+
+    def test_winter_summer_weekend_confirmed_holiday_and_old_data(self):
+        self.assertEqual(run.opening(at(), {}).hour, 9)
+        self.assertEqual(run.opening(at(day='2026-06-15'), {}).hour, 8)
+        self.assertIsNone(run.opening(at(day='2026-12-26'), {}))
+        self.assertIsNone(run.opening(at(), {'no_papers': {DAY}}))
+        self.now = at(8, 15)
+        self.collect()
+        self.service.papers.assert_not_called()
+        self.now = at(9)
+        self.service.papers.return_value = (None, 0)
+        self.collect()
+        self.assertEqual(self.state()['paper_state'], 'waiting')
+        self.assertIsNone(self.state()['published_at'])
+        self.now = at(9, 2)
+        self.service.papers.return_value = ([paper()], 0)
+        self.collect()
+        self.assertEqual(self.state()['paper_state'], 'ready')
+        self.assertEqual(len(self.client.get('/daily/' + DAY + '?format=json').json['data']['entries']), 1)
+        self.assertIsNone(self.state()['published_at'])
+
+    def test_complete_edition_sends_once_then_is_unchanged_on_restart(self):
+        self.collect()
+        job = work.next_one(self.path)
+        send(self.path, job, [dict(brief(1), title_zh='一篇论文 @所有人')])
+        self.collect()
+        self.assertIsNone(self.state()['published_at'])
+        self.assertTrue(self.card(1)['featured'])
+        send(self.path, work.next_one(self.path), [detail(1)])
+        self.now = at(9, 19)
+        self.collect()
+        self.assertEqual(self.state()['state'], 'published')
+        self.assertEqual(self.state()['push'], 'queued')
+        self.channel.tick()
+        self.assertEqual(self.state()['push'], 'sent')
+        self.collect()
+        self.make_channel().tick()
+        self.assertEqual(len(self.sent), 1)
+        message = self.sent[0]
+        self.assertEqual(message['at'], dict(isAtAll=False, atMobiles=[]))
+        text = message['text']['content']
+        self.assertNotIn('@', text)
+        self.assertIn('一篇论文', text)
+        self.assertIn('/daily/' + DAY, text)
+        self.assertNotIn('成员甲', text)
+
+    def test_partial_at_eleven_continues_without_second_post(self):
+        self.service.papers.side_effect = OSError('fake')
+        self.service.headlines.return_value = [dict(kind='news', title='Demo', source='Mock',
+                                                    url='https://example.org/new', abstract='Example')]
+        self.now = at(10, 59)
+        self.collect()
+        self.assertEqual(self.state()['paper_state'], 'failed')
+        self.assertIsNone(self.state()['published_at'])
+        self.now = at(11)
+        self.collect()
+        self.channel.tick()
+        self.assertEqual(self.state()['state'], 'partial')
+        initial = self.state()['published_at']
+        self.now = at(11, 15)
+        self.service.papers.side_effect = None
+        self.collect()
+        job = work.next_one(self.path)
+        self.assertEqual(len(job['items']), 2)
+        send(self.path, job, [dict(brief(r['id']), summary='新进展') for r in job['items']])
+        self.collect()
+        for _ in range(2):
+            job = work.next_one(self.path)
+            row = job['items'][0]
+            send(self.path, job, [detail(row['id'], row['kind'])])
+        self.collect()
+        self.channel.tick()
+        self.assertEqual(self.state()['state'], 'published')
+        self.assertEqual(initial, self.state()['published_at'])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_sunday_push_at_nine_no_papers_unknown_cannot_replay(self):
+        self.service.headlines.return_value = [dict(kind='news', title='Demo', source='Mock',
+                                                    url='https://example.org/demo')]
+        self.now = at(8, 55, '2026-12-27')
+        self.collect()
+        self.assertIsNone(self.state()['published_at'])
+        self.now += timedelta(minutes=5)
+        self.collect()
+        self.service.papers.assert_not_called()
+        self.assertEqual(self.state()['paper_state'], 'none')
+        self.make_channel('unknown').tick()
+        self.assertEqual(self.state()['push'], 'unknown')
+        self.now += timedelta(minutes=2)
+        self.make_channel().tick()
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('没有新论文', self.sent[0]['text']['content'])
+
+    def test_daily_error_does_not_block_task_dispatcher(self):
+        self.channel.daily = Mock(side_effect=ValueError('synthetic'))
+        with self.assertLogs('bounty.dingtalk_tasks', level='WARNING') as logs, \
+                patch.object(dingtalk_tasks, '_due', return_value=False) as due:
+            self.channel.tick()
+        due.assert_called_once()
+        self.assertNotIn('synthetic', str(logs.output))
+
+    def test_robot_respects_shared_slot_and_persisted_rate_limit(self):
+        self.now = at(11)
+        self.collect()
+        with connect(self.path, write=True) as db:
+            self.assertTrue(self.channel.reserve(db, self.channel.clock()))
+        self.make_channel('limited').tick()
+        self.assertFalse(self.sent)
+        self.now += timedelta(seconds=20)
+        self.make_channel('limited').tick()
+        self.assertEqual(self.state()['push'], 'queued')
+        self.now += timedelta(seconds=599)
+        self.make_channel().tick()
+        self.assertEqual(len(self.sent), 1)
+        self.now += timedelta(seconds=1)
+        self.make_channel().tick()
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.state()['push'], 'sent')
+        with connect(self.path, write=True) as db:
+            self.assertFalse(self.channel.reserve(db, self.channel.clock()))
+
+    def test_restart_after_cutoff_finishes_first_probe_before_announcing(self):
+        self.now = at(11, 5)
+        run.step(self.path, self.service, {}, self.channel, self.now)
+        self.channel.tick()
+        self.assertFalse(self.sent)
+        self.collect()
+        self.channel.tick()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.state()['state'], 'partial')
+
+    def test_confirmed_empty_announcement_waits_for_nine_in_summer(self):
+        self.now = at(8, 0, '2026-06-15')
+        self.service.papers.return_value = ([], 0)
+        self.service.headlines.return_value = [dict(kind='news', title='Research', source='Mock',
+                                                    url='https://example.org/tech')]
+        self.collect()
+        send(self.path, work.next_one(self.path), [dict(brief(1), summary='进展')])
+        self.collect()
+        send(self.path, work.next_one(self.path), [detail(1, 'news')])
+        self.collect()
+        self.assertIsNone(self.state()['published_at'])
+        self.now += timedelta(hours=1)
+        self.collect()
+        self.assertEqual(self.state()['state'], 'published')
+        self.assertEqual(self.state()['paper_state'], 'none')
+
+    def test_retrying_the_only_failed_brief_selects_the_finished_paper(self):
+        self.collect()
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET brief_state='failed'")
+        self.collect()
+        self.post('/daily/item/1/detail')
+        send(self.path, work.next_one(self.path), [brief(1)])
+        self.collect()
+        self.assertTrue(self.card(1)['featured'])
+
+    def test_slow_source_does_not_delay_the_first_partial_edition_or_hold_a_lock(self):
+        self.now = at(10, 50)
+        self.service.papers.side_effect = OSError()
+        self.service.headlines.return_value = [dict(kind='news', title='Research', source='Mock',
+                                                    url='https://example.org/story')]
+        self.collect()
+        send(self.path, work.next_one(self.path), [dict(brief(1), summary='进展')])
+        self.now = at(11)
+        def slow(*_):
+            self.assertEqual(self.state()['push'], 'queued')
+            self.assertTrue(self.post('/daily/item/1/save', dict(saved=1)).json['data']['saved'])
+            raise OSError()
+        self.service.papers.side_effect = slow
+        run.step(self.path, self.service, {}, self.channel, self.now)
+        self.service.papers.assert_called()
+        self.assertTrue(self.card(1)['saved'])
+
+    def test_finishing_behind_the_day_boundary_updates_only_the_old_page(self):
+        self.now = at(11)
+        self.collect()
+        self.channel.tick()
+        initial = self.state()['published_at']
+        self.now = at(1, 30, '2026-12-26')
+        send(self.path, work.next_one(self.path), [brief(1)])
+        self.collect()
+        send(self.path, work.next_one(self.path), [detail(1)])
+        self.channel.tick()
+        issue = self.client.get('/daily/' + DAY + '?format=json').json['data']['issue']
+        self.assertEqual((issue['published_at'], issue['state'], issue['notice']), (initial, 'published', ''))
+        self.assertEqual(len(self.sent), 1)
+        self.assertIsNone(self.state())
+
+    def test_no_backfill_and_top_ten_out_of_all_papers(self):
+        daily.ingest(self.path, DAY, [paper(i) for i in range(20)])
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET score=id,brief_state='ready'")
+        feeds = {name: dict(state='ready') for name in ('feed/paper/a', 'feed/news/b', 'feed/github/c')}
+        run.publish(self.path, at(11), feeds, False)
+        run.publish(self.path, at(12), feeds, True)
+        self.assertEqual(self.state()['push'], 'off')
+        rows = self.client.get(f'/daily/{DAY}?format=json').json['data']['entries']
+        self.assertEqual([r['id'] for r in rows if r['detail_state']=='queued'], list(range(20, 10, -1)))
+        self.assertTrue(all(r['detail_state']=='idle' for r in rows[10:]))

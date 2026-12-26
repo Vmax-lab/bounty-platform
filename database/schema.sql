@@ -52,6 +52,30 @@ CREATE TABLE IF NOT EXISTS dingtalk_events (
 );
 CREATE INDEX IF NOT EXISTS dingtalk_outbox ON dingtalk_events(due) WHERE state='queued';
 CREATE TABLE IF NOT EXISTS dingtalk_pause (id INTEGER PRIMARY KEY, until_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS daily_issues (
+ day TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'waiting', paper_state TEXT NOT NULL DEFAULT 'waiting',
+ notice TEXT NOT NULL DEFAULT '', published_at TEXT, selected INTEGER NOT NULL DEFAULT 0,
+ sources_ready INTEGER NOT NULL DEFAULT 0,
+ push TEXT NOT NULL DEFAULT 'off', due INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS daily_items (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL REFERENCES daily_issues(day),
+ kind TEXT NOT NULL, source_key TEXT NOT NULL, original_title TEXT NOT NULL, meta TEXT NOT NULL,
+ abstract TEXT NOT NULL, material TEXT NOT NULL DEFAULT 'pending', body TEXT NOT NULL DEFAULT '',
+ title_zh TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL,
+ score INTEGER, featured INTEGER NOT NULL DEFAULT 0, detail TEXT,
+ brief_state TEXT NOT NULL DEFAULT 'queued', detail_state TEXT NOT NULL DEFAULT 'idle',
+ turn INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0,
+ topic_id INTEGER REFERENCES topics(id), UNIQUE(day,kind,source_key)
+);
+CREATE INDEX IF NOT EXISTS daily_history ON daily_items(kind,source_key,day);
+CREATE INDEX IF NOT EXISTS daily_pending ON daily_items(due,day)
+ WHERE brief_state IN ('queued','writing') OR detail_state IN ('queued','fetching','writing');
+CREATE TABLE IF NOT EXISTS daily_saves (
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES daily_items(id),
+ PRIMARY KEY(user_id,item_id)
+);
+CREATE TABLE IF NOT EXISTS daily_sources (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS honors (
  task_id INTEGER NOT NULL REFERENCES tasks(id),
  user_id INTEGER NOT NULL REFERENCES users(id),

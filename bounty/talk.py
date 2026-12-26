@@ -82,14 +82,19 @@ def _post(db, topic_id, user_id, body, to, via):
 
 def start(path, user_id, title, body, task_id=None, to=(), via='web'):
     """Open a topic with its first post; returns (topic id, ids of the people named)."""
-    title = _text(title, '标题', TITLE_LIMIT)
     with connect(path, write=True) as db:
-        if task_id is not None and not (private.can_see(db, user_id, task_id) and db.execute(
-                'SELECT 1 FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()):
-            raise InvalidAction('关联的任务不存在。')
-        topic_id = db.execute('INSERT INTO topics (title,user_id,task_id,created_at) VALUES (?,?,?,?)',
-                              (title, user_id, task_id, now())).lastrowid
-        return topic_id, _post(db, topic_id, user_id, body, to, via)[1]
+        return open_topic(db, user_id, title, body, task_id, to, via)
+
+
+def open_topic(db, user_id, title, body, task_id=None, to=(), via='web'):
+    """The caller can attach the new discussion in the same transaction."""
+    title = _text(title, '标题', TITLE_LIMIT)
+    if task_id is not None and not (private.can_see(db, user_id, task_id) and db.execute(
+            'SELECT 1 FROM tasks WHERE id=? AND deleted_at IS NULL', (task_id,)).fetchone()):
+        raise InvalidAction('关联的任务不存在。')
+    topic_id = db.execute('INSERT INTO topics (title,user_id,task_id,created_at) VALUES (?,?,?,?)',
+                          (title, user_id, task_id, now())).lastrowid
+    return topic_id, _post(db, topic_id, user_id, body, to, via)[1]
 
 
 def reply(path, topic_id, user_id, body, to=(), via='web'):
