@@ -248,7 +248,11 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
     # No arXiv release on weekends. If a confirmed empty listing arrived in summer, wait for 09:00.
     cutoff = start+timedelta(minutes=40) if paper_state!='none' else at.replace(hour=9,minute=0,second=0,microsecond=0)
     ready = done and (at>=start if paper_state!='none' else at>=cutoff)
-    send = not early and (ready or (at>=cutoff and checked) or (trial and checked and not stats['pending']))
+    send = not early and (ready or (at>=cutoff and checked))
+    if trial:
+        # A daytime rehearsal has no deadline. Never publish a partial intake just because it is past 09:00.
+        grouped_trial = checked and all(f['state']!='paging' for f in feeds.values())
+        send = not early and grouped_trial and not stats['pending']
     notes = []
     if paper_state=='waiting':
         notes.append('还在等今天的论文公告。')
@@ -266,7 +270,9 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
     notice = ''.join(notes)
     # The final vote waits for the whole intake, unless the deadline needs its last eight minutes.
     grouped = checked and all(f['state'] in ('ready','failed') for f in feeds.values())
-    window = 2 if at>=cutoff-timedelta(minutes=8) else int(grouped or (bool(trial) and checked))
+    window = 2 if at>=cutoff-timedelta(minutes=8) else int(grouped)
+    if trial:
+        window = int(grouped_trial)
     values = (state,paper_state,notice,complete_sources,window)
     if row and not send and values==(row['state'],row['paper_state'],row['notice'],row['sources_ready'],row['final_window']):
         return
@@ -283,8 +289,13 @@ def step(path, collector, config, channel, at=None):
     at = (at or datetime.now(daily.BEIJING)).astimezone(daily.BEIJING)
     trial = config.get('rehearsal_day')
     day = trial or at.date().isoformat()
-    anchor = at-timedelta(minutes=5) if trial else opening(at,config)
-    start = anchor or at.replace(hour=9,minute=0,second=0,microsecond=0)
+    if trial:
+        start = at-timedelta(minutes=5)
+        closed = datetime.fromisoformat(trial).weekday()>=5 or trial in config.get('no_papers',())
+        anchor = None if closed else start
+    else:
+        anchor = opening(at,config)
+        start = anchor or at.replace(hour=9,minute=0,second=0,microsecond=0)
     if at < start-timedelta(minutes=45):
         return daily_work.prepare_one(path,collector.read) or daily_review.prepare(path,collector)
     feeds = _sources(path,day,anchor is None)

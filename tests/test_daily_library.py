@@ -32,6 +32,9 @@ class Reports(Fixture):
         n = self.prepare()
         self.assertTrue(store.flush(self.path,1))
         self.add_detail(n)
+        with connect(self.path) as db:
+            # The library still points at the brief until the deep read and its new revision commit together.
+            self.assertIsNone(store.data(db,library.get(db,1,2))['detail'])
         self.assertTrue(store.flush(self.path,2))
         self.assertFalse(store.flush(self.path,2))
         initialize(self.path)

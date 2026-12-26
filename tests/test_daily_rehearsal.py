@@ -52,6 +52,59 @@ class Rehearsal(Fixture):
         app = self.instance(dict(enabled=True,pages=True,writer_token=self.key))
         self.assertIn('daily_writer',app.extensions)
 
+    def test_weekend_trial_runs_now_without_daily_listing_and_status_contains_no_body(self):
+        day = '2026-12-26'
+        self.instance(dict(enabled=True,pages=True,writer_token=self.key,rehearsal_day=day))
+        service = Mock()
+        service.headlines.return_value = []
+        service.projects.return_value = [],{}
+        for _ in range(65):
+            if not daily_run.step(self.path,service,dict(rehearsal_day=day),None,at(3,day=day)):
+                break
+        else:
+            self.fail('周末演练应该收完来源并停在空闲状态。')
+        service.papers.assert_not_called()
+        service.headlines.assert_called()
+        result = daily_rehearsal.status(Path(self.path),day)
+        for label in ('演练 published','论文 none','推送 off','尝试 0 次','来源 ready','条目 无','入库 无'):
+            self.assertIn(label,result)
+        self.assertIn('今天没有特别值得看的',daily_rehearsal.inspect(Path(self.path),day,'https://example.org'))
+        self.assertIn('还没有这期',daily_rehearsal.status(Path(self.path),DAY))
+
+    def test_operator_commands_hide_text_except_preview_and_keep_official_editions(self):
+        import contextlib
+        from io import StringIO
+        self.trial()
+        def run(action):
+            out = StringIO()
+            with patch.dict('os.environ',BOUNTY_DATA_DIR=str(self.root),BOUNTY_DOMAIN='example.org'), \
+                    patch('sys.argv',['tool',action,'--day',DAY]),contextlib.redirect_stdout(out):
+                daily_rehearsal.main()
+            return out.getvalue()
+        text = run('status')
+        self.assertIn('paper/selected 1',text)
+        self.assertNotIn('联合训练',text)
+        self.assertIn('联合训练',run('preview'))
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_issues SET rehearsal=0,push='unknown',attempts=1")
+        result = run('status')
+        self.assertIn('正式',result)
+        self.assertIn('推送 unknown，尝试 1 次',result)
+        with self.assertRaisesRegex(SystemExit,'只能处理'):
+            run('preview')
+
+    def test_trial_waits_for_last_source_page_and_all_reviews_even_after_nine(self):
+        self.instance(dict(enabled=True,writer_token=self.key,rehearsal_day=DAY))
+        feeds = {'feed/paper/a':dict(state='paging')}
+        def publish():
+            daily_run.publish_reviewed(self.path,DAY,at(14),at(),feeds,False,True)
+            with connect(self.path) as db:
+                return tuple(db.execute('SELECT final_window,published_at,push FROM daily_issues').fetchone())
+        self.assertEqual(publish(),(0,None,'off'))
+        daily.ingest(self.path,DAY,[test_daily_sources.paper()])
+        feeds['feed/paper/a']['state'] = 'ready'
+        self.assertEqual(publish(),(1,None,'off'))
+
     def test_cannot_remove_member_saved_trial_or_any_real_edition(self):
         n = self.trial()
         with connect(self.path,write=True) as db:

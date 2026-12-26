@@ -111,7 +111,8 @@ def content(row):
 
 def data(db, doc):
     """The existing FK is the source marker. One copy of each structured report, never an audit or a raw PDF."""
-    row = db.execute("""SELECT id,day,kind,source_key,brief_json,detail FROM daily_items
+    row = db.execute("""SELECT id,day,kind,source_key,brief_json,
+                        CASE WHEN library_state='stored' THEN detail END detail FROM daily_items
                         WHERE id=? AND stage='selected'""",(doc['daily_item_id'],)).fetchone()
     if not row:
         return None

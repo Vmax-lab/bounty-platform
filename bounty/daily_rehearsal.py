@@ -1,5 +1,6 @@
 """Local operations for the explicitly marked pre-launch edition. No sender or web endpoint."""
 import argparse
+from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
@@ -7,6 +8,30 @@ import sqlite3
 from . import daily
 from .daily_run import _bulletin
 from .db import connect
+
+
+def status(path, day):
+    """A read-only progress check even before templates exist. No text, credentials or member identifiers."""
+    if not daily.valid_day(day) or not path.is_file():
+        raise ValueError('请核对业务库和日期。')
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5)) as db:
+        db.execute('BEGIN')
+        state = db.execute("""SELECT rehearsal,state,paper_state,published_at,push,attempts,final_window
+                              FROM daily_issues WHERE day=?""",(day,)).fetchone()
+        if state is None:
+            return f'{day} 还没有这期。'
+        trial,issue,papers,published,push,attempts,window = state
+        stages = db.execute("""SELECT kind,stage,count(*) FROM daily_items WHERE day=?
+                               GROUP BY kind,stage ORDER BY kind,stage""",(day,))
+        storage = db.execute("""SELECT library_state,count(*) FROM daily_items WHERE day=?
+                                AND library_state<>'' GROUP BY library_state ORDER BY library_state""",(day,))
+        feeds = db.execute("""SELECT json_extract(value,'$.state'),count(*) FROM daily_sources
+                              WHERE name LIKE 'feed/%' AND json_extract(value,'$.day')=? GROUP BY 1 ORDER BY 1""",(day,))
+        def counts(rows):
+            return '，'.join('/'.join(str(k) for k in row[:-1])+' '+str(row[-1]) for row in rows) or '无'
+        return '\n'.join((f"{day} {'演练' if trial else '正式'} {issue}，论文 {papers}，终审窗口 {window}",
+                          f"发布 {published or '未发布'}，推送 {push}，尝试 {attempts} 次",
+                          '来源 '+counts(feeds),'条目 '+counts(stages),'入库 '+counts(storage)))
 
 
 def inspect(path, day, origin, *, discard=False):
@@ -30,11 +55,12 @@ def inspect(path, day, origin, *, discard=False):
                     f"论文 {issue['paper_state']}，推送 {trial['push']}\n{counts}\n\n" + markdown)
         # Never remove a member's save, discussion or a link made by the task form.
         used = db.execute("""SELECT 1 FROM daily_items i WHERE i.day=? AND
-            (i.topic_id IS NOT NULL OR EXISTS(SELECT 1 FROM daily_saves s WHERE s.item_id=i.id)
+            (i.topic_id IS NOT NULL OR EXISTS(SELECT 1 FROM docs d WHERE d.daily_item_id=i.id)
+             OR EXISTS(SELECT 1 FROM daily_saves s WHERE s.item_id=i.id)
              OR EXISTS(SELECT 1 FROM tasks t WHERE instr(t.description,'/daily/item/'||i.id)>0))
              LIMIT 1""",(day,)).fetchone()
         if used:
-            raise ValueError('该演练刊已有收藏、讨论或任务引用，已保留整期。')
+            raise ValueError('该演练刊已有收藏、入库、讨论或任务引用，已保留整期。')
         n = db.execute('DELETE FROM daily_items WHERE day=?',(day,)).rowcount
         db.execute("DELETE FROM daily_issues WHERE day=? AND rehearsal=1 AND push='off'",(day,))
         db.execute("""DELETE FROM daily_sources WHERE name LIKE 'feed/%'
@@ -43,14 +69,17 @@ def inspect(path, day, origin, *, discard=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='只预览演练刊，或在关闭早报后撤下这份演练刊。')
-    parser.add_argument('action',choices=('preview','discard'))
+    parser = argparse.ArgumentParser(description='只读查看一期的计数。预览和撤下仅限明确标记的演练刊。')
+    parser.add_argument('action',choices=('status','preview','discard'))
     parser.add_argument('--day',required=True)
     args = parser.parse_args()
     try:
         root = Path(os.environ['BOUNTY_DATA_DIR'])
+        if args.action=='status':
+            print(status(root/'bounty.sqlite3',args.day))
+            return
         discard = args.action=='discard'
-        if discard and (root/'daily.json').exists():
+        if discard and os.path.lexists(root/'daily.json'):
             raise ValueError('请先移走 daily.json 并重启以关闭后台采集，确认写作程序已停。')
         origin = 'https://'+os.environ.get('BOUNTY_DOMAIN','')
         print(inspect(root/'bounty.sqlite3',args.day,origin,discard=discard))
