@@ -5,6 +5,7 @@
 {% from 'components/plain.html' import lock %}
 {% from 'components/projects.html' import project_title %}
 {% from 'components/sections.html' import tabs with context %}
+{% from 'components/dingtalk.html' import dingtalk_hint %}
 {% block title %}我的任务 · 結 YUI{% endblock %}
 {% block body_class %}page-mine{% endblock %}
 {% block content %}
@@ -34,6 +35,7 @@
 {%- endmacro %}
 <div class="wrap mine">
   {{ tabs('mine', 'tasks') }}
+  {{ dingtalk_hint() }}
   <header class="mine-head">
     <div><span class="label">我的任务</span><div class="bigrow"><b class="big num">{{ groups.yours|length }}</b><span>件事在你手上</span></div>{% if closing %}<a class="m-more" href="{{ url_for('mine', view='wrap') }}">{{ closing }} 件该收尾了{{ icon('arrow') }}</a>{% endif %}</div>
     <div class="mine-actions">
