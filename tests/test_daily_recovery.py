@@ -245,6 +245,35 @@ class Edition(Desk):
         daily_run.publish_reviewed(None, DAY, at, at, {'feed/news/test': dict(state='ready')}, True, False)
         return daily_run._bulletin(self.db, DAY, 'https://example.org')['markdown']['text']
 
+    def test_budget_only_is_not_a_failed_source_or_a_rejection(self):
+        for scope in ('issue','key'):
+            with self.subTest(scope=scope), self.db:
+                self.db.execute("UPDATE daily_items SET stage='failed',brief_state='failed',budget=?", (scope,))
+                text = self.publish()
+                issue = daily.issue(self.db, DAY)
+                self.assertEqual(issue['state'], 'partial')
+                self.assertIn('写作额度不足', issue['notice'])
+                self.assertNotIn('已保留完成', issue['notice'])
+                self.assertIn('暂停', text)
+                for hidden in ('额度', '账', '美元', 'issue', 'key'):
+                    self.assertNotIn(hidden, text)
+                for wrong in ('未取得', '未通过核对', '没有特别值得看的'):
+                    self.assertNotIn(wrong, issue['notice'] + text)
+
+    def test_mixed_budget_and_source_failures_keep_both_explanations(self):
+        with self.db:
+            daily.ingest(None, DAY, [dict(kind='paper', title='Other', source='arXiv',
+                                         url='https://arxiv.org/abs/2612.00002')], connection=self.db)
+            self.db.execute("UPDATE daily_items SET stage='failed',brief_state='failed'")
+            self.db.execute("UPDATE daily_items SET budget='issue' WHERE id=1")
+        text = self.publish()
+        issue = daily.issue(self.db, DAY)
+        self.assertIn('写作额度不足', issue['notice'])
+        self.assertIn('未取得', issue['notice'])
+        self.assertIn('暂停', text)
+        self.assertIn('未取得', text)
+        self.assertNotIn('额度', text)
+
     def test_no_announcement_is_distinct_from_unfinished_or_failed_material(self):
         text = self.publish()
         self.assertIn('审稿', text)
