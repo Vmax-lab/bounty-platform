@@ -46,6 +46,64 @@ class Pacing(TestCase):
         with self.db:
             self.assertEqual(len(daily.ingest(None, '2026-12-26', rows, connection=self.db)), size)
 
+    def test_full_papers_do_not_starve_other_sections_before_review(self):
+        self.seed(114)
+        papers = [dict(kind='paper', title='Research', url=f'https://arxiv.org/abs/2612.{i:05}')
+                  for i in range(1, 146)]
+        news = [dict(kind='news', title=f'New model {i}', url=f'https://openai.com/index/model-{i}')
+                for i in range(3)]
+        with self.db:
+            daily.ingest(None, '2026-12-26', papers + news, connection=self.db)
+            self.db.execute("UPDATE daily_items SET stage='read',review_order=1000000 WHERE kind='paper'")
+            self.db.execute("UPDATE daily_items SET review_order=0 WHERE original_title='Research' AND source_key='2612.00145'")
+        seen = []
+
+        def evidence(item):
+            self.assertFalse(self.db.in_transaction)
+            seen.append((item['kind'], item['url']))
+            item.update(text='Verified technical evidence. ' * 10, files=['src/'])
+
+        collector = daily_sources.Collector(None)
+        collector.evidence = evidence
+        for _ in range(9):
+            self.assertTrue(daily_review.prepare(None, collector))
+        self.assertEqual([kind for kind, _ in seen], ['news', 'github', 'paper'] * 3)
+        self.assertTrue(seen[2][1].endswith('2612.00145'))
+        self.assertEqual(len(set(seen)), 9)
+        with self.db:
+            self.db.execute("UPDATE daily_items SET due=? WHERE kind='github'", (self.now+300,))
+        for _ in range(2):
+            self.assertTrue(daily_review.prepare(None, collector))
+        self.assertEqual([kind for kind, _ in seen[-2:]], ['paper', 'paper'])
+
+    def test_deferred_projects_do_not_wait_for_more_papers_to_start_comparison(self):
+        self.seed(32)
+        with self.db:
+            daily.ingest(None, '2026-12-26', [
+                dict(kind='paper', title='Study', url=f'https://arxiv.org/abs/2612.{i:05}')
+                for i in range(1, 40)], connection=self.db)
+            self.db.execute("UPDATE daily_items SET stage='read' WHERE kind='paper'")
+        projects = 0
+
+        def evidence(item):
+            nonlocal projects
+            if item['kind'] == 'github':
+                if projects == 27:
+                    raise daily_sources.LocalWait(900)
+                projects += 1
+            item.update(text='Verified article. ' * 15, files=['src/'])
+
+        collector = daily_sources.Collector(None)
+        collector.evidence = evidence
+        for _ in range(27 * 2 + 5):
+            self.assertTrue(daily_review.prepare(None, collector))
+        waiting = self.db.execute("""SELECT count(*),sum(due>?),max(tries) FROM daily_items
+                                     WHERE kind='github' AND stage='source'""", (self.now,)).fetchone()
+        self.assertEqual(tuple(waiting), (5, 5, 0))
+        with self.db:
+            job = daily_review.lease(self.db, self.now, 600)
+        self.assertEqual((job['phase'], job['items'][0]['kind'], len(job['items'])), ('compare', 'github', 27))
+
     def test_repositories_progress_across_windows_without_repeating_a_readme(self):
         self.seed(108)
         calls = []

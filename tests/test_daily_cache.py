@@ -98,6 +98,26 @@ class Reuse(WritingFixture):
         with connect(self.path, write=True) as db:
             db.execute("UPDATE daily_items SET turn=turn+1,due=0,brief_state='queued'")
 
+    def test_four_dollar_edition_keeps_funds_for_voting_and_writing(self):
+        self.stage('review', count=2)
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET stage='decide' WHERE id=2")
+            db.execute("UPDATE daily_issues SET final_window=1")
+        pool = self.editor.pool
+        name, _, cap = pool.keys[0]
+        pool._reserve(name, cap, pool.models['standard'], writer.amount(2.80), DAY, False, '')
+        self.model.return_value = completion(examined())
+        with self.assertRaisesRegex(writer.Budget, 'issue'):
+            self.editor.turn()
+        self.model.assert_not_called()
+        self.assertEqual(pool.limits['issue'], writer.amount(4))
+        self.model.side_effect = self.vote
+        self.assertEqual(self.editor.turn(), 1)
+        self.assertEqual(self.charges(), 2)
+        with connect(self.path) as db:
+            states = db.execute("SELECT stage,budget FROM daily_items ORDER BY id").fetchall()
+            self.assertEqual([tuple(r) for r in states], [('failed','issue'), ('edit','')])
+
     def test_mismatched_project_evidence_and_bad_reason_do_not_hold_the_issue(self):
         self.stage(count=3)
         with connect(self.path, write=True) as db:

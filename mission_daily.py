@@ -304,9 +304,9 @@ class Editor(Writer):
         folder = self.drafts / f"{day}-{phase}-{first['id']}-{job['turn']}-{time.time_ns()}"
         done, failed, stopped = [], False, ''
         full_cap = self.pool.limits['issue']
-        # Leave room for the joint vote and first edits even on unusually busy mornings.
+        # A smaller issue cap does not make the final votes or first edits cheaper.
         if phase in ('screen','compare','review'):
-            self.pool.limits['issue'] -= min(full_cap//6,amount(1.20))
+            self.pool.limits['issue'] -= min(full_cap//3,amount(1.20))
         try:
             if phase=='pdf':
                 done = [mission_daily_pdf.read(first)]

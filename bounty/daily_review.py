@@ -62,16 +62,21 @@ def _retry_html(info):
 def prepare(path, collector):
     """Use the collector's rate limits and never wait on a network inside a write transaction."""
     now = int(time.time())
+    # Rotate extraction, not admission. A backlog of slow papers must not consume
+    # the review budget before any projects or official announcements are read.
+    last = getattr(collector, 'last_material', None)
+    order = {'news': ('github', 'paper'), 'github': ('paper', 'news')}.get(last, ('news', 'github'))
     with connect(path) as db:
         row = db.execute(f"""SELECT id,day,kind,stage,meta,original_title,abstract,assessment,tries,turn
-            FROM daily_items WHERE {MATERIAL} AND due<=? ORDER BY day DESC,stage='read' DESC,review_order,id LIMIT 1""",
-                         (now,)).fetchone()
+            FROM daily_items WHERE {MATERIAL} AND due<=?
+            ORDER BY day DESC,kind=? DESC,kind=? DESC,review_order,id LIMIT 1""", (now, *order)).fetchone()
     if not row:
         return False
     with connect(path,write=True) as db:
         if not db.execute("""UPDATE daily_items SET due=?,tries=tries+1 WHERE id=? AND stage=? AND due<=?
                              AND turn=?""",(now+120,row['id'],row['stage'],now,row['turn'])).rowcount:
             return True
+    collector.last_material = row['kind']
     info = json.loads(row['assessment'])
     item = dict(kind=row['kind'],title=row['original_title'],abstract=row['abstract'],
                 **json.loads(row['meta']),code_urls=code_urls(info.get('code_urls', [])))
@@ -96,7 +101,9 @@ def prepare(path, collector):
     except MissingHTML:
         stage, info['html_status'] = 'pdf', 'missing'
     except LocalWait as pause:
-        # No request hit the origin. Preserve any earlier failure across the wait.
+        # No request hit the origin. Drain other local deferrals on the same turn
+        # so an already collected batch can reach comparison before the next window.
+        collector.last_material = last
         stage, tries = row['stage'], row['tries']
         delay = int(time.time() + pause.args[0]) + 1
     except Backoff as pause:
