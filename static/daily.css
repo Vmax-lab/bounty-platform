@@ -129,7 +129,7 @@ html[data-motion="on"] .dl-ripple i{animation:dl-ripple 2.4s ease-in-out calc(va
 .dl-cover .wrap{position:relative;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:0 48px;min-height:430px}
 .dl-path{grid-column:1/-1;white-space:nowrap;display:flex;align-items:center;justify-content:space-between;gap:20px;height:64px}
 .m .dl-path .back{margin:0;color:inherit}
-.dl-where{display:flex;align-items:center;gap:5px}
+.dl-where{display:flex;align-items:center;gap:5px;min-width:0}
 .dl-where i{width:14px;height:5px;background:currentColor;opacity:.32}
 .dl-where i.gone{opacity:.75}
 .dl-where i.on{width:30px;opacity:1}
