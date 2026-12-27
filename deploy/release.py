@@ -177,12 +177,64 @@ def check_public(domain):
         require(response.status == 200, 'public health failed')
 
 
+def web_config(tag):
+    base = json.loads(docker('compose', '-f', 'compose.yml', 'config', '--format', 'json'))
+    web = base['services']['web']
+    require(web['image'] == tag, 'compose drift')
+    key, = web['networks']
+    network = base['networks'][key]['name']
+    require(network and not network.startswith('mission-check-'), 'unexpected proxy network')
+    return network, web['environment']['BOUNTY_DOMAIN']
+
+
+def only_network(container, network):
+    # A manually reconnected container may still name a deleted network at startup.
+    attached = container['NetworkSettings']['Networks']
+    mode = container['HostConfig']['NetworkMode']
+    return list(attached) == [network] and bool(mode) and mode in (network, attached[network].get('NetworkID'))
+
+
+def check_live(container, image_id, network, domain):
+    require(container['Image'] == image_id and only_network(container, network),
+            'unexpected live container')
+    check_web()  # The new worker may still be starting after detached Compose returns.
+    check_public(domain)
+    guard()
+
+
+def db_version(connection):
+    # Compare on the same connection. Row counts cannot detect an edit or a WAL commit.
+    info = DB.stat()
+    return info.st_dev, info.st_ino, connection.execute('PRAGMA data_version').fetchone()[0]
+
+
+def new_notification_attempts(dest):
+    # The probe can start dispatchers before db_version's first sample. Both
+    # record each attempt before sending, even if the reply never arrives.
+    db = sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True)
+    try:
+        db.execute('ATTACH DATABASE ? AS saved', (dest.resolve().as_uri() + '?mode=ro',))
+        exists = "SELECT 1 FROM {}.sqlite_master WHERE type='table' AND name=?"
+        for table, key in (('dingtalk_events', 'task_id,kind,event_id'), ('daily_issues', 'day')):
+            if not db.execute(exists.format('main'), (table,)).fetchone():
+                continue
+            if db.execute(exists.format('saved'), (table,)).fetchone():
+                query = f"""SELECT 1 FROM main.{table} AS current
+                            LEFT JOIN saved.{table} AS prior USING ({key})
+                            WHERE current.attempts > coalesce(prior.attempts, 0) LIMIT 1"""
+            else:
+                query = f'SELECT 1 FROM main.{table} WHERE attempts > 0 LIMIT 1'
+            if db.execute(query).fetchone():
+                return True
+        return False
+    finally:
+        db.close()
+
+
 def switch(run, old, tag, image_id):
     current = inspect()
-    network, = current['NetworkSettings']['Networks']
-    base = json.loads(docker('compose', 'config', '--format', 'json'))
-    require(base['services']['web']['image'] == old, 'compose drift')
-    domain = base['services']['web']['environment']['BOUNTY_DOMAIN']
+    network, domain = web_config(old)
+    require(list(current['NetworkSettings']['Networks']) == [network], 'unexpected current network')
     for name in CONFIG:
         shutil.copy2(name, run / name)
     dest = run / DB.name
@@ -191,53 +243,87 @@ def switch(run, old, tag, image_id):
     override.write_text('services:\n  web:\n    networks: !override\n      check: {}\n'
                         'networks:\n  check:\n    external: true\n    name: ' + quarantine + '\n')
     docker('network', 'create', quarantine)
-    restore_db = False
-    opened = False
+    candidate = None
+    may_be_live = False
+    monitor = None
+    checkpoint = None
     try:
         docker('stop', '-t', '30', NAME)
         before = backup(dest)
         for name in CONFIG:
             path = Path(name)
             replace(path, path.read_bytes().replace(old.split(':')[1].encode(), tag.split(':')[1].encode()))
-        require(docker('compose', 'config', '--images') == tag, 'wrong compose image')
-        restore_db = True
-        web_up('-f', str(override))
+        require(docker('compose', '-f', 'compose.yml', 'config', '--images') == tag, 'wrong compose image')
+        may_be_live = True
+        try:
+            web_up('-f', str(override))
+        except subprocess.CalledProcessError:
+            failed = inspect()
+            if failed['Id'] == current['Id'] and not failed['State']['Running']:
+                may_be_live = False  # Still the stopped old instance. Only config changed.
+            elif only_network(failed, quarantine):
+                candidate = failed
+                may_be_live = False
+            raise
         candidate = inspect()
-        require(candidate['Image'] == image_id and list(candidate['NetworkSettings']['Networks']) == [quarantine],
-                'unexpected candidate')
+        require(only_network(candidate, quarantine), 'unexpected candidate network')
+        may_be_live = False
+        require(candidate['Image'] == image_id, 'unexpected candidate image')
         check_web()
+        monitor = sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True)
+        checkpoint = db_version(monitor)
         after = verify_db(DB, migrated=True)
         print('migrated', after, flush=True)
         require(before == after, 'task or medal count changed')
         guard()
-        # From the first attempt to expose the candidate, a lost acknowledgement may hide a write.
-        opened = True
+        # Force-recreate from plain Compose so restarts use the proxy network.
+        # Only an explicit failure leaving the original isolated container can be rolled back.
+        may_be_live = True
         try:
-            docker('network', 'connect', '--alias', NAME, network, NAME)
+            web_up()
         except subprocess.CalledProcessError:
-            opened = network in inspect()['NetworkSettings']['Networks']
+            failed = inspect()
+            may_be_live = not (failed['Id'] == candidate['Id'] and only_network(failed, quarantine))
             raise
-        docker('network', 'disconnect', quarantine, NAME)
-        check_public(domain)
-        guard()
+        check_live(inspect(), image_id, network, domain)
         print('public health OK', tag, flush=True)
     except BaseException:
-        if opened:
+        if may_be_live:
             print('Traffic may be live. No automatic database restore.', flush=True)
-        else:
+            raise
+        if candidate is not None:
+            # Stop by ID. A name can already refer to a replacement.
+            docker('stop', '-t', '30', candidate['Id'])
+            stopped = inspect()
+            require(stopped['Id'] == candidate['Id'] and not stopped['State']['Running']
+                    and set(stopped['NetworkSettings']['Networks']) <= {quarantine},
+                    'isolation uncertain after stop. Database preserved.')
+            if monitor is not None:
+                if db_version(monitor) != checkpoint:
+                    print('Database changed after migration. No automatic restore.', flush=True)
+                    raise
+                monitor.close()
+                monitor = None
+            if new_notification_attempts(dest):
+                print('New notification attempt. Keep current database and backup for manual review.', flush=True)
+                raise
             print('Pre-open failure. Rolling back.', flush=True)
-            if restore_db:
-                docker('compose', 'stop', '-t', '30', 'web')
-                restore(dest)
-            for name in CONFIG:
-                replace(Path(name), (run / name).read_bytes())
-            web_up()
-            check_web()
-            check_public(domain)
-            print('rollback OK', old, flush=True)
+            restore(dest)
+        for name in CONFIG:
+            replace(Path(name), (run / name).read_bytes())
+        web_up()
+        check_web()
+        check_public(domain)
+        print('rollback OK', old, flush=True)
         raise
     finally:
-        subprocess.run(['docker', 'network', 'rm', quarantine], capture_output=True, timeout=20)
+        if monitor is not None:
+            monitor.close()
+        try:
+            subprocess.run(['docker', 'network', 'rm', quarantine], capture_output=True, timeout=20, check=True)
+        except (OSError, subprocess.SubprocessError):
+            # Preserve the original switch result even if the daemon is unreachable.
+            print('Check network cleanup failed', quarantine, flush=True)
 
 
 def receive(stream, path, size):
@@ -316,11 +402,14 @@ def main():
                         signal.alarm(1800)
                         receive(sys.stdin.buffer, image, int(match[2]))
                     signal.alarm(0)
-                    old = inspect()['Config']['Image']
+                    current = inspect()
+                    old = current['Config']['Image']
                     require(re.fullmatch(NAME + ':[a-f0-9]{40}', old), 'unexpected running image')
                     print('previous', old, 'target', tag, flush=True)
                     if old == tag:
-                        check_web()
+                        network, domain = web_config(tag)
+                        image_id = docker('image', 'inspect', '--format', '{{.Id}}', tag)
+                        check_live(current, image_id, network, domain)
                         verify_db(DB, migrated=True)
                         return
                     check_archive(image, tag)
