@@ -21,6 +21,7 @@ TOPICS = ('robotics', 'embodied-ai', 'vision-language-action', 'world-model', '3
 GITHUB_FEEDS = ('all', *TOPICS)
 PUBLISHERS = ('openai','google','meta-llama','facebook','Qwen','deepseek-ai','nvidia','allenai')
 RELEASES = {f'{org} {kind}':(org,kind) for org in PUBLISHERS for kind in ('models','datasets')}
+RELEASES.update({f'{org} models': (org, 'models') for org in ('inclusionAI', 'baai-brain')})
 NEWS = (*BLOGS, 'HF Papers', *(f'HF-{i}' for i in range(1,14)), *RELEASES)
 HF_MIRROR = 'hf-mirror.com'
 HOSTS = {'arxiv.org', 'api.github.com', HF_MIRROR, 'api.openalex.org',
@@ -311,7 +312,7 @@ def repositories(raw, now, previous):
 
 
 def releases(raw, source, now):
-    """Fixed publisher accounts only. Ignore third-party mirrors, disabled cards and stale releases."""
+    """Use creation time only to find recent cards. It is not a verified release date."""
     organization, kind = RELEASES[source]
     items = json.loads(raw)
     if not isinstance(items,list):
@@ -324,14 +325,15 @@ def releases(raw, source, now):
         name = entry.get('id')
         stamp = _stamp(entry.get('createdAt'))
         if (not isinstance(name,str) or not REPO.fullmatch(name)
+                or entry.get('author', organization) != organization
                 or not name.startswith(organization+'/') or name.split('/')[1] in ('.','..')
                 or not stamp or not now-timedelta(days=3)<=stamp<=now):
             continue
         what = 'Dataset' if prefix else 'Model'
         tags = [t for t in (entry.get('tags') or [])[:8] if isinstance(t,str)]
-        rows.append(dict(kind='news',title=f'{what} release by {organization}: '+name.split('/')[1],
-                         abstract=', '.join(tags),url='https://huggingface.co/'+prefix+name,
-                         source=source,published_at=stamp.isoformat(),tags=['数据集发布' if prefix else '模型发布']))
+        rows.append(dict(kind='news', title=f'{what} card for {name}',
+                         abstract=', '.join(tags), url='https://huggingface.co/'+prefix+name,
+                         source=source, published_at=None, tags=['数据集卡' if prefix else '模型卡']))
     return rows
 
 
@@ -589,10 +591,9 @@ class Collector:
         if topic not in GITHUB_FEEDS:
             raise ValueError('unknown topic')
         start = (now - timedelta(days=14)).date().isoformat()
-        # The general feed gets two small pages: at most 16 extra README/root pairs before retries.
-        scope, size = ('', 8) if topic == 'all' else (f'topic:{topic} ', 100)
+        scope = '' if topic == 'all' else f'topic:{topic} '
         q = f'{scope}created:>={start} archived:false fork:false stars:>=3'
-        params = urlencode(dict(q=q, sort='stars', order='desc', per_page=size))
+        params = urlencode(dict(q=q, sort='stars', order='desc', per_page=100))
         # Don't spend the next search slot repeating a completed half of this topic.
         cached = self._recent.get(topic)
         if cached is None or cached[0] != start:
@@ -601,10 +602,28 @@ class Collector:
         _, rows, observations = self._recent[topic]
         # The second search catches existing projects taking off. Old totals alone are never a signal.
         active = f'{scope}created:<{start} pushed:>={start} archived:false fork:false stars:>=3'
-        params = urlencode(dict(q=active, sort='stars', order='desc', per_page=size))
+        # Sample recently updated projects outside the lifetime star leaders.
+        order = 'updated' if topic == 'all' else 'stars'
+        params = urlencode(dict(q=active, sort=order, order='desc', per_page=100))
         older, seen = repositories(self._read('api.github.com','/search/repositories?'+params),now,stars)
         self._recent.pop(topic)
         observations.update(seen)
+        if topic == 'all':
+            # Keep the full sample for future comparisons, but read at most eight
+            # README/root pairs per lane. Estimates can only fill new-project slots.
+            selected = {}
+            for old, group in ((False, rows), (True, older)):
+                limit = len(selected) + 8
+                for r in sorted(group, key=lambda r: (r['growth_basis'] != 'observed',
+                                                       -r['stars_per_day'], r['title'].lower())):
+                    if r['stars_per_day'] < 5 or (r['published_at'][:10] < start) != old:
+                        continue
+                    if old and r['growth_basis'] != 'observed':
+                        continue
+                    selected.setdefault(r['title'].lower(), r)
+                    if len(selected) == limit:
+                        break
+            return list(selected.values()), observations
         fast = {r['title'].lower():r for r in rows+older if r['stars_per_day']>=5}
         return sorted(fast.values(),key=lambda r:-r['stars_per_day']), observations
 

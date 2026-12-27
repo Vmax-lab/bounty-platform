@@ -70,7 +70,7 @@ class WideSources(TestCase):
         self.assertEqual(requests[1][1], requests[2][1])
         for _, params in requests:
             self.assertNotIn('topic:', params['q'][0])
-            self.assertEqual(params['per_page'], ['8'])
+            self.assertEqual(params['per_page'], ['100'])
         self.assertIn('created:>=', requests[0][1]['q'][0])
         self.assertIn('pushed:>=', requests[1][1]['q'][0])
         self.assertEqual(sources.previous(self.db, 'stars/all')['sample/music'][1], 30)
@@ -182,3 +182,97 @@ class WideSources(TestCase):
             xml = (f'<rss><item><title>{title}</title><link>https://openai.com/news/check</link>'
                    f'<pubDate>{STAMP}</pubDate></item></rss>')
             self.assertEqual(bool(sources.news(xml.encode(), 'OpenAI', NOW)), kept, title)
+
+    def test_model_only_accounts_use_official_cards_but_not_a_release_date(self):
+        for owner in ('inclusionAI', 'baai-brain'):
+            with self.subTest(owner=owner):
+                feed = owner + ' models'
+                self.assertIn('feed/news/' + feed, daily_run._sources(None, DAY, True))
+                self.assertNotIn(owner + ' datasets', sources.NEWS)
+                item = dict(id=owner + '/music', author=owner, createdAt=STAMP)
+                data = [item, dict(item, private=True), dict(item, disabled=True),
+                        dict(item, author='unrelated'), dict(item, id=owner + '-copy/music'),
+                        dict(item, id='other/music'), dict(item, id=owner + '/..'),
+                        dict(item, createdAt=(NOW - timedelta(days=4)).isoformat())]
+                fetch = Mock(side_effect=[json.dumps(data).encode(), b'Public model card. ' * 20])
+                collector = sources.Collector(None, fetch)
+                row, = collector.headlines(feed, NOW)
+                first = fetch.call_args.args
+                self.assertEqual((first[0], urlsplit(first[1]).path), (sources.HF_MIRROR, '/api/models'))
+                self.assertEqual(parse_qs(urlsplit(first[1]).query)['author'], [owner])
+                self.assertEqual(row['url'], 'https://huggingface.co/'+item['id'])
+                self.assertIsNone(row.get('published_at'))
+                self.assertNotIn('release', row['title'].lower())
+                self.assertNotIn('发布', ''.join(row['tags']))
+                daily.ingest(None, DAY, [row])
+                saved = self.db.execute("SELECT * FROM daily_items WHERE source_key=?", (row['url'],)).fetchone()
+                row = daily_review.inputs(saved)
+                self.assertIsNone(row['published_at'])
+                collector.evidence(row)
+                self.assertEqual(fetch.call_args.args[:2], (sources.HF_MIRROR, '/'+item['id']+'/raw/main/README.md'))
+                self.assertIn('Public model card', row['text'])
+                for url in ('https://huggingface.co/other/music', 'https://other.example/' + item['id']):
+                    with self.assertRaises(ValueError):
+                        collector.evidence(dict(row, url=url))
+                with self.assertRaises(ValueError):
+                    collector.headlines(owner + ' datasets', NOW)
+                self.assertEqual(fetch.call_count, 2)
+
+    def test_wide_growth_is_ranked_after_sampling_and_capped_per_lane(self):
+        new = [repo(f'new{i}', 900-i) for i in range(98)]
+        new += [repo('timed', 34), repo('TIMED', 34)]
+        old = [repo(f'large{i}', 90000-i, 130) for i in range(97)]
+        old += [repo('small', 60, 130), repo('SMALL', 60, 130), new[0]]
+        yesterday = NOW.timestamp() - 86400
+        history = {f'sample/large{i}': [yesterday, 89990-i] for i in range(97)}
+        history['sample/small'] = [yesterday, 10]
+        history['sample/timed'] = [yesterday, 28]
+        fetch = Mock(side_effect=[page(*new), page(*old)])
+        selected, seen = sources.Collector(None, fetch).projects('all', NOW, history)
+        self.assertEqual(fetch.call_count, 2)
+        queries = [parse_qs(urlsplit(args.args[1]).query) for args in fetch.call_args_list]
+        self.assertEqual([q['sort'] for q in queries], [['stars'], ['updated']])
+        self.assertEqual(len(seen), 197)
+        titles = [r['title'].lower() for r in selected]
+        self.assertEqual(len(titles), 16)
+        self.assertEqual(len(set(titles)), 16)
+        self.assertEqual(titles[0], 'sample/timed')
+        self.assertEqual(titles[8], 'sample/small')
+        self.assertEqual(sum(t.startswith('sample/large') for t in titles), 7)
+        self.assertEqual(sum(t.startswith('sample/new') for t in titles), 7)
+        self.assertEqual(selected[8]['stars_per_day'], 50)
+        self.assertTrue(all(r['growth_basis'] == 'observed' for r in selected[8:]))
+
+    def test_unseen_old_projects_wait_for_another_day_even_after_a_gap(self):
+        with self.db:
+            sources.record(self.db, 'stars/all', {'sample/expired': [NOW.timestamp() - 15*86400, 5]})
+        for days, stars in [(0, 50), (1, None), (2, 66)]:
+            self.now = NOW + timedelta(days=days)
+            day = self.now.date().isoformat()
+            old = page() if stars is None else page(repo('instrument', stars, 120))
+            fetch = Mock(side_effect=[page(), old])
+            feeds = daily_run._sources(None, day, True)
+            self.assertTrue(daily_run._collect(None, sources.Collector(None, fetch), self.now, None, feeds))
+            self.assertEqual(fetch.call_count, 2)
+            if days < 2:
+                self.assertEqual(self.db.execute('SELECT count(*) FROM daily_items').fetchone()[0], 0)
+                stored = sources.previous(self.db, 'stars/all')
+                self.assertEqual(set(stored), {'sample/instrument'})
+                self.assertEqual(stored['sample/instrument'][1], 50)
+        row, = self.db.execute('SELECT * FROM daily_items').fetchall()
+        item = daily_review.inputs(row)
+        self.assertEqual((item['growth_basis'], item['stars_per_day']), ('observed', 8))
+        self.assertIn('净增 16 星', item['comment'])
+        self.assertIn('172800 秒', item['comment'])
+
+    def test_a_wide_sample_outside_the_eight_does_not_hide_a_topic_candidate(self):
+        page_one = [repo(f'music{i}', 40-i) for i in range(10)]
+        fetch = Mock(side_effect=[page(*page_one), page(), page(page_one[0], page_one[-1]), page()])
+        for count in (8, 9):
+            feeds = daily_run._sources(None, DAY, True)
+            collector = sources.Collector(None, fetch)
+            self.assertTrue(daily_run._collect(None, collector, self.now, None, feeds))
+            keys = {r[0] for r in self.db.execute("SELECT source_key FROM daily_items")}
+            self.assertEqual(len(keys), count)
+        self.assertIn('sample/music9', keys)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM daily_items').fetchone()[0], 9)

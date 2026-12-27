@@ -154,7 +154,7 @@ def _sources(path, day, closed):
     return result
 
 
-def _star_samples(db):
+def _star_samples(db, day):
     # A repository can move between topics. Keep its latest sample across all searches.
     from .daily_sources import GITHUB_FEEDS
     samples = {}
@@ -162,13 +162,20 @@ def _star_samples(db):
         if name.removeprefix('stars/') not in GITHUB_FEEDS:
             continue
         for key, point in json.loads(raw).items():
+            # The general page samples more than it selects. A later topic must
+            # still compare an unselected project with the pre-scan observation.
+            if (name == 'stars/all' and len(point) > 2
+                    and datetime.fromtimestamp(point[0], daily.BEIJING).date().isoformat() == day):
+                point = point[2]
+                if point is None:
+                    continue
             if key not in samples or point[0] > samples[key][0]:
-                samples[key] = point
+                samples[key] = point[:2]
     return samples
 
 
 def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
-    from .daily_sources import Backoff, record
+    from .daily_sources import Backoff, previous, record
     now = int(at.timestamp())
     for key, feed in feeds.items():
         if feed['state'] == 'ready' or feed.get('after', 0) > now:
@@ -187,7 +194,7 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 rows, skip = collector.papers(name, day, skip)
             elif kind == 'github':
                 with connect(path) as db:
-                    before = _star_samples(db)
+                    before = _star_samples(db, day)
                     # Overlap must not replace a project's first growth note with a different sample.
                     known = {r[0] for r in db.execute(
                         "SELECT source_key FROM daily_items WHERE day=? AND kind='github'", (day,))}
@@ -214,6 +221,13 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
         with connect(path, write=True) as db:
             record(db, key, feed)
             if stars is not None and not rehearsal:
+                if name == 'all':
+                    # Recently updated projects may skip a day. Keep only the
+                    # comparison window and never nest a third observation.
+                    history = {k: p[:2] for k, p in previous(db, 'stars/all').items()
+                               if 0 <= now - p[0] <= 14 * 86400}
+                    history.update({k: [*p, before.get(k)] for k, p in stars.items()})
+                    stars = history
                 record(db, 'stars/' + name, stars)
         return True
     return False
