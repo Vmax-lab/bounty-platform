@@ -23,6 +23,7 @@
   "long_output_rate": 1.5,
   "web_search_usd": 0.01,
   "limits_usd": {
+    "day": 10,
     "paper": 1,
     "issue": 4,
     "demand": 6,
