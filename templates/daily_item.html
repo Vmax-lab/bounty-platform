@@ -53,7 +53,7 @@
       <span class="dl-gapfill"></span>
       <form method="post" action="{{ url_for('daily.save', item_id=x.id) }}" data-save>{{ csrf() }}<input type="hidden" name="saved" value="{{ 0 if x.saved else 1 }}"><button class="btn btn-line" aria-pressed="{{ 'true' if x.saved else 'false' }}">{{ icon('keep') }}<span>{{ '收藏了' if x.saved else '收藏' }}</span></button></form>
       {% if x.talk_url %}<a class="btn btn-line" href="{{ x.talk_url }}">{{ icon('talk') }}看讨论</a>
-      {% else %}<form method="post" action="{{ url_for('daily.discuss', item_id=x.id) }}">{{ csrf() }}<button class="btn btn-line">{{ icon('talk') }}讨论</button></form>{% endif %}
+      {% else %}<form method="post" action="{{ url_for('daily.discuss', item_id=x.id) }}">{{ csrf() }}<button class="btn btn-line">{{ icon('talk') }}发起讨论</button></form>{% endif %}
       {% if not cells|selectattr('key', 'equalto', 'use')|list %}<a class="btn btn-line" href="{{ url_for('daily.task', item_id=x.id) }}">{{ icon('plus') }}转成任务</a>{% endif %}
     </div>
 
