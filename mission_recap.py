@@ -9,6 +9,8 @@ import json
 import re
 import time
 
+import mission_priority
+
 LOOK = 60          # 没有待编纂的绘卷时，隔这么多秒再问一次网站
 WAIT = 240         # 单步问模型最多等多少秒
 OUTPUT = 4000      # 单步输出上限
@@ -373,6 +375,9 @@ class Recapping:
                 return label, True
 
             raise GaveUp(f"未知任务类型：{item.get('kind')}")
+        except mission_priority.Interrupted:
+            self._release(item, '先回答提问，空闲后接着编。', transient=True)
+            raise
         except GaveUp as error:
             self.say(f"绘卷 {label}：没编成，{error}")
             self._release(item, str(error), transient=False)

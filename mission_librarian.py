@@ -30,9 +30,12 @@ import urllib.parse
 import urllib.request
 import zipfile
 from collections import Counter
+from functools import partial
+from types import SimpleNamespace
 from xml.parsers import expat
 
 import mission_find
+import mission_priority
 import mission_recap
 import mission_tidy
 import mission_vault
@@ -74,7 +77,9 @@ def model_url(raw, remote=False, path='/chat/completions'):
 def awake(url):
     """模型开着没有。没开、正在加载时不去取附件，免得白白用掉次数；没有这个接口的当它开着。"""
     try:
-        urllib.request.urlopen(url.removesuffix('/chat/completions') + '/models', timeout=10).close()
+        probe = urllib.request.Request(url.removesuffix('/chat/completions') + '/models')
+        with mission_priority.open_model(probe, 10):
+            pass
     except urllib.error.HTTPError as error:
         error.close()
         return error.code not in (502, 503, 504)
@@ -95,7 +100,7 @@ def complete(url, model, messages, tools=None, think=False, timeout=420, output=
         body['tools'] = tools
     request = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode('utf-8'), headers={'Content-Type': 'application/json'}, method='POST')
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with mission_priority.open_model(request, timeout) as response:
             choice = json.loads(response.read())['choices'][0]
             message = choice['message']
             written = lambda value: whole(value if isinstance(value, str) else json.dumps(value))
@@ -120,7 +125,7 @@ class Meaning:
         request = urllib.request.Request(self.url, data=json.dumps(dict(model=self.model, input=texts), ensure_ascii=False).encode('utf-8'),
                                          headers={'Content-Type': 'application/json'}, method='POST')
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with mission_priority.open_model(request, timeout) as response:
                 rows = sorted(json.loads(response.read())['data'], key=lambda row: row['index'])
             vectors = [[float(x) for x in row['embedding'][:1024]] for row in rows]
         except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError, http.client.HTTPException) as error:
@@ -416,7 +421,8 @@ def pdf(path, page, seconds=60):
         timer = threading.Timer(seconds, process.kill)
         timer.start()
         try:
-            data = process.stdout.read(MOST * 3)
+            with mission_priority.interrupt_with(process.kill):
+                data = process.stdout.read(MOST * 3)
         finally:
             timer.cancel()
             process.kill()
@@ -507,11 +513,23 @@ def fields(calls):
     return dict(title=' '.join(title.split()), folder=folder.strip().strip('/'), summary=summary.strip(), points=[point.strip() for point in points if point.strip()][:6])
 
 
-def decide(url, model, messages, tools):
+def _direct(work, *args):
+    return work(*args)
+
+
+def _file_excerpt(path, item):
+    text = extract(path)
+    part = excerpt(text)
+    if rules := item.get('rules'):  # 先去掉像密码的再截，任务附件能看见的仍由网站拦下。
+        part = excerpt(hide(text, rules)) if item.get('own') or hide(part, rules) == part else part
+    return part, len(text)
+
+
+def decide(url, model, messages, tools, run=_direct):
     """让模型定标题、文件夹、摘要和要点；写错了告诉它一次。一律先想再写：不让它想，它常常不调用工具就停。"""
     messages, why = list(messages), ''
     for _ in range(2):
-        text, calls = complete(url, model, messages, tools, True, WAIT, OUTPUT)   # 两次合起来不到十分钟，网站还没把它放回去
+        text, calls = run(complete, url, model, messages, tools, True, WAIT, OUTPUT)
         try:
             return fields(calls)
         except ValueError as error:
@@ -521,21 +539,24 @@ def decide(url, model, messages, tools):
     raise ModelError(f'模型没有整理好：{why}。')
 
 
-def file_next(call, url, model, store, say):
+def file_next(call, url, model, store, say, run=_direct):
     """整理一个附件。没有要整理的返回 None，不然是 (编号, 成没成)。一份出了什么意外都只放回这一份，不让整个停下。
     整理完文件还在「暂存」，下次对库时按网站的清单挪到那篇旁边。"""
-    if not awake(url):
+    if not run(awake, url):
         say('模型没开着，或者还在加载，附件先不取。')
         return None
-    item = call('POST', '/filing/next', {})['data']['next']
+    item = call('POST', '/filing/next', dict(interruptible=True) if run is not _direct else {})['data']['next']
     if not item:
         return None
     number = int(item['id'])
+    lease = dict(turn=item['turn']) if item.get('turn') else {}
+    if not lease:  # 旧站不支持暂退，继续按原协议完成这份，防止消耗失败次数。
+        run = _direct
 
-    def refused(why):
+    def refused(why, transient=False):
         say(f'附件 {number}：{why}')
         try:
-            call('POST', f'/filing/{number}/release', {})
+            call('POST', f'/filing/{number}/release', dict(lease, transient=True) if transient else lease)
         except Exception as error:
             if getattr(error, 'exit_code', None) != 4:   # 已经删了或改成私密的，本来就不用放回去
                 raise
@@ -545,20 +566,23 @@ def file_next(call, url, model, store, say):
         path = store.find(number)
         if not path:
             return refused('这台机器上没有原件，先放回去。看看 --vault 和保管员的 --dir 是不是同一个。')
-        text = extract(path)
     except OSError as error:
         return refused(f'原件打不开（{type(error).__name__}），先放回去。')
     try:
-        part = excerpt(text)
-        if rules := item.get('rules'):   # 先去掉像有密码的再截，不然正好截在中间就认不出来了；任务的附件里看得到的，照旧由网站拦下
-            part = excerpt(hide(text, rules)) if item.get('own') or hide(part, rules) == part else part
-        given = call('POST', f'/filing/{number}/text', dict(text=part, total=len(text)))['data']
+        try:
+            part, total = run(_file_excerpt, path, item)
+        except OSError as error:
+            return refused(f'原件打不开（{type(error).__name__}），先放回去。')
+        given = call('POST', f'/filing/{number}/text', dict(lease, text=part, total=total))['data']
         if given.get('messages'):
-            answer = decide(url, model, given['messages'], given['tools'])
-            saved = call('POST', f'/filing/{number}/done', answer)['data']
+            answer = decide(url, model, given['messages'], given['tools'], run)
+            saved = call('POST', f'/filing/{number}/done', {**answer, **lease})['data']
             done = f"整理成资料 {saved['doc_id']} 了。" if saved['doc_id'] else '网站没有存成资料，原件收好了。'
         else:   # 网站已经记下了，不用模型
             done = '字多，先放上开头，闲着时再拆。' if given.get('filing') == 'done' else f"{given.get('note') or '没有整理'}。原件收好了。"
+    except mission_priority.Interrupted:
+        refused('先回答提问，稍后重新整理。', transient=True)
+        raise
     except ModelError as error:
         return refused(str(error))
     except Exception as error:
@@ -644,7 +668,8 @@ def hide(text, rules):
 class Tidying:
     """手上这一份整理到哪了。走一步最多问一次模型，问完就让开。
     模型不在、断网、网站没回应都只是停一停，不算没成；模型三次都交不对、原文读不出来、网站不收的，才放回去。"""
-    def __init__(self, call, url, model, store, say):
+    def __init__(self, call, url, model, store, say, run=_direct):
+        self.run = run
         self.call, self.url, self.model, self.store, self.say = call, url, model, store, say
         self.desk = mission_tidy.Desk(store.root / '.整理')
         self.item, self.looked, self.strikes, self.short = None, None, 0, False
@@ -670,11 +695,17 @@ class Tidying:
         """走一步。没有要整理的、模型不在，返回 None；不然是 (编号, 理完没有)。"""
         if self.looked is None or time.monotonic() - self.looked >= LOOK:
             self.look()
-        if not self.item or not awake(self.url):
+        if not self.item:
             return None
         number = self.item['id']
         try:
+            if not self.run(awake, self.url):
+                return None
             found = self.desk.turn(dict(self.item, folders=[one for one in self.item.get('folders') or () if not aside(one)]), self.load, self.ask, self.item.get('about') or '', self.item.get('today') or '')
+        except mission_priority.Interrupted:
+            self.desk.open = None  # 舍弃当前对话；下次按修订重读完整检查点。
+            self.looked = None
+            raise
         except mission_tidy.GaveUp as error:
             self.back(str(error))
             return number, False
@@ -699,7 +730,7 @@ class Tidying:
             text, why = None, '这台机器上没有原件'
             try:
                 if path := self.store.find(int(item['file'])):
-                    text = extract(path)
+                    text = self.run(extract, path)
             except OSError as error:
                 why = f'原件打不开（{type(error).__name__}）'
             if text is None:
@@ -720,12 +751,12 @@ class Tidying:
         """问一次。模型没写出东西的，算没交对；没回应的原样抛出去，下次再问这一步。
         模型明明开着、这一步却连着几次没回应：拿一件小事试试，小事办得成，就是这一份的问题，放回去，别让它一直挡着后面的。"""
         try:
-            got = complete(self.url, self.model, messages, tools, True, WAIT, OUTPUT)
+            got = self.run(complete, self.url, self.model, messages, tools, True, WAIT, OUTPUT)
         except ModelError as error:
             if error.__cause__ is None:
                 got = '', []
             else:
-                self.strikes += awake(self.url)
+                self.strikes += self.run(awake, self.url)
                 if self.strikes < STRIKES:
                     raise
                 self.strikes = 0
@@ -738,7 +769,7 @@ class Tidying:
     def fine(self):
         tool = dict(type='function', function=dict(name='ok', description='说一声好。', parameters=dict(type='object', properties={})))
         try:
-            complete(self.url, self.model, [dict(role='user', content='调用一次 ok。')], [tool], True, 60, 2000)
+            self.run(complete, self.url, self.model, [dict(role='user', content='调用一次 ok。')], [tool], True, 60, 2000)
         except ModelError as error:
             return error.__cause__ is None
         return True
@@ -795,15 +826,21 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
             last[:] = [text]
             print(text, file=sys.stderr, flush=True)
 
-    say(f'图书管理员上岗：{model}，每 {interval:g} 秒看一次有没有新问题。')
-    index, left, checked = mission_find.Index(store.root, meaning) if meaning else None, False, None
-    chronicler = mission_recap.Recapping(call, url, model, say, complete, awake, hide) if recap else None
-    desk = Tidying(call, url, model, store, say) if tidy else None
+    say(f'图书管理员上岗：{model}。' + ('只走一轮。' if once else f'优先答题，后台空闲时每 {interval:g} 秒检查一次。'))
+    questions = mission_priority.Questions(call, say, interval, once)
+    run = _direct if once else questions.run
+    # 仅后台编码调用可以中断。索引事务留在主线程，问答仍用原来的 meaning。
+    encoder = SimpleNamespace(model=meaning.model, codes=partial(run, meaning.codes)) if meaning else None
+    index, left, checked = mission_find.Index(store.root, encoder, check=questions.check) if encoder else None, False, None
+    chronicler = mission_recap.Recapping(call, url, model, say, partial(run, complete), partial(run, awake), hide) if recap else None
+    desk = Tidying(call, url, model, store, say, run) if tidy else None
+    idle_until = 0
     while True:
         item, filed, failed, answered, coded, recapped, tidied = None, None, False, False, False, None, None
         try:
-            item = call('POST', '/asks/next', dict(vault=1))['data']['next']
+            item = questions.next()
             if item:
+                idle_until = 0
                 started = time.monotonic()
                 try:
                     answered, rounds = respond(item, call, store.root, url, model, think, budget, meaning)
@@ -814,7 +851,10 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
                 else:
                     say(f'问题 {item["id"]} 答好了，查了 {rounds} 轮，用了 {time.monotonic() - started:.0f} 秒。' if answered else
                         f'问题 {item["id"]} 用到的内容刚刚改了谁能看，这次的回答不要了，重新答。')
-            elif filed := file_next(call, url, model, store, say):
+            elif not questions.ready() or time.monotonic() < idle_until:
+                time.sleep(mission_priority.POLL)
+                continue
+            elif filed := file_next(call, url, model, store, say, run):
                 failed = not filed[1]
             elif index and (left or checked is None or time.monotonic() - checked > 60):   # 闲着就把新写的算好，一次一批，有问题随时让开
                 checked, left, coded = time.monotonic(), False, True
@@ -841,11 +881,18 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
                 except (ModelError, OSError, mission_vault.Trouble) as error:
                     failed = True
                     say(f'整理停了一下，等会儿接着来：{error}')
+        except mission_priority.Interrupted:
+            if coded:
+                checked = None
+            say('有人提问，先回答，空闲后接着整理。')
+            continue
         except Exception as error:
             if getattr(error, 'exit_code', None) not in (4, 5):   # 断网、被拒就下次再来；登录失效要停下
                 raise
             failed = True
             say(str(error))
+            if questions.pending is not None:  # 暂退未收到回执，仍须回答已经取走的问题。
+                continue
         if (left or coded and (desk or chronicler) and not once) and not item and not filed and not failed:
             continue
         if once:
@@ -853,5 +900,8 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
                                            filed=filed[0] if filed and filed[1] else None,
                                            **({'recapped' if recapped[1] else 'recapping': recapped[0]} if recapped else {}),
                                            **({'tidied' if tidied[1] else 'tidying': tidied[0]} if tidied else {})))
-        if failed or not (item or filed or recapped or tidied):
+        if failed:
             time.sleep(interval)
+        elif not (item or filed or recapped or tidied):
+            idle_until = time.monotonic() + interval
+            time.sleep(mission_priority.POLL)

@@ -616,8 +616,9 @@ def linked(shelf):
 class Index:
     """主进程在空闲时算编码，一次一批，有问题随时让开。两段话互相都是对方最像的那一段，两份才算相近。
     每个房间只和自己、和「全员」比，比出来的记在这个房间里：公开的两份像不像，不受别的房间影响。"""
-    def __init__(self, root, meaning):
+    def __init__(self, root, meaning, *, check=None):
         self.root, self.meaning, self.changed = Path(root), meaning, True
+        self.check = check
 
     def rooms(self):
         found = [ALL, '主负责人', *(f'点名/{path.name}' for path in sorted(self.root.glob('点名/*')))]
@@ -711,6 +712,8 @@ class Index:
 
         def nearest(key, code):
             """别的份里最像这一段的：(多像, 哪一段)。"""
+            if self.check:  # 对大库逐段比较时也能让路，此处没有未提交的写事务。
+                self.check()
             own_kin = kin[key[0]]
             near = heapq.nsmallest(8, (((code ^ other).bit_count(), where) for other, where in every if kin[where[0]] != own_kin))
             if len(near) < 2 or sum(gap < 40 for gap, _ in near) >= COPIES:
