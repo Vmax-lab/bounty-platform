@@ -140,9 +140,9 @@ def opening(at, config):
 
 
 def _sources(path, day, closed):
-    from .daily_sources import ARXIV, TOPICS, NEWS
+    from .daily_sources import ARXIV, GITHUB_FEEDS, NEWS
     names = [*(('paper', c) for c in (() if closed else ARXIV)),
-             *(('github', t) for t in TOPICS), *(('news', n) for n in NEWS)]
+             *(('github', t) for t in GITHUB_FEEDS), *(('news', n) for n in NEWS)]
     with connect(path) as db:
         saved = {name: json.loads(value) for name, value in db.execute(
             "SELECT name,value FROM daily_sources WHERE name LIKE 'feed/%'")}
@@ -154,8 +154,21 @@ def _sources(path, day, closed):
     return result
 
 
+def _star_samples(db):
+    # A repository can move between topics. Keep its latest sample across all searches.
+    from .daily_sources import GITHUB_FEEDS
+    samples = {}
+    for name, raw in db.execute("SELECT name,value FROM daily_sources WHERE name LIKE 'stars/%'"):
+        if name.removeprefix('stars/') not in GITHUB_FEEDS:
+            continue
+        for key, point in json.loads(raw).items():
+            if key not in samples or point[0] > samples[key][0]:
+                samples[key] = point
+    return samples
+
+
 def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
-    from .daily_sources import Backoff, previous, record
+    from .daily_sources import Backoff, record
     now = int(at.timestamp())
     for key, feed in feeds.items():
         if feed['state'] == 'ready' or feed.get('after', 0) > now:
@@ -174,8 +187,12 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 rows, skip = collector.papers(name, day, skip)
             elif kind == 'github':
                 with connect(path) as db:
-                    before = previous(db, 'stars/' + name)
+                    before = _star_samples(db)
+                    # Overlap must not replace a project's first growth note with a different sample.
+                    known = {r[0] for r in db.execute(
+                        "SELECT source_key FROM daily_items WHERE day=? AND kind='github'", (day,))}
                 rows, stars = collector.projects(name, at, before)
+                rows = [r for r in rows if daily._key('github', r['url']) not in known]
             else:
                 rows = collector.headlines(name, at)
             if rows:
