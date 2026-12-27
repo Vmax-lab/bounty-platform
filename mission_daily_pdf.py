@@ -1,14 +1,15 @@
-"""Only the mini parses a public arXiv PDF, and only when the HTML article returned 404."""
+"""Unpaid arXiv recovery. Only an explicit HTML 404 authorizes the existing PDF job."""
 import os
-import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
 
-from bounty.daily_sources import _get
-from bounty.daily_text import pdf_prose
+from bounty.daily import encode
+from bounty.daily_evidence import FAILURES, HTML_LIMIT, MINI_TEXT_LIMIT, article, html_failure, paper_version
+from bounty.daily_sources import MissingHTML, _get
+from bounty.daily_text import excerpt, pdf_prose
 
 MAX_FILE = 24 * 1024 * 1024
 MAX_OUTPUT = 512 * 1024
@@ -42,16 +43,37 @@ def parse(raw, seconds=20):
     return pdf_prose(body.decode('utf8','replace'))
 
 
-def read(row, get=_get, extract=parse):
+def _fetch(get, path, limit):
     global next_read
-    match = re.fullmatch(r'https://arxiv\.org/abs/(\d{4}\.\d{4,5})(v\d+)?',row['url'])
-    if not match or row['kind']!='paper':
-        raise ValueError('PDF 只接受 arXiv 论文。')
-    path = '/pdf/'+match[1]+(match[2] or 'v1')
     with lock:
         wait = next_read-time.monotonic()
         if wait>0:
             time.sleep(wait)
         next_read = time.monotonic()+3.3
-        raw = get('arxiv.org',path,MAX_FILE)
-    return dict(id=row['id'],text=extract(raw))
+        return get('arxiv.org', path, limit)
+
+
+def read(row, get=_get, extract=parse):
+    retry = 'html_url' in row
+    version = paper_version(row['html_url'] if retry else row['url'])
+    if not version or row['kind'] != 'paper':
+        raise ValueError('只能取回 arXiv 论文。')
+    if not retry:
+        raw = _fetch(get, '/pdf/'+version, MAX_FILE)
+        return dict(id=row['id'], text=extract(raw))
+
+    try:
+        raw = _fetch(get, '/html/'+version, HTML_LIMIT)
+        text, _ = article(raw)
+    except MissingHTML:
+        # Commit this observation first. A failed PDF transfer must not replay HTML.
+        return dict(id=row['id'], html_status='missing')
+    except FAILURES as exc:
+        return dict(id=row['id'], html_status=html_failure(exc))
+    # Leave room for JSON escaping and the lease envelope in the 128 KiB POST.
+    limit = MINI_TEXT_LIMIT
+    body = excerpt(text, limit)
+    while len(encode(body).encode()) > 120_000:
+        limit //= 2
+        body = excerpt(text, limit)
+    return dict(id=row['id'], html_status='ok', text=body)
