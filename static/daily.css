@@ -267,6 +267,12 @@ a.dl-ref:hover{text-decoration:underline}
 .dl-fig figcaption{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 16px;margin-bottom:18px}
 .dl-fig figcaption b{font-size:17px;font-weight:800;line-height:1.5}
 .dl-fig figcaption span{font-size:13px;font-weight:700;color:var(--sub)}
+.dl-read .dl-fig.dl-original{margin-top:28px}
+.dl-zoom{display:block;cursor:zoom-in}
+.dl-zoom img{display:block;width:100%;max-height:70vh;object-fit:contain;overflow-wrap:anywhere}
+.dl-original figcaption{align-items:center;justify-content:flex-start;gap:0 12px;margin:8px 0 0;overflow-wrap:anywhere}
+.dl-original .dl-ref{align-items:center;min-height:44px;margin-left:auto}
+.dl-original .dl-cap{flex-basis:100%;margin:0}
 .dl-fig .dl-flow i{background:var(--paper)}
 .dl-fig.shown .dl-flow i{background:var(--ground)}
 .dl-fig .dl-flow>.in::before{left:0}

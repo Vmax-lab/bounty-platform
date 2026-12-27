@@ -2,7 +2,7 @@
 {% from 'components/icon.html' import icon %}
 {% from 'components/ui.html' import csrf %}
 {% from 'components/daily.html' import paint, short_day, art, speed, ripple %}
-{% from 'components/daily_read.html' import cell, flow, versus, from, mark, deep with context %}
+{% from 'components/daily_read.html' import cell, paper_figure, flow, versus, from, mark, deep with context %}
 {% set x = daily.entry %}{% set brief = x.brief %}
 {% set busy = x.detail_state in ('queued', 'fetching', 'writing') %}
 {% block title %}{{ x.title }} · 早报 · 結 YUI{% endblock %}
@@ -11,8 +11,9 @@
 {% block content %}
 {% set cells = brief.cells if brief else [] %}{% set one = cells|selectattr('key', 'equalto', 'one')|first %}
 {% set rest = cells|rejectattr('key', 'equalto', 'one')|list %}
+{% set figures = (brief.figures or [])[:2] if brief and x.kind == 'paper' else [] %}
 {# 流程和对比放在「为什么、卡在哪」后面，先知道问题再看做法 #}
-{% set before = rest|selectattr('key', 'in', ['why', 'problem', 'what'])|list if brief and (brief.flow or brief.chart or brief.chart_note) else [] %}
+{% set before = rest|selectattr('key', 'in', ['why', 'problem', 'what'])|list if brief and (figures or brief.flow or brief.chart or brief.chart_note) else [] %}
 {% set after = rest|rejectattr('key', 'in', before|map(attribute='key')|list)|list %}
 {% macro task() %}<a class="btn" href="{{ url_for('daily.task', item_id=x.id) }}">{{ icon('plus') }}转成任务</a>{% endmacro %}
 <article class="m daily dl-read" style="{{ paint(x) }}" data-read="{{ x.id }}" data-day="{{ x.day }}">
@@ -36,7 +37,9 @@
 
     {% if brief %}
     {% if before %}<div class="dl-cells">{% for c in before %}{{ cell(c) }}{% endfor %}</div>{% endif %}
+    {% if figures %}{{ paper_figure(figures[0]) }}{% endif %}
     {% if brief.flow %}<section class="dl-show"><h2>{{ '怎么做的' if x.kind == 'paper' else '怎么跑起来的' }}</h2>{{ flow(brief.flow.steps, brief.flow.input, brief.flow.output) }}<div class="dl-below b-{{ mark(brief.flow.basis) }}">{{ from(brief.flow.basis, brief.flow.quote) }}</div></section>{% endif %}
+    {% if figures|length > 1 %}{{ paper_figure(figures[1]) }}{% endif %}
     {% if brief.chart %}<section class="dl-show"><h2>效果</h2>{{ versus(brief.chart) }}</section>
     {% elif brief.chart_note %}<section class="dl-show"><h2>效果</h2><p class="dl-gap">{{ brief.chart_note }}</p></section>{% endif %}
     {% if after %}<div class="dl-cells">{% for c in after %}{{ cell(c, task() if c.key == 'use') }}{% endfor %}</div>{% endif %}
