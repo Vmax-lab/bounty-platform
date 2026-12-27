@@ -945,11 +945,33 @@ def vault_alike():
     return ok(dict(pairs=vault.connect_alike(database(), data.get('pairs'), data.get('add') is True)))
 
 
+def _on_claim(job):
+    """机器让出手里的那一步，只在确实领到问题时执行。"""
+    if not isinstance(job, dict) or not (turn := text(job, 'turn')):
+        raise InvalidAction('handoff 需要带上本次领取的 turn。')
+    if job.get('kind') == 'filing':
+        number = integer(job.get('id'), 'id')
+        return lambda db: attach.pause_filing(db, number, turn)
+    if job.get('kind') == 'recap':
+        user_id = integer(job.get('user_id'), 'user_id')
+        term, style = text(job, 'term'), text(job, 'style')
+        if not term or style not in recap_story.STYLES:
+            raise InvalidAction('请指定本次编纂的学期和风格。')
+        return lambda db: recap_story.pause_story(db, user_id, term, style, turn)
+    raise InvalidAction('只支持暂退附件或绘卷。')
+
+
 @api.post('/asks/next')
 def ask_next():
-    if not payload().get('vault'):   # 旧机器端不认识房间：不给它，也不算试过一次
+    data = payload()
+    if not data.get('vault'):   # 旧机器端不认识房间：不给它，也不算试过一次
         raise InvalidAction(librarian.OLD)
-    return ok(dict(next=librarian.next_ask(database())))
+    pause = _on_claim(data['handoff']) if 'handoff' in data else None
+    item = librarian.next_ask(database(), pause, text(data, 'poll') if 'poll' in data else None)
+    result = dict(next=item)
+    if item and pause:
+        result['handoff_checked'] = True
+    return ok(result)
 
 
 @api.post('/asks/<int:ask_id>/step')
@@ -1052,26 +1074,34 @@ def keeper_gone(file_id):
     return ok(dict(id=file_id, gone=True))
 
 
+def _background_turn(data):
+    return text(data, 'turn') if 'turn' in data else None
+
+
 @api.post('/filing/next')
 def filing_next():
-    return ok(dict(next=attach.filing_next(database())))
+    data = payload() if request.get_data() else {}  # 旧机器可以不发正文
+    return ok(dict(next=attach.filing_next(database(), interruptible=data.get('interruptible', False))))
 
 
 @api.post('/filing/<int:file_id>/text')
 def filing_text(file_id):
     data = payload()
-    return ok(attach.filing_text(database(), file_id, data.get('text'), data.get('total')))
+    return ok(attach.filing_text(database(), file_id, data.get('text'), data.get('total'), turn=_background_turn(data)))
 
 
 @api.post('/filing/<int:file_id>/done')
 def filing_done(file_id):
     data = payload()
-    return ok(attach.filing_done(database(), file_id, data.get('title'), text(data, 'folder'), text(data, 'summary'), data.get('points', [])))
+    return ok(attach.filing_done(database(), file_id, data.get('title'), text(data, 'folder'), text(data, 'summary'),
+                                 data.get('points', []), turn=_background_turn(data)))
 
 
 @api.post('/filing/<int:file_id>/release')
 def filing_release(file_id):
-    return ok(dict(attach.filing_release(database(), file_id), id=file_id))
+    data = payload() if request.get_data() else {}
+    result = attach.filing_release(database(), file_id, turn=_background_turn(data), transient=data.get('transient', False))
+    return ok(dict(result, id=file_id))
 
 
 # 闲着时的整理，也凭图书管理员的钥匙
@@ -1132,14 +1162,14 @@ def recap_project():
     data = payload()
     return ok(recap_story.save_project(database(), integer(data.get('user_id'), 'user_id'), text(data, 'term'),
                                        text(data, 'project'), text(data, 'source_hash'), data.get('story'),
-                                       text(data, 'style') or recap_story.DEFAULT_STYLE))
+                                       text(data, 'style') or recap_story.DEFAULT_STYLE, turn=_background_turn(data)))
 
 
 @api.post('/recap/done')
 def recap_done():
     data = payload()
     return ok(recap_story.finish(database(), integer(data.get('user_id'), 'user_id'), text(data, 'term'),
-                                 text(data, 'style'), text(data, 'projects_hash'), data.get('story')))
+                                 text(data, 'style'), text(data, 'projects_hash'), data.get('story'), turn=_background_turn(data)))
 
 
 @api.post('/recap/release')
@@ -1147,7 +1177,7 @@ def recap_release():
     data = payload()
     return ok(recap_story.release(database(), integer(data.get('user_id'), 'user_id'), text(data, 'term'),
                                   text(data, 'style') or recap_story.DEFAULT_STYLE, text(data, 'projects_hash'),
-                                  text(data, 'why'), bool(data.get('transient'))))
+                                  text(data, 'why'), bool(data.get('transient')), turn=_background_turn(data)))
 
 
 # ---------------- 手帳 ----------------

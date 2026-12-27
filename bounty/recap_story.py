@@ -258,7 +258,8 @@ def next_one(path):
             cached = {row['project']: row for row in db.execute(
                 'SELECT project,source_hash,is_private,story_json FROM recap_project_stories WHERE user_id=? AND term=?',
                 (user_id, term))}
-            stamp = now()
+            # 同一秒内可能暂退后马上重领。只让这次领取交回当前工作。
+            stamp = datetime.now(timezone.utc).isoformat(timespec='microseconds')
             db.execute('''INSERT INTO recap_stories (user_id,term,style,status,requested,leased_at)
                 VALUES (?,?,?,'running',?,?)
                 ON CONFLICT(user_id,term,style) DO UPDATE SET status='running',leased_at=?''',
@@ -269,7 +270,7 @@ def next_one(path):
                 old = cached.get(proj['name'])
                 if not old or old['source_hash'] != proj['source_hash']:
                     return dict(
-                        kind='project',
+                        kind='project', turn=stamp,
                         user_id=user_id,
                         user_name=doc['user_name'],
                         term=term,
@@ -298,7 +299,7 @@ def next_one(path):
                     threads=[dict(title=th.get('title', ''), status=th.get('status', 'active')) for th in story.get('threads', [])],
                 ))
             return dict(
-                kind='overview',
+                kind='overview', turn=stamp,
                 user_id=user_id,
                 user_name=doc['user_name'],
                 term=term,
@@ -339,13 +340,22 @@ def _normalize_project_story(story, allowed_refs):
     return dict(headline=headline, summary=summary, threads=threads)
 
 
-def save_project(path, user_id, term, project, source_hash, story, style=DEFAULT_STYLE):
+def _check_turn(db, user_id, term, style, turn):
+    # 领题回执丢失时，旧模型可能还在算。不能用它迟到的结果交掉新领取的工作。
+    if turn is not None and not db.execute("""SELECT 1 FROM recap_stories
+            WHERE user_id=? AND term=? AND style=? AND status='running' AND leased_at=?""",
+            (user_id, term, style, turn)).fetchone():
+        raise InvalidAction('这份绘卷已不属于本次领取。')
+
+
+def save_project(path, user_id, term, project, source_hash, story, style=DEFAULT_STYLE, turn=None):
     """收下单个项目的 Map 总结，核对套话和任务编号可见性，释放租约让下一步立刻继续。"""
     if not recap.bounds(term):
         raise InvalidAction('学期格式不对。')
     project = _clean_text(project, 'project', 120, min_len=1)
     source_hash = _clean_text(source_hash, 'source_hash', 64, min_len=4)
     with connect(path, write=True) as db:
+        _check_turn(db, user_id, term, style, turn)
         doc = dossier(db, user_id, term)
         target = next((p for p in (doc['projects'] if doc else ()) if p['name'] == project), None)
         if not target:
@@ -380,7 +390,7 @@ def _normalize_overview_story(story):
     return dict(tagline=tagline, rhythm_note=rhythm_note, seal=seal, letter=letter)
 
 
-def finish(path, user_id, term, style, projects_hash, story):
+def finish(path, user_id, term, style, projects_hash, story, turn=None):
     """收下 Reduce 总览，标记本学期绘卷编纂完成。"""
     if style not in STYLES:
         raise InvalidAction('风格不对。')
@@ -390,6 +400,7 @@ def finish(path, user_id, term, style, projects_hash, story):
     cleaned = _normalize_overview_story(story)
     stamp = now()
     with connect(path, write=True) as db:
+        _check_turn(db, user_id, term, style, turn)
         db.execute('''INSERT INTO recap_stories
             (user_id,term,style,projects_hash,status,requested,tries,tried_hash,leased_at,note,story_json,updated_at)
             VALUES (?,?,?,?,'ready',0,0,?,NULL,'',?,?)
@@ -401,7 +412,13 @@ def finish(path, user_id, term, style, projects_hash, story):
     return dict(user_id=user_id, term=term, style=style, status='ready')
 
 
-def release(path, user_id, term, style=DEFAULT_STYLE, projects_hash='', why='', transient=False):
+def pause_story(db, user_id, term, style, turn):
+    db.execute("""UPDATE recap_stories SET status=CASE WHEN requested=1 THEN 'queued' ELSE 'idle' END, leased_at=NULL
+                  WHERE user_id=? AND term=? AND style=? AND status='running' AND leased_at=?""",
+               (user_id, term, style, turn))
+
+
+def release(path, user_id, term, style=DEFAULT_STYLE, projects_hash='', why='', transient=False, turn=None):
     """某一步没编成：记一次失败原因并释放租约；超过 TRIES 次标记 failed。
     transient=True 表示模型暂不在线或网络抖动，只放回队列，不消耗重试次数。"""
     if style not in STYLES:
@@ -410,9 +427,9 @@ def release(path, user_id, term, style=DEFAULT_STYLE, projects_hash='', why='', 
     if library.spot(why):
         why = '编纂结果未通过检查'
     with connect(path, write=True) as db:
-        row = db.execute('SELECT tries,tried_hash,requested FROM recap_stories WHERE user_id=? AND term=? AND style=?',
+        row = db.execute('SELECT tries,tried_hash,requested,status,leased_at FROM recap_stories WHERE user_id=? AND term=? AND style=?',
                          (user_id, term, style)).fetchone()
-        if not row:
+        if not row or turn is not None and (row['status'] != 'running' or row['leased_at'] != turn):
             return dict(released=False)
         if transient:
             next_status = 'queued' if row['requested'] else 'idle'

@@ -9,6 +9,8 @@ import json
 import re
 import time
 
+import mission_priority
+
 LOOK = 60          # 没有待编纂的绘卷时，隔这么多秒再问一次网站
 WAIT = 240         # 单步问模型最多等多少秒
 OUTPUT = 4000      # 单步输出上限
@@ -277,7 +279,7 @@ def _mask_story(story, hide, rules):
 class Recapping:
     """绘卷编纂台：每次 turn() 最多处理一步（一个项目的 Map 或一次整学期的 Reduce），完事就让开。"""
 
-    def __init__(self, call, url, model, say, complete_fn, awake_fn, hide_fn=None):
+    def __init__(self, call, url, model, say, complete_fn, awake_fn, hide_fn=None, run=None):
         self.call = call
         self.url = url
         self.model = model
@@ -285,11 +287,9 @@ class Recapping:
         self.complete_fn = complete_fn
         self.awake_fn = awake_fn
         self.hide_fn = hide_fn
+        self.run = run
         self.empty_at = None
         self.disabled = False
-
-    def _ask(self, messages, tools):
-        return self.complete_fn(self.url, self.model, messages, tools, True, WAIT, OUTPUT)
 
     def _release(self, item, why, transient=False):
         try:
@@ -300,6 +300,7 @@ class Recapping:
                 projects_hash=item.get('projects_hash') or '',
                 why=why[:200],
                 transient=transient,
+                **({'turn': item['turn']} if item.get('turn') else {}),
             ))
         except Exception as error:
             if getattr(error, 'exit_code', None) != 4:
@@ -327,6 +328,16 @@ class Recapping:
 
         rules = item.get('rules')
         label = f"{item['user_name']}·{item['term']}"
+        lease = dict(turn=item['turn']) if item.get('turn') else {}
+
+        def ask(messages, tools):
+            args = self.url, self.model, messages, tools, True, WAIT, OUTPUT
+            if self.run and item.get('turn'):
+                job = dict(kind='recap', user_id=item['user_id'], term=item['term'],
+                           style=item.get('style') or 'factual', turn=item['turn'])
+                return self.run(self.complete_fn, *args, handoff=job)
+            return self.complete_fn(*args)
+
         try:
             if item['kind'] == 'project':
                 allowed = {t['id'] for t in (item['dossier'].get('tasks') or []) if isinstance(t.get('id'), int)}
@@ -334,7 +345,7 @@ class Recapping:
                 if self.hide_fn and rules:
                     prompt = self.hide_fn(prompt, rules)
                 story = _ask_validated(
-                    self._ask,
+                    ask,
                     [dict(role='system', content=BASE_RULE), dict(role='user', content=prompt)],
                     PROJECT_TOOL,
                     lambda given: check_project_story(given, allowed),
@@ -347,6 +358,7 @@ class Recapping:
                     project=item['project'],
                     source_hash=item['source_hash'],
                     story=story,
+                    **lease,
                 ))
                 self.say(f"绘卷 {label}：整理完项目「{item['project']}」。")
                 return label, False
@@ -356,7 +368,7 @@ class Recapping:
                 if self.hide_fn and rules:
                     prompt = self.hide_fn(prompt, rules)
                 story = _ask_validated(
-                    self._ask,
+                    ask,
                     [dict(role='system', content=BASE_RULE), dict(role='user', content=prompt)],
                     OVERVIEW_TOOL,
                     check_overview_story,
@@ -368,11 +380,16 @@ class Recapping:
                     style=item['style'],
                     projects_hash=item['projects_hash'],
                     story=story,
+                    **lease,
                 ))
                 self.say(f"绘卷 {label}（{item.get('style_label') or item['style']}）：编纂完成，印章「{story['seal']}」。")
                 return label, True
 
             raise GaveUp(f"未知任务类型：{item.get('kind')}")
+        except mission_priority.Interrupted as pause:
+            if not pause.handoff_checked:
+                self._release(item, '先回答提问，空闲后接着编。', transient=True)
+            raise
         except GaveUp as error:
             self.say(f"绘卷 {label}：没编成，{error}")
             self._release(item, str(error), transient=False)

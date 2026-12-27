@@ -440,6 +440,7 @@ CREATE TABLE IF NOT EXISTS attachments (
  text TEXT NOT NULL DEFAULT '',
  tries INTEGER NOT NULL DEFAULT 0,
  taken_at TEXT,
+ filing_turn TEXT,
  created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS attachments_by_task ON attachments(task_id);
@@ -571,6 +572,7 @@ def initialize(path):
                 db.execute(f'ALTER TABLE {table} ADD COLUMN by_project INTEGER NOT NULL DEFAULT 0')
         for table, column, kind in (('docs', 'made', 'INTEGER NOT NULL DEFAULT 0'),        # 1：图书管理员整理出来的，还没有人动过
                                     ('docs', 'tidy', "TEXT NOT NULL DEFAULT ''"),          # 要不要整理：'' 自动，ask 有人要，never 不整理
+                                    ('attachments', 'filing_turn', 'TEXT'),                 # 可让路的本次领取；旧机器为空
                                     ('attachments', 'chars', 'INTEGER NOT NULL DEFAULT 0'),   # 抽出来的文字一共多少字
                                     ('attachments', 'wrote', 'INTEGER NOT NULL DEFAULT 0')):  # 资料库的原件：自动写的正文是那篇的第几版
             if column not in {row['name'] for row in db.execute(f'PRAGMA table_info({table})')}:

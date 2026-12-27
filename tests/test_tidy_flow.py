@@ -288,6 +288,61 @@ class LeakTest(Fixture):
 
 
 class InterruptedTest(Fixture):
+    def wait_for_cancel(self, tool, times):
+        claimed = [threading.Event() for _ in range(times)]
+        cancelled = [threading.Event() for _ in range(times)]
+        pending = list(zip(claimed, cancelled))
+
+        class Slow(Model):
+            def reply(self, messages, names):
+                if names == [tool] and pending:
+                    started, stopped = pending.pop(0)
+                    started.set()
+                    self.connection.settimeout(15)
+                    if self.connection.recv(1) == b'':
+                        stopped.set()
+                    return None
+                return super().reply(messages, names)
+
+        self.model.RequestHandlerClass = Slow
+        return list(zip(claimed, cancelled))
+
+    def put_questions(self, events):
+        self.keeper()
+        process = self.on_duty()
+        questions = []
+        for n, (started, stopped) in enumerate(events, 1):
+            self.assertTrue(started.wait(15))
+            q = self.cli(ZHOU, 'ask', f'第 {n} 次查托盘多大', '--project', '仓库盘点', '--max-wait', 0)['ask']['id']
+            self.assertTrue(stopped.wait(6), '真人提问后还在等慢模型')
+            questions.append(q)
+        self.until(self.idle, process, limit=45)
+        self.off(process)
+        with connect(self.path) as db:
+            for q in questions:
+                row = db.execute('SELECT tries,answered_at FROM asks WHERE id=?', (q,)).fetchone()
+                self.assertTrue(row['answered_at'])
+                self.assertEqual(row['tries'], 1)
+
+    def test_three_questions_preempt_filing_without_exhausting_it(self):
+        paper = save(self.base / '小满' / '盘点.txt', '托盘尺寸四十二厘米。')
+        task = self.cli(MAN, 'task', 'create', '--input', '-', '--attach', paper,
+                        feed=json.dumps(dict(self.data, title='登记托盘', project='仓库盘点')))['id']
+        self.put_questions(self.wait_for_cancel('file_document', 3))
+        with connect(self.path) as db:
+            item = db.execute('SELECT * FROM attachments WHERE task_id=?', (task,)).fetchone()
+            self.assertEqual((item['filing'], item['tries'], item['text']), ('done', 1, ''))
+            self.assertIsNotNone(item['doc_id'])
+        self.assertEqual(sum(name == 'file_document' for name, _ in self.model.told), 1)
+
+    def test_question_preempts_tidy_and_only_complete_pages_are_published(self):
+        text = journal(34)
+        doc_id = self.long(text)
+        self.put_questions(self.wait_for_cancel('cards', 1))
+        self.whole(doc_id, text)
+        self.assertEqual(self.guide(doc_id)['tries'], 0)
+        self.assertEqual(set(self.asks().values()), {1})
+
     def hold(self, at, lost=False):
         self.model.hold = dict(at=at, reached=threading.Event(), go=threading.Event(), lost=lost)
         self.addCleanup(self.model.hold['go'].set)

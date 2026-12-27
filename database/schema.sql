@@ -424,6 +424,7 @@ CREATE TABLE IF NOT EXISTS attachments (
  text TEXT NOT NULL DEFAULT '',
  tries INTEGER NOT NULL DEFAULT 0,
  taken_at TEXT,
+ filing_turn TEXT,
  created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS attachments_by_task ON attachments(task_id);

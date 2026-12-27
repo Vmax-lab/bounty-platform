@@ -636,6 +636,20 @@ print(sorted(set(read)), file=sys.stderr)
 
 
 class SenseTest(Fixture):
+    def test_yield_during_comparison_keeps_only_complete_vectors(self):
+        mine = self.put('检测/训练小记.md', '显存不够就把每批减半。')
+        theirs = self.put('跟踪/踩过的坑.md', '报 OOM 时调小样本数。')
+        self.put('别的/日志.md', '今天讨论下雨。')
+        meaning = Vectors()
+        def pause():
+            raise InterruptedError()
+        with self.assertRaises(InterruptedError):
+            mission_find.Index(self.root, meaning, check=pause).turn()
+        self.assertEqual(len(meaning.sent), 3)
+        index = self.index(meaning)
+        self.assertEqual(self.pairs(index), {frozenset([('doc', mine), ('doc', theirs)])})
+        self.assertEqual(len(meaning.sent), 3)
+
     def index(self, meaning=None):
         index = mission_find.Index(self.root, meaning or Vectors())
         while index.turn():

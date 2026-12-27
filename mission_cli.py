@@ -522,7 +522,7 @@ def build_parser():
     librarian.add_argument('--embed', help='向量模型接口的地址，有它就能按意思找')
     librarian.add_argument('--embed-model', help='向量模型的名字，换了会全部重算')
     librarian.add_argument('--budget', type=int, default=90000, help='一次对话最多多少字，超过就先收起最早查到的（默认 90000）')
-    librarian.add_argument('--interval', type=float, default=10, help='没有问题时每隔多少秒去看一次（默认 10，最少 5）')
+    librarian.add_argument('--interval', type=float, default=10, help='后台空闲或出错后等待多少秒（默认 10，最少 5）。常驻时每秒优先查提问')
     librarian.add_argument('--vault', '--files', required=True, metavar='库', help='这台机器上的库，和 mission keeper 的 --dir 写同一个；答题前会先和网站对一遍')
     librarian.add_argument('--no-tidy', dest='tidy', action='store_false', help='闲着时不整理长的和「待整理」里的')
     librarian.add_argument('--no-recap', dest='recap', action='store_false', help='闲着时不编纂学期绘卷')
