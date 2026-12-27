@@ -208,6 +208,29 @@ def db_version(connection):
     return info.st_dev, info.st_ino, connection.execute('PRAGMA data_version').fetchone()[0]
 
 
+def new_notification_attempts(dest):
+    # The probe can start dispatchers before db_version's first sample. Both
+    # record each attempt before sending, even if the reply never arrives.
+    db = sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True)
+    try:
+        db.execute('ATTACH DATABASE ? AS saved', (dest.resolve().as_uri() + '?mode=ro',))
+        exists = "SELECT 1 FROM {}.sqlite_master WHERE type='table' AND name=?"
+        for table, key in (('dingtalk_events', 'task_id,kind,event_id'), ('daily_issues', 'day')):
+            if not db.execute(exists.format('main'), (table,)).fetchone():
+                continue
+            if db.execute(exists.format('saved'), (table,)).fetchone():
+                query = f"""SELECT 1 FROM main.{table} AS current
+                            LEFT JOIN saved.{table} AS prior USING ({key})
+                            WHERE current.attempts > coalesce(prior.attempts, 0) LIMIT 1"""
+            else:
+                query = f'SELECT 1 FROM main.{table} WHERE attempts > 0 LIMIT 1'
+            if db.execute(query).fetchone():
+                return True
+        return False
+    finally:
+        db.close()
+
+
 def switch(run, old, tag, image_id):
     current = inspect()
     network, domain = web_config(old)
@@ -281,6 +304,9 @@ def switch(run, old, tag, image_id):
                     raise
                 monitor.close()
                 monitor = None
+            if new_notification_attempts(dest):
+                print('New notification attempt. Keep current database and backup for manual review.', flush=True)
+                raise
             print('Pre-open failure. Rolling back.', flush=True)
             restore(dest)
         for name in CONFIG:

@@ -66,6 +66,7 @@ class ReleaseTest(unittest.TestCase):
         self.events = []
         self.starts = []
         self.fail_migration = False
+        self.on_probe = None
         self.on_live = None
         self.on_stop = None
         self.inspect_error = None
@@ -116,6 +117,8 @@ class ReleaseTest(unittest.TestCase):
                 return ''
             if args[0] == 'exec':
                 self.events.append('probe-' + self.current['Id'])
+                if self.current is self.isolated and self.on_probe:
+                    self.on_probe()
                 if self.current is self.live and self.cold:
                     self.cold = False
                     raise subprocess.CalledProcessError(1, 'exec')
@@ -175,6 +178,89 @@ class ReleaseTest(unittest.TestCase):
 
     def fail_start(self):
         raise subprocess.CalledProcessError(1, 'up')
+
+    def notifications(self):
+        self.write("CREATE TABLE dingtalk_events(task_id,kind,event_id,state,attempts,"
+                   "PRIMARY KEY(task_id,kind,event_id))")
+        self.write("INSERT INTO dingtalk_events VALUES(1,'published',7,'queued',0)")
+        self.write("CREATE TABLE daily_issues(day TEXT PRIMARY KEY,push,attempts)")
+        self.write("INSERT INTO daily_issues VALUES('2026-12-28','queued',0)")
+
+    def assert_preserved(self, query, before, after):
+        self.restore.assert_not_called()
+        self.assertFalse(self.isolated['State']['Running'])
+        self.assertIs(self.current, self.isolated)
+        self.assertNotIn('up-rollback', self.events)
+        self.assertEqual(Path('compose.yml').read_text(), self.new)
+        self.public.assert_not_called()
+        for path, expected in ((self.run_dir / release.DB.name, before), (release.DB, after)):
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute(query).fetchall(), expected)
+
+    def test_task_sent_during_probe_before_monitor_prevents_restore(self):
+        self.engine()
+        self.notifications()
+        self.write('PRAGMA journal_mode=WAL')
+        self.on_probe = lambda: self.write("UPDATE dingtalk_events SET state='sent',attempts=attempts+1")
+        self.on_live = self.fail_start
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.switch()
+        self.assert_preserved('SELECT state,attempts FROM dingtalk_events', [('queued', 0)], [('sent', 1)])
+
+    def test_daily_unknown_during_probe_survives_migration_failure(self):
+        self.engine()
+        self.notifications()
+        self.fail_migration = True
+        self.on_probe = lambda: self.write("UPDATE daily_issues SET push='unknown',attempts=attempts+1")
+        with self.assertRaisesRegex(RuntimeError, 'count changed'):
+            self.switch()
+        self.assert_preserved('SELECT push,attempts FROM daily_issues', [('queued', 0)], [('unknown', 1)])
+
+    def test_failed_isolated_start_checks_new_table_after_stop(self):
+        self.engine()
+
+        def failed_start():
+            self.notifications()
+            self.fail_start()
+
+        self.migrate = failed_start
+        self.on_stop = lambda: self.write("UPDATE dingtalk_events SET state='unknown',attempts=1")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.switch()
+        self.restore.assert_not_called()
+        self.assertFalse(self.isolated['State']['Running'])
+        self.assertEqual(len(self.starts), 1)
+        with closing(sqlite3.connect(release.DB)) as db:
+            self.assertEqual(db.execute('SELECT state,attempts FROM dingtalk_events').fetchone(), ('unknown', 1))
+
+    def test_same_total_does_not_hide_a_different_task_event_attempt(self):
+        self.engine()
+        self.notifications()
+        self.write("UPDATE dingtalk_events SET state='sent',attempts=1")
+        self.on_probe = lambda: self.write("UPDATE dingtalk_events SET event_id=8,state='queued'")
+        self.on_live = self.fail_start
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.switch()
+        self.assert_preserved('SELECT event_id FROM dingtalk_events WHERE attempts>0', [(7,)], [(8,)])
+
+    def test_past_attempts_and_unsent_rows_allow_rollback(self):
+        self.engine()
+        self.notifications()
+        self.write("INSERT INTO dingtalk_events VALUES(1,'published',8,'unknown',1)")
+        self.write("INSERT INTO daily_issues VALUES('2026-12-27','sent',2)")
+        self.on_probe = lambda: self.write("UPDATE dingtalk_events SET state='cancelled' WHERE attempts=0")
+        self.on_live = self.fail_start
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.switch()
+        self.assert_restored()
+
+    def test_old_backup_without_notification_tables_restores_if_no_attempt(self):
+        self.engine()
+        self.on_probe = self.notifications
+        self.on_live = self.fail_start
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.switch()
+        self.assert_restored()
 
     def test_plain_start_failed_with_unchanged_isolated_candidate_restores_once(self):
         self.engine()
