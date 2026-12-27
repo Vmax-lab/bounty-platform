@@ -29,6 +29,28 @@ def listing(n=1, title='Test work', abstract='Robotic manipulation', category='c
 
 
 class Feeds(Fixture):
+    def test_arxiv_paging_counts_filtered_entries_before_deduplication(self):
+        header = '<h3>New listings for Fri, 25 Dec 2026</h3>Total of 502 entries'
+        first = header + ''.join(listing(n) for n in range(1, 500))
+        first += '<h3>Replacement submissions</h3>' + listing(500)
+        second = header + '<h3>Cross submissions</h3>' + listing(1) + listing(501)
+        collector = source.Collector(self.path)
+        with patch.object(collector, '_read', side_effect=[first.encode(), second.encode()]) as get:
+            rows, skip = collector.papers('cs.RO', DAY, 0)
+            get.assert_called_once_with('arxiv.org', '/list/cs.RO/new?skip=0&show=500', 4_000_000)
+            self.assertEqual((len(rows), skip), (499, 500))
+            cross, skip = collector.papers('cs.RO', DAY, skip)
+            get.assert_called_with('arxiv.org', '/list/cs.RO/new?skip=500&show=500', 4_000_000)
+        self.assertEqual((len(cross), skip), (2, 0))
+        self.assertEqual(len(daily.ingest(self.path, DAY, rows + cross)), 500)
+
+    def test_arxiv_without_total_only_continues_after_a_full_page(self):
+        header = '<h3>New listings for Fri, 25 Dec 2026</h3>'
+        entries = ''.join(listing(n) for n in range(1, 500))
+        full = header + entries + '<h3>Replacement submissions</h3>' + listing(500)
+        self.assertEqual(source.announcements(full.encode(), 'cs.CV', DAY, 0)[1], 500)
+        self.assertEqual(source.announcements((header + entries).encode(), 'cs.CV', DAY, 500)[1], 0)
+
     def test_actual_day_new_and_cross_pages_without_replacements(self):
         heading = '<h3>Showing new listings for Friday, 25 December 2026</h3>Total of 5 entries'
         first = (heading + listing() + listing(2, 'Unrelated', 'Nouns', 'cs.CL')).encode()

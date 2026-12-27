@@ -28,7 +28,7 @@ HOSTS = {'arxiv.org', 'api.github.com', HF_MIRROR, 'api.openalex.org',
          'huggingface.co', *BLOG_HOSTS}
 PAPER = re.compile(r'\d{4}\.\d{4,5}')
 REPO = re.compile(r'[A-Za-z0-9][-A-Za-z0-9]{0,38}/[A-Za-z0-9_.-]{1,100}')
-PER_PAGE = 200
+PER_PAGE = 500  # arXiv /new offers this page size and rejects show=200.
 DIRECTIONS = {
     '高斯泼溅': r'gaussian (?:splat|surf|represent|primitive|render|slam)|\b(?:[234]d|dyn|sparse)gs\b|splatting',
     '三维重建': r'\b[34]d\b|reconstruct(?:ion|ing) of (?:scenes|objects)|scene reconstruct|'
