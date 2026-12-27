@@ -4,19 +4,24 @@ import hashlib
 import json
 import time
 
-from . import daily, daily_digest
+from . import daily, daily_digest, daily_figures
 from .daily_copy import _text
 from .daily_links import code_urls
-from .daily_evidence import FAILURES, PROJECT, author_code, technical
-from .daily_sources import Backoff, MissingHTML
+from .daily_evidence import (FAILURES, MINI_TEXT_LIMIT, PROJECT, author_code, html_failure,
+                             paper_version, technical)
+from .daily_sources import Backoff, LocalWait, MissingHTML
 from .daily_text import pdf_prose
 from .db import connect
 
 LIMITS = {'screen': 36, 'compare': 40, 'review': 1, 'pdf': 1, 'decide': 120, 'edit': 1}
 FINAL_LEASE = 30 * 60
 PAID = LIMITS.keys() - {'pdf'}
+COMPARISONS = ('screen','compare')
+HINTS = ('comment','code_urls','hf_upvotes','signals','files')
 PENDING = "stage IN ('screen','compare','review','pdf','decide','edit')"
 MATERIAL = "stage IN ('source','read')"
+HTML_ERRORS = {'timeout': '读取超时', 'budget': '超出传输限制', 'invalid': '正文无法识别',
+               'limited': '来源限流', 'unavailable': '来源暂不可用'}
 
 
 def signals(item, day):
@@ -50,6 +55,10 @@ def eligible(db, day, key, item):
             or bool(item['signals'] and item['signals']!=prior.get('signals')))
 
 
+def _retry_html(info):
+    return info.get('html_status') == 'timeout' and 'mini_html' not in info
+
+
 def prepare(path, collector):
     """Use the collector's rate limits and never wait on a network inside a write transaction."""
     now = int(time.time())
@@ -77,24 +86,39 @@ def prepare(path, collector):
                 raise ValueError()
             if item['kind']=='paper':
                 stage = 'review'
+                info.pop('html_status', None)
+                if item.get('figures'):
+                    info['figures'] = item['figures']
                 info['official'] = list(dict.fromkeys(info.get('official',[])+item.get('official',[])))[:4]
                 info['code_urls'] = code_urls(info['official'] + item['code_urls'])
             elif item['kind']=='github':
                 info['files'] = item['files']
     except MissingHTML:
-        stage = 'pdf'
+        stage, info['html_status'] = 'pdf', 'missing'
+    except LocalWait as pause:
+        # No request hit the origin. Preserve any earlier failure across the wait.
+        stage, tries = row['stage'], row['tries']
+        delay = int(time.time() + pause.args[0]) + 1
     except Backoff as pause:
         # A public quota is not a missing article. Defer once for the actual retry window.
+        if item['kind'] == 'paper':
+            info['html_status'] = 'limited'
         if row['tries']<1:
             stage, delay, tries = row['stage'],int(time.time()+min(3600,max(60,pause.args[0])))+1,1
         else:
             stage, info['reason'] = 'failed','原始来源持续限流，暂时不能核实。'
-    except FAILURES:
-        if row['tries']<1:
+    except FAILURES as exc:
+        paper = item['kind'] == 'paper'
+        if paper:
+            info['html_status'] = html_failure(exc)
+        if paper and row['stage'] == 'read' and _retry_html(info) and paper_version(item.get('url')):
+            stage = 'pdf'  # Existing unpaid, single-item lease. No new comparison or screening.
+        elif row['tries']<1:
             stage, delay, tries = row['stage'], int(time.time())+60, 1
         else:
             stage = 'failed'
-            info['reason'] = '没拿到全文。' if item['kind']=='paper' else '未取得完整来源或代码目录。'
+            info['reason'] = ('没拿到全文，HTML ' + HTML_ERRORS[info['html_status']] + '。'
+                              if paper else '未取得完整来源或代码目录。')
     state = 'failed' if stage=='failed' else 'rejected' if stage=='rejected' else 'queued'
     with connect(path,write=True) as db:
         db.execute("""UPDATE daily_items SET stage=?,brief_state=?,assessment=?,material=?,body=?,tries=?,due=?
@@ -108,14 +132,18 @@ def inputs(row):
     public = json.loads(row['meta'])
     notes = json.loads(row['assessment'])
     if row['stage']=='pdf':
+        # An older mini only understands 'url'. It must not fetch PDF on a timeout.
+        if _retry_html(notes):
+            return dict(id=row['id'], kind=row['kind'], html_url=public['url'])
         return dict(id=row['id'],kind=row['kind'],url=public['url'])
     if row['stage']=='decide':
         return daily_digest.ballot(row,notes)
     item = dict(id=row['id'],kind=row['kind'],title=row['original_title'],abstract=row['abstract'],
                 tags=json.loads(row['tags']),**{k:v for k,v in public.items() if k!='sources'})
-    for name in ('comment','code_urls','hf_upvotes','signals','files'):
-        if name in notes:
-            item[name] = code_urls(notes[name]) if name == 'code_urls' else notes[name]
+    hints = notes.get('batch_hints',notes) if row['stage'] in COMPARISONS else notes
+    for name in HINTS:
+        if name in hints:
+            item[name] = code_urls(hints[name]) if name == 'code_urls' else hints[name]
     if row['stage'] in ('review','edit'):
         item['text'] = row['body']
         if notes.get('pdf'):
@@ -123,6 +151,8 @@ def inputs(row):
         if row['stage']=='edit':
             item.update(review=notes['review'],grade=row['grade'],
                         evidence_notes=[notes['strength'],notes['doubt']])
+            if row['kind']=='paper' and notes.get('figures'):
+                item['figures'] = notes['figures']
     elif row['stage']=='compare' and row['kind']!='paper':
         item['text'] = row['body'][:1600]
     return item
@@ -131,9 +161,11 @@ def inputs(row):
 def lease(db, now, ttl):
     # Final comparison spans all kinds. Keep one lease per edition and leave time for the editors.
     first = db.execute(f"""SELECT i.day,i.stage,i.kind,json_extract(i.assessment,'$.hold'),
-               json_extract(i.assessment,'$.vote_retry') AS vote_retry
+               json_extract(i.assessment,'$.vote_retry') AS vote_retry,
+               json_extract(i.assessment,'$.comparison_batch') AS comparison_batch
         FROM daily_items i JOIN daily_issues d ON d.day=i.day
         WHERE {PENDING} AND i.due<=? AND i.brief_state='queued'
+        AND json_extract(i.assessment,'$.missing_decision') IS NULL
         AND (stage<>'compare' OR NOT EXISTS(
             SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.kind=i.kind AND x.stage IN ('screen','source')
               AND json_extract(x.assessment,'$.hold') IS NULL
@@ -150,12 +182,14 @@ def lease(db, now, ttl):
                  stage='screen' DESC,review_order,i.id LIMIT 1""",(now,now,now)).fetchone()
     if not first:
         return None
-    day, phase, kind, hold, vote_retry = first
+    day, phase, kind, hold, vote_retry, comparison_batch = first
     columns = 'id,kind,original_title,meta,turn,assessment,stage' if phase=='decide' else '*'
     rows = db.execute(f"""SELECT {columns} FROM daily_items WHERE day=? AND stage=? AND (kind=? OR stage='decide')
                   AND brief_state='queued' AND due<=? AND json_extract(assessment,'$.hold') IS ?
                   AND json_extract(assessment,'$.vote_retry') IS ?
-                  ORDER BY review_order,id LIMIT ?""", (day,phase,kind,now,hold,vote_retry,LIMITS[phase]))
+                  AND json_extract(assessment,'$.comparison_batch') IS ?
+                  AND json_extract(assessment,'$.missing_decision') IS NULL
+                  ORDER BY review_order,id LIMIT ?""",(day,phase,kind,now,hold,vote_retry,comparison_batch,LIMITS[phase]))
     batch, size, turn = [], 0, 1
     for row in rows:
         item = inputs(row)
@@ -167,6 +201,12 @@ def lease(db, now, ttl):
         turn = max(turn,row['turn']+1)
     if phase == 'decide':
         ttl = FINAL_LEASE
+    if comparison_batch is None and (phase in COMPARISONS or phase == 'decide'):
+        # Freeze the whole lease before splitting final ballots. A late arrival
+        # could otherwise reshuffle paid groups and change their cache keys on retry.
+        group_id = batch[0]['id']
+        db.executemany("UPDATE daily_items SET assessment=json_set(assessment,'$.comparison_batch',?) WHERE id=?",
+                       [(group_id, item['id']) for item in batch])
     db.executemany("""UPDATE daily_items SET turn=?,brief_state='writing',due=?,tries=tries+1,
                    assessment=json_remove(assessment,'$.hold') WHERE id=?""",
                    [(turn,now+ttl,item['id']) for item in batch])
@@ -186,19 +226,46 @@ def lease(db, now, ttl):
     return job
 
 
+def _material(row, value, info, changes):
+    if row['kind'] != 'paper':
+        raise ValueError()
+    if _retry_html(info):
+        status = value['html_status']
+        info['mini_html'] = status
+        if status == 'missing':
+            # Same unpaid phase, fresh turn, now eligible for the ordinary PDF path.
+            return
+        if status in HTML_ERRORS:
+            info['reason'] = '没拿到全文，HTML 补取时' + HTML_ERRORS[status] + '。'
+            changes.update(stage='failed', brief_state='failed')
+            return
+        body = daily.material_text('paper', value['text'])
+        if status != 'ok' or len(body) < 1500 or len(body.encode()) > MINI_TEXT_LIMIT:
+            raise ValueError()
+        figures = daily_figures.verified(json.loads(row['meta'])['url'],value.get('figures'))[:6]
+        if figures:
+            info['figures'] = figures
+    else:
+        if 'html_status' in value:
+            raise ValueError()
+        body = pdf_prose(value['text'])
+        if not body:
+            info['reason'] = '没拿到全文，PDF 过短、乱码或无法提取。'
+            changes.update(stage='failed', brief_state='failed')
+            return
+        info['pdf'] = True
+    info['official'] = list(dict.fromkeys(info.get('official',[])+author_code(body)))[:4]
+    info['code_urls'] = code_urls(info['official'] + info.get('code_urls', []))
+    changes.update(stage='review', material='full', body=body)
+
+
 def checked(row, phase, value, position):
     info = json.loads(row['assessment'])
+    info.pop('comparison_batch',None)
+    info.pop('batch_hints',None)
     changes = dict(tries=0,due=0,brief_state='queued')
     if phase=='pdf':
-        body = pdf_prose(value['text'])
-        if row['kind']!='paper' or not body:
-            info['reason'] = '没拿到全文，PDF 过短、乱码或无法提取。'
-            changes.update(stage='failed',brief_state='failed')
-        else:
-            info['official'] = list(dict.fromkeys(info.get('official',[])+author_code(body)))[:4]
-            info['code_urls'] = code_urls(info['official'] + info.get('code_urls', []))
-            info['pdf'] = True
-            changes.update(stage='review',material='full',body=body)
+        _material(row, value, info, changes)
     elif phase=='review':
         info.update(daily_digest.examine(inputs(row),value['manuscript']))
         if info['defect']!='无':
@@ -290,6 +357,13 @@ def finish(db, data, records, release, now, retry, update):
                              (n,data['phase'],data['turn'],now)).fetchone()
         if not row:
             continue
+        if not release and data['phase'] in COMPARISONS and v.get('missing_decision') is True:
+            # A smaller new lease would have a different paid identity. Keep the
+            # omitted item out of automatic retries and visible to the operator.
+            info = dict(json.loads(row['assessment']),hold=n,missing_decision=True,
+                        reason='两次比较后仍缺有效判断，请核对原回包。')
+            update(db,n,dict(brief_state='queued',turn=row['turn']+1,due=0,assessment=daily.encode(info)))
+            continue
         if not release and data['phase'] == 'decide' and ('hold' in v or 'retry' in v):
             # group() checked the whole lease. Preserve group membership for checkpoint replay.
             action = 'hold' if 'hold' in v else 'retry'
@@ -339,4 +413,5 @@ def select(db, day):
     db.execute("""UPDATE daily_issues SET selected=1,state='published',notice='' WHERE day=? AND state='partial'
                AND sources_ready AND published_at IS NOT NULL AND NOT EXISTS(
                  SELECT 1 FROM daily_items WHERE day=? AND brief_state IN ('writing','queued','failed')
-                 AND json_extract(assessment,'$.hold') IS NULL)""",(day,day))
+                 AND (brief_state='failed' OR json_extract(assessment,'$.hold') IS NULL OR NOT EXISTS(
+                   SELECT 1 FROM daily_items WHERE day=? AND stage='selected')))""",(day,day,day))

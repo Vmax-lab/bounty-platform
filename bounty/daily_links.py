@@ -2,15 +2,18 @@
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from . import daily_figures
+
 BLOGS = {
     'OpenAI': ('openai.com', '/news/rss.xml'),
     'DeepMind': ('deepmind.google', '/blog/rss.xml'),
-    'Google AI': ('blog.google', '/technology/ai/rss/'),
+    'Google AI': ('blog.google', '/innovation-and-ai/technology/ai/rss/'),
     'Google Research': ('research.google', '/blog/rss/'),
     'Hugging Face': ('huggingface.co', '/blog/feed.xml'),
-    'NVIDIA Research': ('blogs.nvidia.com', '/blog/category/deep-learning/feed/'),
+    'NVIDIA Research': ('research.nvidia.com', '/rss.xml'),
 }
-BLOG_HOSTS = frozenset(host for host, _ in BLOGS.values())
+# Keep previously published NVIDIA links readable after moving the feed.
+BLOG_HOSTS = frozenset(host for host, _ in BLOGS.values()) | {'blogs.nvidia.com'}
 SITES = BLOG_HOSTS | {'arxiv.org', 'github.com', 'huggingface.co'}
 LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 INLINE = re.compile(r"""(?:https?|ftp|file)://[^\s<>"'“”‘’。，、；]*""", re.I)
@@ -92,6 +95,9 @@ def visible(value):
 def brief(report, kind, url):
     """Build the original independently. Filtering a legacy URL must not shift the code links."""
     report = visible(report)
+    figures = report.pop('figures', None)
+    if kind == 'paper' and figures:
+        report['figures'] = daily_figures.verified(url, figures)[:2]
     links = {}
     if url:
         links[url] = dict(name='仓库' if kind == 'github' else '原文', url=url)

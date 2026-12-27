@@ -2,6 +2,8 @@
 from html.parser import HTMLParser
 import re
 
+from .daily_figures import Figures
+
 
 class PaperHTML(HTMLParser):
     def __init__(self):
@@ -9,6 +11,7 @@ class PaperHTML(HTMLParser):
         self.hidden = ''
         self.fields = []
         self.anchors = []
+        self.figures = Figures()
         self.head = False
         self.data = []
 
@@ -21,6 +24,7 @@ class PaperHTML(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if self.hidden:
             return
+        self.figures.start(tag, attrs)
         if tag in ('nav', 'style', 'script', 'svg', 'noscript', 'footer', 'template', 'head'):
             self.hidden = tag
         elif tag=='a' and len(self.anchors)<100:
@@ -40,6 +44,8 @@ class PaperHTML(HTMLParser):
             self.data.append(' ')
 
     def handle_endtag(self, tag):
+        if not self.hidden:
+            self.figures.end(tag)
         if self.hidden:
             if self.hidden == tag:
                 self.hidden = ''
@@ -51,6 +57,7 @@ class PaperHTML(HTMLParser):
 
     def handle_data(self, data):
         if not self.hidden:
+            self.figures.data(data)
             self.data.append(data)
 
     def text(self):

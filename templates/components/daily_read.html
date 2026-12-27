@@ -15,6 +15,21 @@
 <section class="dl-cell b-{{ mark(one.basis) }} is-{{ one.key }}"><h2>{{ one.label }}</h2><p>{{ one.text }}</p>{{ from(one.basis, one.quote) }}{{ extra }}</section>
 {%- endmacro %}
 
+{% macro paper_figure(fig) -%}
+{% if daily_reference(fig.image) and daily_reference(fig.source) %}
+<figure class="dl-fig dl-original">
+  <a class="dl-zoom" href="{{ fig.image }}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="放大原图，{{ fig.label }}">
+    <img src="{{ fig.image }}" alt="{{ fig.label }}" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+  </a>
+  <figcaption>
+    <b>{{ fig.label }}</b><span>点图放大</span>
+    <a class="dl-ref" href="{{ fig.source }}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">查看原文{{ icon('out') }}</a>
+    <p class="dl-cap">{{ fig.caption }}</p>
+  </figcaption>
+</figure>
+{% endif %}
+{%- endmacro %}
+
 {# 流程：细线一步步走，到新的一步打个结，后面就是粗的彩色线 #}
 {% macro flow(steps, input='', output='', label='流程') -%}
 {% set at = namespace(past=false) %}

@@ -98,6 +98,25 @@ class Reuse(WritingFixture):
         with connect(self.path, write=True) as db:
             db.execute("UPDATE daily_items SET turn=turn+1,due=0,brief_state='queued'")
 
+    def test_mismatched_project_evidence_and_bad_reason_do_not_hold_the_issue(self):
+        self.stage(count=3)
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET kind='github' WHERE id=2")
+            db.execute("UPDATE daily_items SET kind='news' WHERE id=3")
+        replies = [completion([answer(1, True),
+                               dict(answer(2, True), change='实用项目', proof='官方模型卡', reason=reason),
+                               dict(answer(3, True), change='研究进展', proof='机构原文',
+                                    reason='发布方说明了试验范围。')])
+                   for reason in ('创新的方法可以帮助创作者。', '')]
+        self.model.side_effect = replies
+        self.assertEqual(self.editor.turn(), 3)
+        self.assertEqual(self.charges(), 2)
+        with connect(self.path) as db:
+            rows = db.execute("SELECT id,stage,assessment FROM daily_items ORDER BY id").fetchall()
+        self.assertEqual([r['stage'] for r in rows], ['edit','rejected','edit'])
+        self.assertIn('本栏', json.loads(rows[1]['assessment'])['reason'])
+        self.assertFalse(any(json.loads(r['assessment']).get('hold') for r in rows))
+
     def test_json_server_error_without_output_retains_budget_but_allows_bounded_retry(self):
         self.stage(count=3)
         error = dict(error=dict(type='server_error'))
@@ -359,6 +378,94 @@ class Reuse(WritingFixture):
         self.assertIn('已暂停', log.getvalue())
         self.assertEqual(self.charges(), 1)
 
+    def test_partial_screen_keeps_valid_decisions_and_never_buys_missing_rows_again(self):
+        self.stage('screen', 36)
+        def judged(n):
+            return dict(id=n, grade='值得看', reason='有对照实验。')
+        # Bad row in the middle, duplicate ID and an omission. Only unresolved IDs go to round two.
+        first = [judged(i) for i in range(1, 27)]
+        first.insert(5,dict(judged(33),reason='no evidence'))
+        first.append(judged(1))
+        self.model.side_effect = [completion(first), completion([judged(i) for i in range(27,31)])]
+        self.interrupt_done()
+        self.assertEqual(self.charges(), 2)
+        self.assertEqual([d['id'] for d in json.loads(self.model.call_args.args[0]['messages'][1]['content'])],
+                         list(range(27,37)))
+        self.reclaim()
+        self.restart()
+        with patch('sys.stderr', new_callable=io.StringIO) as log:
+            self.assertEqual(self.editor.turn(), 30)
+        self.assertIn('31,32,33,34,35,36', log.getvalue())
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='compare'").fetchone()[0],30)
+            self.assertEqual(daily.unfinished_notice(db,DAY),'6 篇还没定稿')
+        self.assertIn('等人核对 screen 条目 31',daily_rehearsal.status(Path(self.path),DAY))
+        self.now += 3600
+        group = daily_work.next_one(self.path)
+        self.assertEqual(group['phase'],'compare')
+        self.assertEqual([r['id'] for r in group['items']],list(range(1,31)))
+        self.assertIsNone(daily_work.next_one(self.path))
+        self.assertEqual(self.charges(), 2)
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_partial_comparison_does_not_invent_a_grade_or_hold_other_rows(self):
+        self.stage('compare', 3)
+        self.model.side_effect = [completion([dict(id=n,grade='必看',reason='有实测结果。')]) for n in (1,3)]
+        with patch('sys.stderr',new_callable=io.StringIO):
+            self.assertEqual(self.editor.turn(),2)
+        with connect(self.path) as db:
+            rows = db.execute('SELECT stage FROM daily_items ORDER BY id')
+            self.assertEqual([r[0] for r in rows],['read','compare','read'])
+        self.assertIn('等人核对 compare 条目 2',daily_rehearsal.status(Path(self.path),DAY))
+        self.now += 86400
+        self.assertIsNone(self.editor.turn())
+        self.assertEqual(self.charges(),2)
+
+    def test_new_arrivals_and_extra_signals_do_not_rebill_a_lost_screen(self):
+        self.stage('screen',2)
+        one = dict(id=1,grade='值得看',reason='实测对照。')
+        self.model.side_effect = [completion([one]),completion([one])]
+        self.interrupt_done()
+        self.assertEqual(self.charges(),2)
+        self.restart()
+        self.now += 601
+        self.assertIsNone(daily_work.next_one(self.path))
+        daily.ingest(self.path,DAY,[dict(paper(1),hf_upvotes=18),paper(3)])
+        self.now += 61
+        with patch('sys.stderr',new_callable=io.StringIO):
+            self.assertEqual(self.editor.turn(),1)
+        self.assertEqual(self.charges(),2)
+        self.assertEqual(self.model.call_count,2)
+        fresh = daily_work.next_one(self.path)
+        self.assertEqual(fresh['phase'],'screen')
+        self.assertEqual([r['id'] for r in fresh['items']],[3])
+        with connect(self.path) as db:
+            states = db.execute('SELECT stage,assessment FROM daily_items ORDER BY id').fetchall()
+        self.assertEqual([r[0] for r in states],['compare','screen','screen'])
+        self.assertEqual(json.loads(states[0][1])['hf_upvotes'],18)
+        self.assertNotIn('comparison_batch',json.loads(states[0][1]))
+        self.assertNotIn('batch_hints',json.loads(states[0][1]))
+
+    def test_metered_empty_correction_parks_only_unresolved_item_even_on_redelivery(self):
+        self.stage('screen',2)
+        one = dict(id=1,grade='值得看',reason='实测对照。')
+        self.model.side_effect = [completion([one]),completion([])]
+        with patch('sys.stderr',new_callable=io.StringIO) as log:
+            self.interrupt_done()
+        self.assertIn('screen 条目 2 已暂停',log.getvalue())
+        self.assertIn('本机账目 2',log.getvalue())
+        self.reclaim()
+        self.restart()
+        with patch('sys.stderr',new_callable=io.StringIO):
+            self.assertEqual(self.editor.turn(),1)
+        self.now += 3600
+        job = daily_work.next_one(self.path)
+        self.assertEqual((job['phase'],[r['id'] for r in job['items']]),('compare',[1]))
+        self.assertIn('等人核对 screen 条目 2',daily_rehearsal.status(Path(self.path),DAY))
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(self.charges(),2)
+        self.assertIsNone(daily_work.next_one(self.path))
+
     def test_transient_vote_only_exhausts_its_group_and_preserves_paid_holds(self):
         self.stage(count=120)
         attempts = {1: 0, 2: 0, 3: 0}
@@ -468,6 +575,55 @@ class Reuse(WritingFixture):
         self.assertNotEqual(self.votes[:3], self.votes[3:])
         for groups in (self.votes[:3], self.votes[3:]):
             self.assertEqual(sorted(sum(groups, [])), list(range(1,121)))
+
+    def restart_with_late_candidate(self, number):
+        self.restart()
+        self.now += 1900
+        self.assertIsNone(self.editor.turn())  # Expire the lost lease, starting the retry delay.
+        self.now += 30
+        n, = daily.ingest(self.path, DAY, [paper(number)])
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_items SET stage='decide',material='full',body=?,assessment=?,grade='必看'
+                          WHERE id=?""", (QUOTE, daily.encode(examined()), n))
+        self.now += 31  # Both the old batch and the new arrival are now eligible.
+
+    def test_paid_final_vote_survives_expiry_and_a_late_41st_candidate(self):
+        self.stage(count=40)
+        self.model.side_effect = lambda body: completion([answer(r['id'], r['id'] == 41) for r in ballot(body)])
+        self.interrupt_done()
+        self.assertEqual(self.charges(), 2)
+        self.restart_with_late_candidate(41)
+        accepted = self.editor.turn()
+        self.assertEqual(self.charges(), 2)
+        self.assertEqual((accepted, self.model.call_count), (40, 2))
+        self.assertEqual(self.editor.turn(), 1)
+        self.assertEqual((self.charges(), self.model.call_count), (4, 4))
+        with connect(self.path) as db:
+            rows = db.execute("SELECT stage,assessment FROM daily_items ORDER BY id").fetchall()
+        self.assertEqual([r['stage'] for r in rows], ['rejected'] * 40 + ['edit'])
+        self.assertFalse(any('comparison_batch' in json.loads(r['assessment']) for r in rows))
+
+    def test_late_arrival_does_not_reshuffle_three_groups_after_one_failed_vote(self):
+        self.stage(count=81)
+
+        def respond(body):
+            ids = sorted(r['id'] for r in ballot(body))
+            self.votes.append(ids)
+            if len(self.votes) == 6:  # Third group's second ballot, no usage.
+                return 503, {}
+            return completion([answer(n, False) for n in ids])
+
+        self.model.side_effect = respond
+        self.interrupt_done()
+        self.assertEqual(self.charges(), 5)
+        self.restart_with_late_candidate(82)
+        accepted = self.editor.turn()
+        self.assertEqual(self.charges(), 6)
+        self.assertEqual(accepted, 81)
+        self.assertEqual(self.votes[6:], [self.votes[5]])
+        self.assertEqual(self.editor.turn(), 1)
+        self.assertEqual(self.votes[7:], [[82], [82]])
+        self.assertEqual(self.charges(), 8)
 
     def test_restart_after_two_groups_pays_for_only_the_other_four(self):
         self.stage(count=120)

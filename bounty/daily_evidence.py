@@ -7,9 +7,12 @@ from urllib.parse import urlencode, urlsplit
 
 from . import daily
 from .daily_links import BLOG_HOSTS, code_urls, public_url
-from .daily_sources import PAPER, RELEASES, REPO, Backoff, _get, as_text
+from .daily_figures import paper_version
+from .daily_sources import HF_MIRROR, PAPER, RELEASES, REPO, Backoff, _get, as_text
 from .daily_text import PaperHTML
 
+HTML_LIMIT = 5_000_000
+MINI_TEXT_LIMIT = 90_000
 NEWS_HOSTS = BLOG_HOSTS | {'huggingface.co'}
 FAILURES = (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError)
 PROJECT = re.compile(r'https://(?:github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|[A-Za-z0-9-]+\.github\.io/[\w./-]*)')
@@ -56,6 +59,30 @@ def technical(item):
     return bool(re.search(r'research|model|dataset|bench|inference|transformer|introducing|reasoning|robot|'
                           r'diffusion|machine learning|weights|training|\bai\b|GPT-|gemini|learning|worlds|'
                           r'simulation|multimodal|embedding|safety cases|vision|数据集|模型|开源', title+' '+item['abstract'], re.I))
+
+
+def html_failure(error):
+    """Return a fixed category, never the network error, path or response."""
+    if isinstance(error, Backoff):
+        return 'limited'
+    if isinstance(error, TimeoutError):
+        return 'timeout'
+    if isinstance(error, OSError) and error.args == ('source budget exceeded',):
+        return 'budget'
+    if isinstance(error, ValueError):
+        return 'invalid'
+    return 'unavailable'
+
+
+def article(raw, url):
+    if len(raw) > HTML_LIMIT:
+        raise OSError('source budget exceeded')
+    doc = PaperHTML()
+    doc.feed(raw.decode('utf8','replace'))
+    text = doc.text()
+    if len(text) < 1500 or '<article' not in raw[:500000].decode('utf8','ignore').lower():
+        raise ValueError('全文不可用。')
+    return text, doc.anchors, doc.figures.candidates(url)
 
 
 class Evidence:
@@ -140,7 +167,9 @@ class Evidence:
                         or not name.startswith(publisher+'/')):
                     raise ValueError('来源与发布账号不符。')
                 path += '/raw/main/README.md'
-            raw = self.read(url.hostname,path,2_500_000)
+            # Validate the official link above. The mirror is a transport, never a reader-facing origin.
+            host = HF_MIRROR if url.hostname == 'huggingface.co' else url.hostname
+            raw = self.read(host,path,2_500_000)
             row['text'] = as_text(raw.decode('utf-8','replace'),24000)
             if len(row['text'])<250:
                 raise ValueError('资讯正文不可用。')
@@ -153,13 +182,10 @@ class Evidence:
             raise ValueError('未识别的论文。')
         version = re.search(r'v\d+$',urlsplit(row['url']).path)
         path = '/html/'+key+(version[0] if version else 'v1')
-        raw = self.read('arxiv.org',path,5_000_000)
-        doc = PaperHTML()
-        doc.feed(raw.decode('utf8','replace'))
-        text = doc.text()
-        if len(text) < 1500 or '<article' not in raw[:500000].decode('utf8','ignore').lower():
-            raise ValueError('全文不可用。')
+        text, anchors, figures = article(self.read('arxiv.org',path,HTML_LIMIT),row['url'])
+        if figures:
+            row['figures'] = figures
         row['text'] = text
-        row['official'] = author_code(text,doc.anchors)
+        row['official'] = author_code(text,anchors)
         sites = [u.rstrip('.,)') for u in PROJECT.findall(text[:16000]) if '.github.io/' in u]
         row['code_urls'] = code_urls(row['official'] + list(row.get('code_urls', [])) + sites)

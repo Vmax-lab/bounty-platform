@@ -1,6 +1,7 @@
 """A single, serial reader in the existing worker, started on the first request after fork."""
 from datetime import datetime, time as wall_time, timedelta
 import json
+import math
 from pathlib import Path
 import re
 from http.client import HTTPException
@@ -13,6 +14,8 @@ from . import config as site_config
 from . import daily, daily_review, daily_work
 from .daily_links import clean_text, site_origin
 from .db import connect
+
+FINAL_REVIEW_LEAD = timedelta(minutes=8)
 
 
 def settings(app):
@@ -83,7 +86,8 @@ def install(app):
     if not app.testing:
         # Do not replay an earlier day or a queued bulletin from before notifications were disabled.
         with connect(app.config['DATABASE'], write=True) as db:
-            db.execute("UPDATE daily_issues SET push='off' WHERE push='queued' AND (day<>? OR NOT ? OR rehearsal=1)",
+            db.execute("""UPDATE daily_issues SET push='off' WHERE push IN ('queued','waiting')
+                          AND (day<>? OR NOT ? OR rehearsal=1)""",
                        (daily.today(), notify))
     if config is None:
         return
@@ -139,9 +143,9 @@ def opening(at, config):
 
 
 def _sources(path, day, closed):
-    from .daily_sources import ARXIV, TOPICS, NEWS
+    from .daily_sources import ARXIV, GITHUB_FEEDS, NEWS
     names = [*(('paper', c) for c in (() if closed else ARXIV)),
-             *(('github', t) for t in TOPICS), *(('news', n) for n in NEWS)]
+             *(('github', t) for t in GITHUB_FEEDS), *(('news', n) for n in NEWS)]
     with connect(path) as db:
         saved = {name: json.loads(value) for name, value in db.execute(
             "SELECT name,value FROM daily_sources WHERE name LIKE 'feed/%'")}
@@ -153,8 +157,28 @@ def _sources(path, day, closed):
     return result
 
 
+def _star_samples(db, day):
+    # A repository can move between topics. Keep its latest sample across all searches.
+    from .daily_sources import GITHUB_FEEDS
+    samples = {}
+    for name, raw in db.execute("SELECT name,value FROM daily_sources WHERE name LIKE 'stars/%'"):
+        if name.removeprefix('stars/') not in GITHUB_FEEDS:
+            continue
+        for key, point in json.loads(raw).items():
+            # The general page samples more than it selects. A later topic must
+            # still compare an unselected project with the pre-scan observation.
+            if (name == 'stars/all' and len(point) > 2
+                    and datetime.fromtimestamp(point[0], daily.BEIJING).date().isoformat() == day):
+                point = point[2]
+                if point is None:
+                    continue
+            if key not in samples or point[0] > samples[key][0]:
+                samples[key] = point[:2]
+    return samples
+
+
 def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
-    from .daily_sources import previous, record
+    from .daily_sources import RELEASES, Backoff, previous, record
     now = int(at.timestamp())
     for key, feed in feeds.items():
         if feed['state'] == 'ready' or feed.get('after', 0) > now:
@@ -166,29 +190,59 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 and at < anchor + timedelta(minutes=2)):
             continue
         day, skip = feed['day'], feed.get('skip', 0)
-        stars = None
+        stars = catalogue = None
+        delay = 600
         try:
             if kind == 'paper':
                 rows, skip = collector.papers(name, day, skip)
             elif kind == 'github':
                 with connect(path) as db:
-                    before = previous(db, 'stars/' + name)
+                    before = _star_samples(db, day)
+                    # Overlap must not replace a project's first growth note with a different sample.
+                    known = {r[0] for r in db.execute(
+                        "SELECT source_key FROM daily_items WHERE day=? AND kind='github'", (day,))}
                 rows, stars = collector.projects(name, at, before)
+                rows = [r for r in rows if daily._key('github', r['url']) not in known]
+            elif name in RELEASES:
+                with connect(path) as db:
+                    catalogue = previous(db,'cards/'+name)
+                rows = collector.headlines(name,at,catalogue=catalogue)
             else:
                 rows = collector.headlines(name, at)
             if rows:
                 daily.ingest(path, day, rows)
             state = 'waiting' if rows is None else 'paging' if skip else 'ready'
             feed['skip'] = skip
+            if state == 'paging':
+                delay = 0
+            elif state == 'waiting' and at < anchor + timedelta(minutes=45):
+                delay = 45
+            elif not rehearsal and anchor is None and name == 'HF Papers' and not rows:
+                # With no new listing, give today's empty paper feed one more
+                # look before the final vote. Never re-fetch the historical days.
+                review = at.replace(hour=9, minute=0, second=0, microsecond=0) - FINAL_REVIEW_LEAD
+                if at < review:
+                    state, delay = 'recheck', int(review.timestamp()) - now
+        except Backoff as exc:
+            state = 'failed'
+            if kind == 'github':
+                delay = max(1, math.ceil(exc.args[0]))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError,
                 RecursionError, HTTPException, ParseError):
             state = 'failed'
-        # A stale listing is not a holiday. Retry the source without blocking the others.
-        delay = 0 if state == 'paging' else 45 if state == 'waiting' and at < anchor + timedelta(minutes=45) else 600
         feed.update(state=state, after=now + delay)
         with connect(path, write=True) as db:
             record(db, key, feed)
+            if catalogue is not None and state == 'ready' and not rehearsal:
+                record(db,'cards/'+name,catalogue)
             if stars is not None and not rehearsal:
+                if name == 'all':
+                    # Recently updated projects may skip a day. Keep only the
+                    # comparison window and never nest a third observation.
+                    history = {k: p[:2] for k, p in previous(db, 'stars/all').items()
+                               if 0 <= now - p[0] <= 14 * 86400}
+                    history.update({k: [*p, before.get(k)] for k, p in stars.items()})
+                    stars = history
                 record(db, 'stars/' + name, stars)
         return True
     return False
@@ -261,6 +315,7 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
             return
         stats = db.execute("""SELECT count(*) n,sum(stage='selected') accepted,
             sum(brief_state IN ('queued','writing') AND json_extract(assessment,'$.hold') IS NULL) pending,
+            sum(brief_state IN ('queued','writing') AND json_extract(assessment,'$.hold') IS NOT NULL) held,
             sum(brief_state='failed') failed,
             sum(budget IN ('issue','key') AND brief_state='failed') stopped,
             sum(kind='paper' AND NOT coalesce(json_extract(assessment,'$.recent'),0)) new_papers
@@ -279,6 +334,9 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
         # A daytime rehearsal has no deadline. Never publish a partial intake just because it is past 09:00.
         grouped_trial = checked and all(f['state']!='paging' for f in feeds.values())
         send = not early and grouped_trial and not stats['pending']
+    # Held work never delays a scheduled push. An empty page must not look like a final rejection.
+    if stats['held'] and not stats['accepted']:
+        done = False
     notes = []
     if paper_state=='waiting':
         notes.append('还在等今天的论文公告。')
@@ -295,8 +353,9 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
     state = ('published' if done else 'partial') if early or send else 'writing' if stats['n'] else 'waiting'
     notice = ''.join(notes)
     # The final vote waits for the whole intake, unless the deadline needs its last eight minutes.
-    grouped = checked and all(f['state'] in ('ready','failed') for f in feeds.values())
-    window = 2 if at>=cutoff-timedelta(minutes=8) else int(grouped)
+    # A successful empty listing can be revisited without holding up votes on other stories.
+    grouped = checked and all(f['state'] in ('ready','failed','recheck') for f in feeds.values())
+    window = 2 if at>=cutoff-FINAL_REVIEW_LEAD else int(grouped)
     if trial:
         window = int(grouped_trial)
     values = (state,paper_state,notice,complete_sources,window)
@@ -307,8 +366,11 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
         db.execute("""UPDATE daily_issues SET state=?,paper_state=?,notice=?,sources_ready=?,final_window=?,selected=?
                       WHERE day=? AND state<>'published'""",(*values,done,day))
         if send:
-            db.execute("""UPDATE daily_issues SET published_at=?,push=CASE WHEN rehearsal=0 AND ? THEN 'queued' ELSE 'off' END
-                          WHERE day=? AND published_at IS NULL""",(at.isoformat(timespec='seconds'),notify,day))
+            # Publish progress on the web even during an outage. Only the first
+            # notification can wait, and only if it was enabled at publication.
+            push = 'queued' if complete_sources or stats['accepted'] or stats['held'] else 'waiting'
+            db.execute("""UPDATE daily_issues SET published_at=?,push=CASE WHEN rehearsal=0 AND ? THEN ? ELSE 'off' END
+                          WHERE day=? AND published_at IS NULL""",(at.isoformat(timespec='seconds'),notify,push,day))
 
 
 def step(path, collector, config, channel, at=None):
@@ -367,12 +429,30 @@ def _bulletin(db, day, origin):
     parts.append(f"论文 {counts['paper']} 篇 · GitHub {counts['github']} 个 · 资讯 {counts['news']} 条")
     notes = []
     if issue['paper_state'] == 'none':
-        notes.append('今天没有新论文')
+        if rows and not counts['paper'] and issue['state'] == 'published':
+            notes.append('今天没有新论文')
+        else:
+            notes.append('arXiv 今天没有新论文公告')
     elif issue['paper_state'] != 'ready':
         notes.append('论文还在补')
-    if not rows and issue['state']=='published':
-        notes.append(daily.unfinished_notice(db, day) or '今天没有特别值得看的')
-    if issue['state'] == 'partial':
+    if not rows:
+        # Recheck the private queue at delivery. A zero visible count says nothing about review.
+        pending, failed = db.execute("""SELECT
+            sum(brief_state IN ('queued','writing') AND json_extract(assessment,'$.hold') IS NULL),
+            sum(brief_state='failed') FROM daily_items WHERE day=?""", (day,)).fetchone()
+        held = daily.unfinished_notice(db, day)
+        if pending:
+            notes.append('部分简读还在审稿')
+        if failed:
+            notes.append('部分原文未取得或简读未通过核对')
+        if held:
+            notes.append(held)
+        if not (held or pending or failed):
+            if issue['state']=='published':
+                notes.append('今天没有特别值得看的')
+            elif issue['state']=='partial':
+                notes.append('部分内容待补，请在网页查看进度')
+    elif issue['state'] == 'partial':
         notes.append('部分内容待补，请在网页查看进度')
     if when.weekday() == 6 and db.execute("""SELECT 1 FROM daily_items WHERE kind='paper'
             AND day>=? AND day<? AND brief_state='ready' LIMIT 1""",
@@ -390,7 +470,12 @@ def deliver(channel):
     now = channel.clock()
     day = datetime.fromtimestamp(now / 1000, daily.BEIJING).date().isoformat()
     wanted = """SELECT attempts FROM daily_issues WHERE day=? AND published_at IS NOT NULL
-                AND rehearsal=0 AND push='queued' AND due<=?"""
+                AND rehearsal=0 AND due<=? AND (push='queued' OR (push='waiting' AND
+                    (state='published' OR EXISTS (
+                        SELECT 1 FROM daily_items i WHERE i.day=daily_issues.day AND
+                        ((i.stage='selected' AND i.brief_state='ready') OR
+                         (i.brief_state IN ('queued','writing') AND json_extract(i.assessment,'$.hold') IS NOT NULL))
+                    ))))"""
     with connect(channel.path) as db:
         if not db.execute(wanted, (day, now)).fetchone():
             return False

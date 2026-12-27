@@ -4,8 +4,10 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 import http.client
 import json
+import math
 import re
 import time
+import zlib
 from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
 
@@ -16,10 +18,13 @@ from .db import connect
 ARXIV = ('cs.RO', 'cs.CV', 'cs.GR', 'cs.AI', 'cs.LG', 'cs.MM', 'eess.IV', 'cs.HC', 'cs.CL')
 TOPICS = ('robotics', 'embodied-ai', 'vision-language-action', 'world-model', '3d-reconstruction',
           'gaussian-splatting', '3d-gaussian-splatting', 'computer-vision', 'machine-learning', 'llm')
+GITHUB_FEEDS = ('all', *TOPICS)
 PUBLISHERS = ('openai','google','meta-llama','facebook','Qwen','deepseek-ai','nvidia','allenai')
 RELEASES = {f'{org} {kind}':(org,kind) for org in PUBLISHERS for kind in ('models','datasets')}
+RELEASES.update({f'{org} models': (org, 'models') for org in ('inclusionAI', 'baai-brain')})
 NEWS = (*BLOGS, 'HF Papers', *(f'HF-{i}' for i in range(1,14)), *RELEASES)
-HOSTS = {'arxiv.org', 'api.github.com', 'hn.algolia.com', 'hf-mirror.com', 'api.openalex.org',
+HF_MIRROR = 'hf-mirror.com'
+HOSTS = {'arxiv.org', 'api.github.com', HF_MIRROR, 'api.openalex.org',
          'huggingface.co', *BLOG_HOSTS}
 PAPER = re.compile(r'\d{4}\.\d{4,5}')
 REPO = re.compile(r'[A-Za-z0-9][-A-Za-z0-9]{0,38}/[A-Za-z0-9_.-]{1,100}')
@@ -218,7 +223,9 @@ _GH_FAMOUS_CLONES = {
 def keep_repository(repo):
     """Apply the same spam, shell and copy filters to the sample and the live GitHub API."""
     name = (repo.get('full_name') or repo.get('key') or repo.get('title') or '').lower()
-    if not REPO.fullmatch(name) or repo.get('archived') or repo.get('fork') or repo.get('private'):
+    if (not REPO.fullmatch(name) or name.split('/')[1] in ('.', '..')
+            or repo.get('visibility', 'public') != 'public'
+            or any(repo.get(k) for k in ('archived', 'fork', 'private', 'disabled', 'mirror_url'))):
         return False
     desc = repo.get('description') or repo.get('abstract') or ''
     readme = (repo.get('readme') or repo.get('text') or '').strip()
@@ -246,10 +253,10 @@ def keep_repository(repo):
 
 TECH = re.compile(r'\b(?:ai|ml|llms?|vlms?|gpt|cuda|openai|deepmind|pytorch|transformer|inference|'
                   r'quantization|dataset|diffusion|benchmark|deep learning|machine learning|generative|'
-                  r'genai|chatgpt|gemini|open.weight|embeddings?|neural|multimodal)\b|人工智能|大模型', re.I)
+                  r'genai|chatgpt|gemini|open.weight|embeddings?|neural|multimodal|models?|training)\b|人工智能|大模型', re.I)
 COMPANY = re.compile(r'new office|opening an |office in |board of directors|fundraising|financial services|'
                      r'finance app|tips and prompts|what artists taught us|what should companies invest|'
-                     r'washington fight|future shock|lobbying|valuation|series [abc]\b|raises \$|\bipo\b|lawsuit|'
+                     r'washington fight|future shock|lobbying|\bvaluations?\b|series [abc]\b|raises \$|\bipo\b|lawsuit|'
                      r'sues |antitrust|acquisition|partnership with|advertising|上市|融资|估值|高管|财报|商业合作', re.I)
 RESEARCH = re.compile(r'open[ -](?:source|weight)|benchmark|paper|arxiv|embedding|inference|robot|simulation|'
                       r'world model|physicist|biomedicine|safety case|attractor|开源|论文|推理|具身|仿真', re.I)
@@ -263,9 +270,8 @@ def keep_news(title, summary, source):
     text = title+' '+summary
     if re.search(r'christmas carol|brass band|spacewalk|grug brained|datasette plugin|fiction books|sports', text, re.I):
         return False
-    if RESEARCH.search(text):
-        return True
-    return not COMPANY.search(text) and bool(TECH.search(text) or MODELS.search(text) or _tags(text, False))
+    return not COMPANY.search(text) and bool(RESEARCH.search(text) or TECH.search(text)
+                                             or MODELS.search(text) or _tags(text, False))
 
 
 def repositories(raw, now, previous):
@@ -276,48 +282,71 @@ def repositories(raw, now, previous):
     for repo in payload['items']:
         name, stars = repo.get('full_name'), repo.get('stargazers_count')
         created = _stamp(repo.get('created_at'))
-        if (not REPO.fullmatch(name or '') or type(stars) is not int or not created or repo.get('fork')
-                or repo.get('archived') or repo.get('private') or created > now):
+        if (not REPO.fullmatch(name or '') or type(stars) is not int or stars < 0 or not created
+                or created > now or not keep_repository(repo)):
             continue
         key = name.lower()
         observations[key] = [int(now.timestamp()), stars]
         old = previous.get(key)
-        if old and 3600 <= now.timestamp() - old[0] <= 14*86400:
-            rate, basis = (stars - old[1]) * 86400 / (now.timestamp() - old[0]), 'observed'
+        age = (now - created).total_seconds()
+        if old and created.timestamp() <= old[0]:
+            seconds, gain = now.timestamp() - old[0], stars - old[1]
+            if not 3600 <= seconds <= 14*86400:
+                continue  # A second search within the hour isn't a new discovery.
+            rate, basis = gain * 86400 / seconds, 'observed'
+            comment = f'两次观测相隔 {seconds:.0f} 秒，净增 {gain} 星，折合日均 {rate:.2f} 星。'
+        elif age <= 14*86400:
+            rate, basis = stars / max(1, age / 86400), 'since_creation'
+            comment = (f'创建以来日均 {rate:.2f} 星。' if age >= 86400
+                       else f'创建不足一天，按一天估算为 {rate:.2f} 星。')
         else:
-            rate, basis = stars / max(1, (now - created).total_seconds() / 86400), 'since_creation'
-        if rate <= 0 or not keep_repository(repo):
+            continue  # Keep a baseline, never infer a spike from an older project's total.
+        if rate <= 0:
             continue
         rows.append(dict(kind='github', title=name, abstract=repo.get('description') or '',
-                         url='https://github.com/' + name, source='GitHub', tags=repo.get('topics') or [],
+                         url='https://github.com/' + name, source='GitHub', tags=repo.get('topics') or [], comment=comment,
                          published_at=created.isoformat(), stars=stars, stars_per_day=rate, growth_basis=basis,
                          license=(repo.get('license') or {}).get('spdx_id') or ''))
     rows.sort(key=lambda r: (-r['stars_per_day'], -r['stars'], r['title']))
     return rows, observations
 
 
-def releases(raw, source, now):
-    """Fixed publisher accounts only. Ignore third-party mirrors, disabled cards and stale releases."""
+def releases(raw, source, now, catalogue=None):
+    """Creation is not release. A pre-uploaded card can appear in the public list days later."""
     organization, kind = RELEASES[source]
     items = json.loads(raw)
     if not isinstance(items,list):
         raise ValueError('invalid catalogue')
     prefix = 'datasets/' if kind=='datasets' else ''
-    rows = []
+    rows, visible = [], []
+    last = _stamp(catalogue.get('at')) if catalogue else None
+    baseline = catalogue['visible'] if last and now-timedelta(days=3) <= last < now else None
     for entry in items:
         if not isinstance(entry,dict) or entry.get('private') or entry.get('disabled'):
             continue
         name = entry.get('id')
         stamp = _stamp(entry.get('createdAt'))
         if (not isinstance(name,str) or not REPO.fullmatch(name)
+                or entry.get('author', organization) != organization
                 or not name.startswith(organization+'/') or name.split('/')[1] in ('.','..')
-                or not stamp or not now-timedelta(days=3)<=stamp<=now):
+                or not stamp or stamp>now):
+            continue
+        visible.append(name)
+        recent = stamp >= now-timedelta(days=3)
+        if not recent and (baseline is None or name in baseline or stamp < now-timedelta(days=14)):
             continue
         what = 'Dataset' if prefix else 'Model'
         tags = [t for t in (entry.get('tags') or [])[:8] if isinstance(t,str)]
-        rows.append(dict(kind='news',title=f'{what} release by {organization}: '+name.split('/')[1],
-                         abstract=', '.join(tags),url='https://huggingface.co/'+prefix+name,
-                         source=source,published_at=stamp.isoformat(),tags=['数据集发布' if prefix else '模型发布']))
+        rows.append(dict(kind='news', title=f'{what} card for {name}',
+                         abstract=', '.join(tags), url='https://huggingface.co/'+prefix+name,
+                         source=source, published_at=None, tags=['数据集卡' if prefix else '模型卡']))
+        if not recent:
+            rows[-1]['signals'] = '近期首次在公开目录中看到，不代表刚刚发布。'
+    if catalogue is not None:
+        catalogue.clear()
+        # A full page might hide an older card. Do not treat absence there as evidence.
+        if visible and len(visible) == len(items) < 32:
+            catalogue.update(at=now.isoformat(), visible=visible)
     return rows
 
 
@@ -326,10 +355,17 @@ def news(raw, source, now):
     rows = []
 
     def add(title, abstract, url, at, extra=None):
+        if source == 'Hugging Face' and url and url.startswith(f'https://{HF_MIRROR}/blog/'):
+            url = 'https://huggingface.co' + url.removeprefix(f'https://{HF_MIRROR}')
         stamp, url = _stamp(at), public_url(url)
         title = as_text(title or '', 260)
         if not title or not url or not stamp or not floor <= stamp <= now:
             return
+        if source in BLOGS:
+            parts = urlsplit(url)
+            if (parts.hostname != BLOGS[source][0] or not parts.path.strip('/')
+                    or (source == 'Hugging Face' and not parts.path.startswith('/blog/'))):
+                return
         summary = as_text(abstract or '', 1200)
         if not keep_news(title, summary, source):
             return
@@ -363,6 +399,8 @@ def news(raw, source, now):
             # The article may be an official release, but the aggregator thread is not a source link.
             add(hit.get('title'), hit.get('story_text'), hit.get('url'), hit.get('created_at'))
     else:
+        if source not in BLOGS:
+            raise ValueError('unknown news source')
         if b'\0' in raw or re.search(br'<!DOCTYPE|<!ENTITY', raw, re.I):
             raise ValueError('unexpected XML declarations')
         doc = ElementTree.fromstring(raw)
@@ -373,11 +411,21 @@ def news(raw, source, now):
         for item in doc.iter():
             if item.tag not in ('item', 'entry'):
                 continue
-            link = item.find('link')
-            if link is not None:
-                add(item.findtext('title'), item.findtext('description') or item.findtext('summary'),
-                    link.get('href') or link.text, item.findtext('pubDate') or item.findtext('published')
+            # Atom can put a self link or an enclosure before the article. RSS uses link text.
+            for link in item.findall('link'):
+                mime = link.get('type', 'text/html').split(';')[0].strip().lower()
+                if link.get('rel', 'alternate') != 'alternate' or mime not in ('text/html', 'application/xhtml+xml'):
+                    continue
+                href = (link.get('href') or link.text or '').strip()
+                if href.startswith('/') and not href.startswith('//'):
+                    href = 'https://' + BLOGS[source][0] + href
+                before = len(rows)
+                add(item.findtext('title'), item.findtext('description') or item.findtext('summary')
+                    or item.findtext('encoded') or item.findtext('content'), href,
+                    item.findtext('pubDate') or item.findtext('published') or item.findtext('date')
                     or item.findtext('updated'))
+                if len(rows) > before:
+                    break
     rows.sort(key=lambda r: r['published_at'], reverse=True)
     return rows
 
@@ -386,39 +434,84 @@ class MissingHTML(OSError):
     """Only a confirmed article 404 permits a bounded PDF read on the mini."""
 
 
+class _OfficialListing(OSError):
+    """The mirror redirects to exactly the same public path on the official site."""
+
+
 class Backoff(OSError):
     """Don't hold up other sources while one origin is rate limited."""
+
+
+class LocalWait(Backoff):
+    """This call did not reach the origin. Wait for the shared slot."""
+
+
+class _SearchLimit(Backoff):
+    """GitHub supplied neither an explicit pause nor an exhausted search quota reset."""
+
+
+def _limited(reply, search):
+    retry = (reply.getheader('Retry-After') or '').strip()
+    delay = None
+    if re.fullmatch(r'[0-9]{1,10}', retry):
+        delay = int(retry)
+    elif retry and (stamp := _stamp(retry)):
+        delay = stamp.timestamp() - time.time()
+    if not search:
+        return Backoff(max(60, delay if delay is not None else 600))
+    if delay is not None:
+        return Backoff(max(1, math.ceil(delay)))
+    reset = (reply.getheader('X-RateLimit-Reset') or '').strip()
+    if (reply.getheader('X-RateLimit-Remaining') or '').strip() == '0' and re.fullmatch(r'[0-9]{1,10}', reset):
+        return Backoff(max(1, math.ceil(int(reset) - time.time())))
+    return _SearchLimit(60)
 
 
 def _get(host, path, limit):
     if host not in HOSTS or not path.startswith('/') or path.startswith('//'):
         raise ValueError('unknown feed')
-    headers = {'User-Agent': 'MissionDaily/1.0', 'Accept-Encoding': 'identity'}
+    headers = {'User-Agent': 'MissionDaily/1.0', 'Accept-Encoding': 'gzip, identity'}
     if host == 'api.github.com' and path.endswith('/readme'):
         headers['Accept'] = 'application/vnd.github.raw+json'
     connection = http.client.HTTPSConnection(host, timeout=8)
     try:
         connection.request('GET', path, headers=headers)
         reply = connection.getresponse()
+        if (host == HF_MIRROR and reply.status in (301,302,307,308)
+                and reply.getheader('Location') == 'https://huggingface.co'+path):
+            raise _OfficialListing()
         if reply.status==404 and host=='arxiv.org' and path.startswith('/html/'):
             raise MissingHTML()
         if reply.status in (403, 429, 503):
-            retry = reply.getheader('Retry-After') or ''
-            stamp = _stamp(retry)
-            pause = int(retry) if retry.isdigit() and len(retry) < 10 else stamp.timestamp() - time.time() if stamp else 600
-            raise Backoff(max(60, pause))
-        if reply.status != 200 or reply.getheader('Content-Encoding', 'identity') != 'identity':
+            raise _limited(reply, host == 'api.github.com' and path.startswith('/search/'))
+        encoding = reply.getheader('Content-Encoding', 'identity').strip().lower()
+        if reply.status != 200 or encoding not in ('identity', 'gzip'):
             raise OSError('source unavailable')
-        body = bytearray()
+        decoder = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == 'gzip' else None
+        body, received = bytearray(), 0
         started = time.monotonic()
         while chunk := reply.read1(65536):
+            received += len(chunk)
+            if received > limit:
+                raise OSError('source budget exceeded')
+            if decoder:
+                # A single small chunk may expand beyond the entire budget. Never inflate it first.
+                chunk = decoder.decompress(chunk, limit - len(body) + 1)
+                if decoder.unused_data or decoder.unconsumed_tail:
+                    raise OSError('invalid or oversized gzip response')
             body.extend(chunk)
             # Allow for a shared 5 Mbit/s link at one quarter throughput. Only bytes
             # received buy time. Keep a hard ceiling even for the mini's larger PDFs.
-            budget = min(90, 15 + len(body) / 156_250)
-            if len(body) > limit or time.monotonic() - started > budget:
+            budget = min(90, 15 + received / 156_250)
+            if len(body) > limit:
                 raise OSError('source budget exceeded')
+            if time.monotonic() - started > budget:
+                raise TimeoutError('source transfer timeout')
+        if decoder and not decoder.eof:
+            raise OSError('incomplete gzip response')
         return bytes(body)
+    except zlib.error as exc:
+        raise OSError('invalid gzip response') from exc
     finally:
         connection.close()
 
@@ -435,8 +528,9 @@ def record(db, name, values):
 class Collector:
     def __init__(self, path, get=_get):
         self.path, self.get = path, get
+        self._recent = {}
 
-    def _read(self, host, path, limit=2_000_000):
+    def _read(self, host, path, limit=2_000_000, *, with_root=False):
         # Both listings and articles use the same persistent clock, even after a worker restart.
         search = host == 'api.github.com' and path.startswith('/search/')
         github = host == 'api.github.com' and not search
@@ -446,25 +540,40 @@ class Collector:
                 now = time.time()
                 slot = previous(db, host)
                 wait = slot.get('after', 0) - now
-                history = [t for t in slot.get('reads', []) if t > now - 3600]
-                if github and len(history) >= 55:
-                    raise Backoff(history[0] + 3600 - now)
+                history = [t for t in slot.get('reads', []) if t + 3600 > now]
+                if github:
+                    # Check room for both files before starting a pair. Charge only actual reads.
+                    excess = len(history) + (2 if with_root else 1) - 55
+                    if excess > 0:
+                        wait = max(wait, history[excess - 1] + 3600 - now)
                 if wait <= 0:
                     if github:
                         history.append(now)
-                    record(db, host, dict(after=now + gap, reads=history))
+                    # A successful search clears its streak. Local waits and other APIs do not.
+                    if search:
+                        last_delay = slot.pop('search_delay', 0)
+                    slot.update(after=now + gap, reads=history)
+                    record(db, host, slot)
                     break
             if wait > 7:
-                raise Backoff(wait)
+                raise LocalWait(wait)
             time.sleep(wait)
         try:
             return self.get(host, path, limit)
+        except _OfficialListing:
+            if host != HF_MIRROR or path.startswith('/api/daily_papers?'):
+                raise
+            # Rebuild the request locally. Do not follow an arbitrary Location.
+            return self._read('huggingface.co', path, limit)
         except Backoff as exc:
             with connect(self.path, write=True) as db:
                 slot = previous(db, host)
-                slot['after'] = max(slot['after'], time.time() + exc.args[0])
+                delay = exc.args[0]
+                if search and isinstance(exc, _SearchLimit):
+                    delay = slot['search_delay'] = min(3600, max(delay, 2 * last_delay))
+                slot['after'] = max(slot['after'], time.time() + delay)
                 record(db, host, slot)
-            raise
+            raise Backoff(delay) from exc
 
     def read(self, kind, key):
         try:
@@ -482,7 +591,13 @@ class Collector:
     def evidence(self, item):
         from .daily_evidence import Evidence
         from .daily_digest import POLICY
-        reader = Evidence(POLICY, get=self._read)
+
+        def read(host, path, limit):
+            if host == 'api.github.com' and path.endswith('/readme'):
+                return self._read(host, path, limit, with_root=True)
+            return self._read(host, path, limit)
+
+        reader = Evidence(POLICY, get=read)
         if item['kind']=='paper':
             reader.fulltext(item)
         else:
@@ -500,27 +615,52 @@ class Collector:
         return rows, cursor
 
     def projects(self, topic, now, stars):
-        if topic not in TOPICS:
+        if topic not in GITHUB_FEEDS:
             raise ValueError('unknown topic')
         start = (now - timedelta(days=14)).date().isoformat()
-        q = f'topic:{topic} created:>={start} archived:false fork:false stars:>=3'
+        scope = '' if topic == 'all' else f'topic:{topic} '
+        q = f'{scope}created:>={start} archived:false fork:false stars:>=3'
         params = urlencode(dict(q=q, sort='stars', order='desc', per_page=100))
-        data = self._read('api.github.com', '/search/repositories?' + params)
-        rows, observations = repositories(data, now, stars)
+        # Don't spend the next search slot repeating a completed half of this topic.
+        cached = self._recent.get(topic)
+        if cached is None or cached[0] != start:
+            data = self._read('api.github.com', '/search/repositories?' + params)
+            self._recent[topic] = start, *repositories(data, now, stars)
+        _, rows, observations = self._recent[topic]
         # The second search catches existing projects taking off. Old totals alone are never a signal.
-        active = f'topic:{topic} created:<{start} pushed:>={start} archived:false fork:false stars:>=3'
-        params = urlencode(dict(q=active, sort='stars', order='desc', per_page=100))
+        active = f'{scope}created:<{start} pushed:>={start} archived:false fork:false stars:>=3'
+        # Sample recently updated projects outside the lifetime star leaders.
+        order = 'updated' if topic == 'all' else 'stars'
+        params = urlencode(dict(q=active, sort=order, order='desc', per_page=100))
         older, seen = repositories(self._read('api.github.com','/search/repositories?'+params),now,stars)
+        self._recent.pop(topic)
         observations.update(seen)
-        fast = {r['title'].lower():r for r in rows+older if r['stars_per_day']>=5 and (
-            r['growth_basis']=='observed' or _stamp(r['published_at']).date().isoformat()>=start)}
+        if topic == 'all':
+            # Keep the full sample for future comparisons, but read at most eight
+            # README/root pairs per lane. Estimates can only fill new-project slots.
+            selected = {}
+            for old, group in ((False, rows), (True, older)):
+                limit = len(selected) + 8
+                for r in sorted(group, key=lambda r: (r['growth_basis'] != 'observed',
+                                                       -r['stars_per_day'], r['title'].lower())):
+                    if r['stars_per_day'] < 5 or (r['published_at'][:10] < start) != old:
+                        continue
+                    if old and r['growth_basis'] != 'observed':
+                        continue
+                    selected.setdefault(r['title'].lower(), r)
+                    if len(selected) == limit:
+                        break
+            return list(selected.values()), observations
+        fast = {r['title'].lower():r for r in rows+older if r['stars_per_day']>=5}
         return sorted(fast.values(),key=lambda r:-r['stars_per_day']), observations
 
-    def headlines(self, source, now):
+    def headlines(self, source, now, *, catalogue=None):
+        if source not in NEWS:
+            raise ValueError('unknown news source')
         if source in RELEASES:
             publisher, kind = RELEASES[source]
             params = urlencode(dict(author=publisher,sort='createdAt',direction=-1,limit=32))
-            return releases(self._read('huggingface.co',f'/api/{kind}?'+params),source,now)
+            return releases(self._read(HF_MIRROR,f'/api/{kind}?'+params),source,now,catalogue)
         if source == 'HF Papers' or source.startswith('HF-'):
             offset = 0 if source=='HF Papers' else int(source[3:])
             when = (now-timedelta(days=offset)).date()
@@ -530,15 +670,11 @@ class Collector:
             except Backoff:
                 raise
             except OSError:
-                data = self._read('hf-mirror.com',path,4_000_000)
+                data = self._read(HF_MIRROR,path,4_000_000)
             candidates = news(data,'HF Papers',now)
             return [dict(r,kind='paper',recent=True,tags=_tags(r['title']+' '+r['abstract'],False))
                     for r in candidates if r['hf_upvotes']>=10 or r['code_urls'] or r['has_project_page']]
-        elif source == 'Hacker News':
-            floor = int(now.timestamp()) - 72 * 3600
-            params = urlencode(dict(query='AI', tags='story', numericFilters=f'created_at_i>{floor},points>=20',
-                                    hitsPerPage=40))
-            host, path = 'hn.algolia.com', '/api/v1/search?' + params
-        else:
-            host, path = BLOGS[source]
+        host, path = BLOGS[source]
+        if host == 'huggingface.co':
+            host = HF_MIRROR
         return news(self._read(host, path, 4_000_000), source, now)

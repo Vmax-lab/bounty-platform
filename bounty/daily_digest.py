@@ -3,7 +3,7 @@ import json
 import math
 from pathlib import Path
 
-from . import daily, daily_links
+from . import daily, daily_figures, daily_links
 from .daily_copy import _grounded, _normal, _numbers, _text
 
 QUALITY = Path(__file__).with_name('daily-quality.json')
@@ -16,6 +16,7 @@ RUBRIC = {
     'news': ('研究影响', '新信息', '一手证据', '可信度', '行动价值'),
 }
 LEAD = ('one', '一句话', 40)
+FACT_CELLS = frozenset(('one', 'what'))
 CELLS = {
     'paper': (LEAD, ('why', '为什么选它', 60), ('problem', '卡在哪', 80), ('limits', '别全信', 80),
               ('use', '对我们有什么用', 60), ('access', '权重与数据', 60)),
@@ -112,6 +113,22 @@ def check_review(row, raw):
     return reviews, omitted, source, numbers
 
 
+def illustrations(row, choices):
+    """A caption is optional. Bad captions cannot reject a verified paper or supply links."""
+    selected = []
+    originals = {f['label']: f for f in daily_figures.verified(row.get('url'), row.get('figures'))}
+    for choice in choices[:2] if isinstance(choices, list) else ():
+        try:
+            original = originals[choice['label']]
+            caption = _text(choice['caption'], 90, chinese=True)
+            _grounded(caption, _numbers(original['caption']))
+        except (TypeError, KeyError, ValueError):
+            continue
+        selected.append(dict(original,caption=caption))
+        del originals[choice['label']]
+    return selected
+
+
 def assess(row, raw, policy, *, verdict=None, named=False):
     """The last comparison decides. Old sample replays without a verdict keep the original threshold."""
     kind = row['kind']
@@ -143,6 +160,8 @@ def assess(row, raw, policy, *, verdict=None, named=False):
     cells = []
     for key, label, size in CELLS[kind]:
         item = raw['cells'][key]
+        if named and key in FACT_CELLS and item['basis'] not in ('claim','experiment'):
+            raise ValueError('一句话和资讯事实都要有本条原文短引支持。')
         try:
             text = _sentence(item['text'], size, numbers)
             quote = _quote(item['quote'], source)
@@ -154,6 +173,8 @@ def assess(row, raw, policy, *, verdict=None, named=False):
         except ValueError:
             if key in ('one', 'why'):
                 raise ValueError('一句话或入选理由需缩短并核准引文数字。') from None
+            if named and key in ('problem', 'what'):
+                raise ValueError('请核准论文的问题背景或资讯事实，缩短并保留原文证据。') from None
             omitted += 1
             basis, text, quote = 'uncertain', '未能核实。', ''
         cells.append(dict(key=key, label=label, text=text, basis=basis, quote=quote))
@@ -186,6 +207,8 @@ def assess(row, raw, policy, *, verdict=None, named=False):
         except ValueError:
             note, omitted = '对比组名称、数值或引文未能核实，已去掉。', omitted+1
     brief = dict(kind=kind, cells=cells, flow=flow, chart=chart, chart_note=note, links=links(row), omitted=omitted)
+    if kind == 'paper' and row.get('figures'):
+        brief['figures'] = illustrations(row, raw.get('figures'))
     return dict(audit, title_zh=title, tags=list(dict.fromkeys(tags)), summary=cells[0]['text'],
                 brief=brief, reason=cells[1]['text'])
 

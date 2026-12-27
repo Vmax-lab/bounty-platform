@@ -253,7 +253,7 @@ class DailyPage(unittest.TestCase):
 
     def test_archive_goes_by_month(self):
         counts = dict(paper=2, github=0, news=1)
-        issues = [dict(day=day, state='published', paper_state=papers, counts=counts if papers == 'ready' else dict(counts, paper=0), lead=lead)
+        issues = [dict(day=day, state='published', paper_state=papers, counts=counts if papers == 'ready' else dict(counts, paper=0, news=0), lead=lead)
                   for day, papers, lead in (('2027-01-02', 'ready', '头条'), ('2026-12-31', 'none', ''), ('2026-12-30', 'ready', '另一条'))]
         page = self.look('daily_archive', dict(q='', kind='', tag='', saved=False, page=1, pages=1, total=3, issues=issues, entries=[]))
         self.assertEqual(re.findall(r'<h2><b class="num">(\d+)</b>月', page), ['1', '12'])

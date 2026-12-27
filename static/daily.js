@@ -58,13 +58,18 @@
     box.querySelector('[data-look]').hidden = !again;
     for (const el of box.querySelectorAll('.dl-ripple')) el.hidden = Boolean(text);   // 不知道写到哪了，就不再装作在动
   };
-  // 状态变了就把服务器画好的这一块换上来，页面别处不动
+  // 精读正文和页首入口取自同一次响应，保留读者在简读里的操作。
   async function swap() {
     try {
       const reply = await fetch(location.href, {credentials: 'same-origin', cache: 'no-store'});
-      const next = reply.ok && new DOMParser().parseFromString(await reply.text(), 'text/html').querySelector('[data-body]');
+      if (!reply.ok) throw 0;
+      const page = new DOMParser().parseFromString(await reply.text(), 'text/html');
+      const next = page.querySelector('[data-body]');
       if (!next) throw 0;
       body().replaceWith(next);
+      const jump = page.querySelector('.dl-jump');
+      read.querySelector('.dl-jump')?.remove();
+      if (jump) read.querySelector('.dl-src').append(jump);
       window.dailyPlot?.show(next);
       [...next.children].slice(0, 6).forEach((el, i) => play(el, [{opacity: 0, transform: 'translateY(12px)'}, {opacity: 1, transform: 'none'}], {duration: 300, delay: i * 40, easing: B, fill: 'backwards'}));
       wire();

@@ -10,8 +10,6 @@ from mission_daily_schema import STRING, array, enum, obj, strict
 
 RULES = Path(__file__).with_name('bounty')/'daily-selection.json'
 POLICY = json.loads(RULES.read_text(encoding='utf8'))
-CHANGES = ('换基线','换训练方法','换数据来源','推翻常见看法','立即可用的数据或工具','无')
-EVIDENCE = ('真机','多场景','强基线','无')
 
 
 def shuffled(root, ids, previous, seed):
@@ -29,24 +27,48 @@ def shuffled(root, ids, previous, seed):
 
 
 def vote(pool, budget, folder, rows, policy):
+    # The schema, instructions and checks use the same vocabulary. A batch can mix all three kinds.
+    rules = policy['kinds']
+    kinds = {r['id']:r['kind'] for r in rows}
+    if not set(kinds.values()) <= rules.keys():
+        raise ValueError('候选类别不明。')
+    changes = {'无':None}
+    proofs = {'无':None}
+    options = []
+    for kind, rule in rules.items():
+        if kind not in kinds.values():
+            continue
+        changes.update(dict.fromkeys(rule['change']))
+        proofs.update(dict.fromkeys(rule['proof']))
+        options.append(f"{kind} 的 change 可选{'、'.join(rule['change'])}，proof 可选{'、'.join(rule['proof'])}。")
     prompt = '\n'.join((SECURE,policy['selection'],policy['change'],policy['evidence'],
+        *options,
         '以下为一部分随机顺序的匿名候选。逐篇独立审视后按推荐程度降序列出全部 id，每个出现一次。'
-        'change 是对同行的实际改变，proof 是支持这一改变的最强证据，undermined 表示疑点能推翻主结论。'
-        '不知道是否有足够支持就选无。defect 只标有证据的硬伤。每个 id 都给理由。'))
-    item = obj(id={'type':'integer'},grade=enum(*LEVELS),change=enum(*CHANGES),proof=enum(*EVIDENCE),
+        'change 写价值，proof 写支持它的最强证据。两项都只能选本类选项或无，拿不准填无。'
+        'undermined 表示疑点能推翻主结论。defect 只标有证据的硬伤。每个 id 都给理由。'))
+    item = obj(id={'type':'integer'},grade=enum(*LEVELS),change=enum(*changes),proof=enum(*proofs),
                undermined={'type':'boolean'},defect=enum(*DEFECTS),reason=STRING)
     schema = strict('selection',obj(items=array(item,len(rows),len(rows))))
     raw = request(pool,budget,folder,'vote',prompt,schema,rows,1200+len(rows)*175)
     pending, votes = {r['id'] for r in rows}, {}
     for i,r in enumerate(raw['items']):
         n = r['id']
-        if (type(n) is not int or n not in pending or r['grade'] not in LEVELS or r['change'] not in CHANGES
-                or r['proof'] not in EVIDENCE or r['defect'] not in DEFECTS or type(r['undermined']) is not bool):
+        if (type(n) is not int or n not in pending or r['grade'] not in LEVELS or r['change'] not in changes
+                or r['proof'] not in proofs or r['defect'] not in DEFECTS or type(r['undermined']) is not bool):
             raise ValueError('比较结果不完整。')
         pending.remove(n)
-        passes = (r['change']!='无' and r['proof']!='无' and not r['undermined']
-                  and r['defect']=='无' and r['grade'] in LEVELS[2:])
-        votes[n] = dict(r,passes=passes,position=(i+1)/len(rows),reason=_text(r['reason'],160,chinese=True))
+        rule = rules[kinds[n]]
+        wrong_kind = any(r[key]!='无' and r[key] not in rule[key] for key in ('change','proof'))
+        supported = not wrong_kind and '无' not in (r['change'],r['proof'])
+        recommended = r['defect']=='无' and r['grade'] in LEVELS[2:]
+        passes = supported and not r['undermined'] and recommended
+        # Don't validate discarded prose. A bad reason on this invalid ballot must
+        # not strand other candidates sharing the same paid response.
+        if wrong_kind or (not supported and recommended):
+            reason = '没有给出本栏可核实的入选依据。'
+        else:
+            reason = _text(r['reason'],160,chinese=True)
+        votes[n] = dict(r,passes=passes,position=(i+1)/len(rows),reason=reason)
     if pending:
         raise ValueError('比较结果缺少条目。')
     return votes
