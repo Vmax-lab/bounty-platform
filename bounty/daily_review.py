@@ -310,19 +310,21 @@ def checked(row, phase, value, position):
     return changes
 
 
-def group(db, records, turn, release, now):
-    """A partial or mixed edition must not replace a complete relative ranking."""
+def group(db, records, phase, turn, release, now):
+    """Validate the entire lease before advancing or releasing any of its rows."""
     from .service import InvalidAction
     ids = [v if release else v.get('id') if isinstance(v,dict) else None for v in records]
     if any(type(n) is not int or not 0<n<2**63 for n in ids):
-        raise InvalidAction('终审条目编号不对。')
-    active = [r[0] for r in db.execute("""SELECT id FROM daily_items WHERE stage='decide' AND turn=?
+        raise InvalidAction('审稿条目编号不对。')
+    # Unlike final votes, simultaneous comparisons may share a day and turn.
+    scope = 'day' if phase == 'decide' else "json_extract(assessment,'$.comparison_batch')"
+    active = [r[0] for r in db.execute(f"""SELECT id FROM daily_items WHERE stage=? AND turn=?
         AND brief_state='writing' AND due>? AND json_extract(assessment,'$.hold') IS NULL
-        AND day=(SELECT day FROM daily_items WHERE id=?)""",(turn,now,ids[0]))]
+        AND {scope}=(SELECT {scope} FROM daily_items WHERE id=?)""",(phase,turn,now,ids[0]))]
     if not active:
         return False
     if sorted(ids)!=sorted(active):
-        raise InvalidAction('请一次交回同一期待比较的全部条目。')
+        raise InvalidAction('请一次交回本批待比较的全部条目。')
     return True
 
 
@@ -351,7 +353,10 @@ def park(db, where, args, cohort, now):
 
 def finish(db, data, records, release, now, retry, update):
     from .service import InvalidAction
-    if data['phase']=='decide' and not group(db,records,data['turn'],release,now):
+    phase = data['phase']
+    whole = phase == 'decide' or (not release and phase in COMPARISONS
+                                  and any(isinstance(v,dict) and 'budget' in v for v in records))
+    if whole and not group(db,records,phase,data['turn'],release,now):
         return dict(accepted=[])
     accepted, seen, days = [], set(), set()
     for pos,v in enumerate(records,1):
@@ -364,20 +369,19 @@ def finish(db, data, records, release, now, retry, update):
                              (n,data['phase'],data['turn'],now)).fetchone()
         if not row:
             continue
-        if not release and data['phase'] in COMPARISONS and v.get('missing_decision') is True:
+        if not release and whole and 'budget' in v:
+            # A budget shortfall is neither a decision nor a paid hold.
+            if v['budget'] not in ('issue','key') or any(k in v for k in ('grade','hold','retry','missing_decision')):
+                raise InvalidAction('请核对审稿分组的预算状态。')
+            retry(db, row, 'brief', now, budget=v['budget'])
+            days.add(row['day'])
+            continue
+        if not release and phase in COMPARISONS and v.get('missing_decision') is True:
             # A smaller new lease would have a different paid identity. Keep the
             # omitted item out of automatic retries and visible to the operator.
             info = dict(json.loads(row['assessment']),hold=n,missing_decision=True,
                         reason='两次比较后仍缺有效判断，请核对原回包。')
             update(db,n,dict(brief_state='queued',turn=row['turn']+1,due=0,assessment=daily.encode(info)))
-            continue
-        if not release and data['phase'] == 'decide' and 'budget' in v:
-            # group() already checked the entire lease. Release only the unfunded
-            # group in this transaction, without counting its rows as decisions.
-            if v['budget'] not in ('issue', 'key') or any(k in v for k in ('grade','hold','retry')):
-                raise InvalidAction('请核对终审分组的预算状态。')
-            retry(db, row, 'brief', now, budget=v['budget'])
-            days.add(row['day'])
             continue
         if not release and data['phase'] == 'decide' and ('hold' in v or 'retry' in v):
             # group() checked the whole lease. Preserve group membership for checkpoint replay.

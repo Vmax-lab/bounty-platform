@@ -6,7 +6,7 @@ from bounty.daily_copy import _text
 from bounty.daily_digest import BASIS, QUALITY, CELLS, DEFECTS, FACT_CELLS, LEVELS, RUBRIC, assess, examine
 from bounty.daily_text import excerpt
 from mission_daily_paper import write_json
-from mission_daily_pool import PaidStep, encode, for_reply
+from mission_daily_pool import Budget, PaidStep, encode, for_reply
 from mission_daily_schema import NUMBER, STRING, array, enum, obj, strict
 
 PUBLIC = ('id','kind','title','abstract','stars','stars_per_day','growth_basis','license','comment','hf_upvotes',
@@ -127,6 +127,12 @@ def compare(pool, rows, budget, root, policy, *, coarse=False, checkpoints=None,
                         continue
                     result.append(dict(id=n,grade=item['grade'],reason=reason))
                     pending.pop(n)
+        except Budget as exc:
+            if attempt != 2 or not (checkpoints and result) or str(exc) not in ('issue','key'):
+                raise
+            # Send one complete lease. Only verified decisions belong in the
+            # checkpoint: an unpaid correction may fit after a lost reply.
+            return result + [dict(id=n,budget=str(exc)) for n in pending]
         except PaidStep as exc:
             if not (checkpoints and result and on_hold):
                 raise
