@@ -1,10 +1,13 @@
 """Local editor tests use a private temporary pool of invented credentials and a fake API."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from io import StringIO
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -247,6 +250,103 @@ class Review(unittest.TestCase):
                 pool.call('pro',payload,issue='issue',demand=today,paper='one')
             pool.call('pro',payload,issue='issue',demand='next',paper='next/one')
         self.assertEqual([row[0] for row in self.sent],['fake-next','fake-first'])
+
+    def test_legacy_spend_and_holds_survive_renamed_and_extra_keys(self):
+        self.profile['keys'].append(dict(name='extra',key='synthetic-extra'))
+        self.args.pool.write_text(json.dumps(self.profile))
+        rates = json.loads(PRICES.read_bytes())
+        rates['limits_usd'].pop('day',None)
+        prices = self.args.pool.parent/'old-prices'
+        prices.write_text(json.dumps(rates))
+        with contextlib.closing(Pool(self.args.pool,prices,transport=self.mock)) as pool:
+            today = day()
+            with pool.db:
+                pool.db.executemany("INSERT INTO calls(day,alias,issue,demand,cost,inputs) VALUES(?,?,?,?,?,?)",[
+                    (today,'retired','',today,amount(6),1200),
+                    (today,'b','sample/old','',amount(2),100),
+                    (today,'b','earlier','',amount(2),None)])
+            with self.assertRaisesRegex(Budget,'key'):
+                pool.call('pro',dict(max_completion_tokens=1000),issue='another',step='not-sent')
+            self.assertEqual(pool.remaining(issue='another'),0)
+            self.assertFalse(self.sent)
+            self.assertEqual(pool.db.execute("SELECT COUNT(*) FROM calls").fetchone()[0],3)
+            pool.check_step('not-sent')
+
+    def test_old_high_limits_cannot_raise_ceilings_and_lower_day_limit_wins(self):
+        rates = json.loads(PRICES.read_bytes())
+        rates['limits_usd'].update(day=50,issue=8,demand=12,paper=2,key=20,trial=10)
+        prices = self.args.pool.parent/'prices'
+        prices.write_text(json.dumps(rates))
+        with contextlib.closing(Pool(self.args.pool,prices,transport=self.mock)) as pool:
+            self.assertEqual(pool.limits, {k:amount(v) for k,v in dict(day=10,issue=4,demand=6,paper=1,key=5,trial=5).items()})
+        rates['limits_usd']['day'] = .01
+        prices.write_text(json.dumps(rates))
+        with contextlib.closing(Pool(self.args.pool,prices,transport=self.mock)) as pool:
+            with self.assertRaisesRegex(Budget,'key'):
+                pool.call('pro',dict(max_completion_tokens=1000),issue='sample/other')
+            self.assertFalse(self.sent)
+
+    def test_day_limit_includes_inflight_other_writer_and_releases_only_unused_cost(self):
+        first, second = self.pool(), self.pool()
+        payload = dict(max_completion_tokens=1000)
+        size = len(encode(dict(payload,model=first.models['pro'],store=False)))+1024
+        hold = price(first.rates,first.models['pro'],size,0,1000,0)
+        with first.db:
+            first.db.execute("INSERT INTO calls(day,alias,issue,cost) VALUES(?,?,?,?)",
+                             (day(),'former','old',amount(10)-hold))
+        def while_reserved(key,path,body):
+            with self.assertRaisesRegex(Budget,'key'):
+                second.call('fast',dict(max_completion_tokens=1),issue='trial')
+            return self.mock(key,path,body)
+        first.transport = while_reserved
+        first.call('pro',payload,issue='yesterday',step='paid')
+        self.assertEqual(second.remaining(issue='next'),hold-amount(.02648))
+        with self.assertRaises(PaidStep):
+            second.call('pro',payload,issue='yesterday',step='paid')
+        second.call('fast',dict(max_completion_tokens=1000),issue='trial')
+        self.assertEqual(len(self.sent),2)
+        self.assertEqual(first.db.execute("SELECT count(*) FROM warnings WHERE scope='day' AND bucket=?",
+                                         (day(),)).fetchone()[0],1)
+
+    def test_midnight_while_waiting_for_write_lock(self):
+        pool = self.pool()
+        old, new = '2026-12-27','2026-12-28'
+        for demand in (old,False):
+            with self.subTest(demand=demand):
+                locked, waiting = Event(), Event()
+                def hold_until_writer_waits():
+                    with contextlib.closing(sqlite3.connect(self.args.pool.parent/'daily-usage.sqlite3')) as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        locked.set()
+                        self.assertTrue(waiting.wait(5))
+                        clock.return_value = new
+                        db.commit()
+                pool.db.set_trace_callback(lambda sql: waiting.set() if sql=='BEGIN IMMEDIATE' else None)
+                self.addCleanup(pool.db.set_trace_callback,None)
+                with patch('mission_daily_pool.day',return_value=old) as clock, ThreadPoolExecutor(1) as workers:
+                    lock = workers.submit(hold_until_writer_waits)
+                    self.assertTrue(locked.wait(5))
+                    with self.assertRaisesRegex(Budget,'demand') if demand else contextlib.nullcontext():
+                        pool.call('pro',dict(max_completion_tokens=1000),issue=old,demand=demand)
+                    lock.result()
+                if demand:
+                    self.assertFalse(self.sent)
+        self.assertEqual(pool.db.execute('SELECT day,issue FROM calls').fetchall(),[(new,old)])
+        self.assertEqual(len(self.sent),1)
+
+    def test_paper_with_no_room_for_minimum_draft_skips_paid_search(self):
+        pool = self.pool()
+        today = day()
+        checks = Checkpoints(self.args.pool.parent,'short',pool)
+        budget = dict(issue='old',demand=today,paper=today+'/8',checkpoints=checks)
+        with pool.db:
+            pool.db.execute("INSERT INTO calls(day,alias,demand,paper,cost) VALUES(?,?,?,?,?)",
+                            (today,'a',today,budget['paper'],amount(.62)))
+        with self.assertRaisesRegex(Budget,'paper'), checks.locked():
+            compose(pool,'原文。',self.paper,budget,'old',checks.root)
+        self.assertFalse(self.sent)
+        self.assertFalse((checks.root/'search.json').exists())
+        self.assertEqual(pool.db.execute("SELECT COUNT(*) FROM paid_steps").fetchone()[0],0)
 
     def test_tight_daily_balance_after_search_stops_draft_and_preserves_search(self):
         pool = self.pool()
