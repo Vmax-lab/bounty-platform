@@ -64,7 +64,7 @@ def read(row, get=_get, extract=parse):
 
     try:
         raw = _fetch(get, '/html/'+version, HTML_LIMIT)
-        text, _ = article(raw)
+        text, _, figures = article(raw, row['html_url'])
     except MissingHTML:
         # Commit this observation first. A failed PDF transfer must not replay HTML.
         return dict(id=row['id'], html_status='missing')
@@ -76,4 +76,7 @@ def read(row, get=_get, extract=parse):
     while len(encode(body).encode()) > 120_000:
         limit //= 2
         body = excerpt(text, limit)
-    return dict(id=row['id'], html_status='ok', text=body)
+    result = dict(id=row['id'], html_status='ok', text=body)
+    if figures and len(encode(dict(result,figures=figures)).encode()) <= 127_000:
+        result['figures'] = figures
+    return result

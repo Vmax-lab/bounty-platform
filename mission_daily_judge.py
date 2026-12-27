@@ -1,6 +1,7 @@
 """The mini and the standalone issue use the same public-only comparison and grounded reviews."""
 import json
 
+from bounty import daily_figures
 from bounty.daily_copy import _text
 from bounty.daily_digest import BASIS, QUALITY, CELLS, DEFECTS, FACT_CELLS, LEVELS, RUBRIC, assess, examine
 from bounty.daily_text import excerpt
@@ -36,11 +37,12 @@ flow 用同一场景串起输入、关键操作和结果。why 给最有解释�
 chart 将本文与最强对手在同一设置、同一指标下的实测值列成 2–4 组。label 是指标名称，unit 是单位（百分比用 %，无单位写无），
 higher 表示越高越好。每行 label 照抄原文中可区分的真实方法、模型或实验组名，保留大小写和版本号。不能用甲策略、乙策略、本文、基线等代称。value 是数值，quote 逐字引用该组该值及上下文，保留百分号。没有可比数字则 rows=[]，不要造图。""",
     'github': 'one 只写一句，谁可以用这个项目把什么做成什么。不要罗列技术栈、星数和口号。why 讲值得一试的具体功能。上手、许可和局限只留在详情中。',
-    'news': 'one 用一句话讲清哪家机构做了什么。what 补充有原文短引支持的开放范围或实验结果。why 写清谁会受影响，limits 说清尚未证实的部分。不要把宣传写成事实。',
+    'news': 'one 用一句话讲清哪家机构做了什么。what 补充有原文短引支持的开放范围或实验结果。why 写清谁会受影响，limits 说清尚未证实的部分。不要把宣传写成事实。'
+            '目录收录、建卡和修改时间不能当作发布日。原文没有确切发布日期就不写今天、刚刚或具体日期。',
 }
 
 
-def review_prompt(kind, policy, *, edit=False):
+def review_prompt(kind, policy, *, edit=False, figures=()):
     cell = obj(text=STRING, basis=enum(*BASIS), quote=STRING)
     fact = obj(text=STRING, basis=enum('claim','experiment'), quote=STRING)
     schema = dict(title_zh=STRING, tags=array(STRING,1,4),
@@ -62,6 +64,11 @@ def review_prompt(kind, policy, *, edit=False):
                             '简读的格子为'+cells, '' if kind=='news' else FLOW, FOCUS[kind], GUIDE[kind],
                             '定稿已经选定，只负责编辑简读，不重新打分。稿件只是参考，所有引文逐字抄自本篇原文片段。'
                             '别把未核实公开情况写成肯定未公开。'))
+        if kind == 'paper' and figures:
+            schema['figures'] = array(obj(label=enum(*(f['label'] for f in figures)), caption=STRING),0,2)
+            prompt += ('\n从 figures 原图图注中挑不重复的零至两幅。第一幅优先解释问题或任务，第二幅展示做法或实测对照。'
+                       '照抄 label，caption 用一句不超过 80 字的中文说明读者该看哪里。只依据这幅图的原图注，'
+                       '不推测画面、颜色、数字或未说明的结论。不确定就略去。')
     return prompt, strict(('edit_' if edit else 'read_')+kind, obj(**schema))
 
 
@@ -110,9 +117,14 @@ def compare(pool, rows, budget, root, policy, *, coarse=False, checkpoints=None)
                           [signals(r) for r in pending.values()], 7600 if attempt==1 else 10400,
                           'fast' if coarse else 'standard')
             for item in raw['items']:
-                n = item['id']
-                if type(n) is int and n in pending and item['grade'] in LEVELS:
-                    reason = _text(item['reason'],160,chinese=True)
+                if not isinstance(item, dict):
+                    continue
+                n = item.get('id')
+                if type(n) is int and n in pending and item.get('grade') in LEVELS:
+                    try:
+                        reason = _text(item.get('reason'),160,chinese=True)
+                    except ValueError:
+                        continue
                     result.append(dict(id=n,grade=item['grade'],reason=reason))
                     pending.pop(n)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
@@ -124,6 +136,10 @@ def compare(pool, rows, budget, root, policy, *, coarse=False, checkpoints=None)
                 checkpoints.invalid_replay(root / 'compare-2.json' if attempt == 1 else None)
         if not pending:
             return result
+    # Only leased screening/comparison jobs have a per-item hold. Never make up
+    # grades, split a final vote, or give an incomplete result to an offline ranker.
+    if checkpoints and result:
+        return result + [dict(id=n,missing_decision=True) for n in pending]
     raise ValueError('比较未覆盖全部条目，请检查已保存的回答。')
 
 
@@ -183,7 +199,10 @@ def decide(pool, rows, budget, root, policy):
 
 def edit(pool, row, budget, root, policy, evidence, review, verdict, *, named=False):
     """Write from the verified source material. No second review, scoring or re-ranking."""
-    prompt,schema = review_prompt(row['kind'],policy,edit=True)
+    figures = daily_figures.verified(row.get('url'),row.get('figures')) if row['kind']=='paper' else []
+    if figures:
+        evidence = dict(evidence, figures=[dict(label=f['label'],caption=f['caption']) for f in figures])
+    prompt,schema = review_prompt(row['kind'],policy,edit=True,figures=figures)
     for attempt in (1,2):
         try:
             data = request(pool,budget,root,f'edit-{attempt}',prompt,schema,evidence,4200)

@@ -3,7 +3,7 @@ import json
 import math
 from pathlib import Path
 
-from . import daily, daily_links
+from . import daily, daily_figures, daily_links
 from .daily_copy import _grounded, _normal, _numbers, _text
 
 QUALITY = Path(__file__).with_name('daily-quality.json')
@@ -113,6 +113,22 @@ def check_review(row, raw):
     return reviews, omitted, source, numbers
 
 
+def illustrations(row, choices):
+    """A caption is optional. Bad captions cannot reject a verified paper or supply links."""
+    selected = []
+    originals = {f['label']: f for f in daily_figures.verified(row.get('url'), row.get('figures'))}
+    for choice in choices[:2] if isinstance(choices, list) else ():
+        try:
+            original = originals[choice['label']]
+            caption = _text(choice['caption'], 90, chinese=True)
+            _grounded(caption, _numbers(original['caption']))
+        except (TypeError, KeyError, ValueError):
+            continue
+        selected.append(dict(original,caption=caption))
+        del originals[choice['label']]
+    return selected
+
+
 def assess(row, raw, policy, *, verdict=None, named=False):
     """The last comparison decides. Old sample replays without a verdict keep the original threshold."""
     kind = row['kind']
@@ -191,6 +207,8 @@ def assess(row, raw, policy, *, verdict=None, named=False):
         except ValueError:
             note, omitted = '对比组名称、数值或引文未能核实，已去掉。', omitted+1
     brief = dict(kind=kind, cells=cells, flow=flow, chart=chart, chart_note=note, links=links(row), omitted=omitted)
+    if kind == 'paper' and row.get('figures'):
+        brief['figures'] = illustrations(row, raw.get('figures'))
     return dict(audit, title_zh=title, tags=list(dict.fromkeys(tags)), summary=cells[0]['text'],
                 brief=brief, reason=cells[1]['text'])
 

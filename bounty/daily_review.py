@@ -4,7 +4,7 @@ import hashlib
 import json
 import time
 
-from . import daily, daily_digest
+from . import daily, daily_digest, daily_figures
 from .daily_copy import _text
 from .daily_links import code_urls
 from .daily_evidence import (FAILURES, MINI_TEXT_LIMIT, PROJECT, author_code, html_failure,
@@ -85,6 +85,8 @@ def prepare(path, collector):
             if item['kind']=='paper':
                 stage = 'review'
                 info.pop('html_status', None)
+                if item.get('figures'):
+                    info['figures'] = item['figures']
                 info['official'] = list(dict.fromkeys(info.get('official',[])+item.get('official',[])))[:4]
                 info['code_urls'] = code_urls(info['official'] + item['code_urls'])
             elif item['kind']=='github':
@@ -146,6 +148,8 @@ def inputs(row):
         if row['stage']=='edit':
             item.update(review=notes['review'],grade=row['grade'],
                         evidence_notes=[notes['strength'],notes['doubt']])
+            if row['kind']=='paper' and notes.get('figures'):
+                item['figures'] = notes['figures']
     elif row['stage']=='compare' and row['kind']!='paper':
         item['text'] = row['body'][:1600]
     return item
@@ -157,6 +161,7 @@ def lease(db, now, ttl):
                json_extract(i.assessment,'$.vote_retry') AS vote_retry
         FROM daily_items i JOIN daily_issues d ON d.day=i.day
         WHERE {PENDING} AND i.due<=? AND i.brief_state='queued'
+        AND json_extract(i.assessment,'$.missing_decision') IS NULL
         AND (stage<>'compare' OR NOT EXISTS(
             SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.kind=i.kind AND x.stage IN ('screen','source')
               AND json_extract(x.assessment,'$.hold') IS NULL
@@ -225,6 +230,9 @@ def _material(row, value, info, changes):
         body = daily.material_text('paper', value['text'])
         if status != 'ok' or len(body) < 1500 or len(body.encode()) > MINI_TEXT_LIMIT:
             raise ValueError()
+        figures = daily_figures.verified(json.loads(row['meta'])['url'],value.get('figures'))[:6]
+        if figures:
+            info['figures'] = figures
     else:
         if 'html_status' in value:
             raise ValueError()
@@ -334,6 +342,13 @@ def finish(db, data, records, release, now, retry, update):
                      AND turn=? AND due>? AND json_extract(assessment,'$.hold') IS NULL""",
                              (n,data['phase'],data['turn'],now)).fetchone()
         if not row:
+            continue
+        if not release and data['phase'] in ('screen','compare') and v.get('missing_decision') is True:
+            # A smaller new lease would have a different paid identity. Keep the
+            # omitted item out of automatic retries and visible to the operator.
+            info = dict(json.loads(row['assessment']),hold=n,missing_decision=True,
+                        reason='两次比较后仍缺有效判断，请核对原回包。')
+            update(db,n,dict(brief_state='queued',turn=row['turn']+1,due=0,assessment=daily.encode(info)))
             continue
         if not release and data['phase'] == 'decide' and ('hold' in v or 'retry' in v):
             # group() checked the whole lease. Preserve group membership for checkpoint replay.

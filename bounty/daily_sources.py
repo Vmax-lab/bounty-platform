@@ -311,14 +311,16 @@ def repositories(raw, now, previous):
     return rows, observations
 
 
-def releases(raw, source, now):
-    """Use creation time only to find recent cards. It is not a verified release date."""
+def releases(raw, source, now, catalogue=None):
+    """Creation is not release. A pre-uploaded card can appear in the public list days later."""
     organization, kind = RELEASES[source]
     items = json.loads(raw)
     if not isinstance(items,list):
         raise ValueError('invalid catalogue')
     prefix = 'datasets/' if kind=='datasets' else ''
-    rows = []
+    rows, visible = [], []
+    last = _stamp(catalogue.get('at')) if catalogue else None
+    baseline = catalogue['visible'] if last and now-timedelta(days=3) <= last < now else None
     for entry in items:
         if not isinstance(entry,dict) or entry.get('private') or entry.get('disabled'):
             continue
@@ -327,13 +329,24 @@ def releases(raw, source, now):
         if (not isinstance(name,str) or not REPO.fullmatch(name)
                 or entry.get('author', organization) != organization
                 or not name.startswith(organization+'/') or name.split('/')[1] in ('.','..')
-                or not stamp or not now-timedelta(days=3)<=stamp<=now):
+                or not stamp or stamp>now):
+            continue
+        visible.append(name)
+        recent = stamp >= now-timedelta(days=3)
+        if not recent and (baseline is None or name in baseline or stamp < now-timedelta(days=14)):
             continue
         what = 'Dataset' if prefix else 'Model'
         tags = [t for t in (entry.get('tags') or [])[:8] if isinstance(t,str)]
         rows.append(dict(kind='news', title=f'{what} card for {name}',
                          abstract=', '.join(tags), url='https://huggingface.co/'+prefix+name,
                          source=source, published_at=None, tags=['数据集卡' if prefix else '模型卡']))
+        if not recent:
+            rows[-1]['signals'] = '近期首次在公开目录中看到，不代表刚刚发布。'
+    if catalogue is not None:
+        catalogue.clear()
+        # A full page might hide an older card. Do not treat absence there as evidence.
+        if visible and len(visible) == len(items) < 32:
+            catalogue.update(at=now.isoformat(), visible=visible)
     return rows
 
 
@@ -421,6 +434,10 @@ class MissingHTML(OSError):
     """Only a confirmed article 404 permits a bounded PDF read on the mini."""
 
 
+class _OfficialListing(OSError):
+    """The mirror redirects to exactly the same public path on the official site."""
+
+
 class Backoff(OSError):
     """Don't hold up other sources while one origin is rate limited."""
 
@@ -460,6 +477,9 @@ def _get(host, path, limit):
     try:
         connection.request('GET', path, headers=headers)
         reply = connection.getresponse()
+        if (host == HF_MIRROR and reply.status in (301,302,307,308)
+                and reply.getheader('Location') == 'https://huggingface.co'+path):
+            raise _OfficialListing()
         if reply.status==404 and host=='arxiv.org' and path.startswith('/html/'):
             raise MissingHTML()
         if reply.status in (403, 429, 503):
@@ -483,8 +503,10 @@ def _get(host, path, limit):
             # Allow for a shared 5 Mbit/s link at one quarter throughput. Only bytes
             # received buy time. Keep a hard ceiling even for the mini's larger PDFs.
             budget = min(90, 15 + received / 156_250)
-            if len(body) > limit or time.monotonic() - started > budget:
+            if len(body) > limit:
                 raise OSError('source budget exceeded')
+            if time.monotonic() - started > budget:
+                raise TimeoutError('source transfer timeout')
         if decoder and not decoder.eof:
             raise OSError('incomplete gzip response')
         return bytes(body)
@@ -538,6 +560,11 @@ class Collector:
             time.sleep(wait)
         try:
             return self.get(host, path, limit)
+        except _OfficialListing:
+            if host != HF_MIRROR or path.startswith('/api/daily_papers?'):
+                raise
+            # Rebuild the request locally. Do not follow an arbitrary Location.
+            return self._read('huggingface.co', path, limit)
         except Backoff as exc:
             with connect(self.path, write=True) as db:
                 slot = previous(db, host)
@@ -627,13 +654,13 @@ class Collector:
         fast = {r['title'].lower():r for r in rows+older if r['stars_per_day']>=5}
         return sorted(fast.values(),key=lambda r:-r['stars_per_day']), observations
 
-    def headlines(self, source, now):
+    def headlines(self, source, now, *, catalogue=None):
         if source not in NEWS:
             raise ValueError('unknown news source')
         if source in RELEASES:
             publisher, kind = RELEASES[source]
             params = urlencode(dict(author=publisher,sort='createdAt',direction=-1,limit=32))
-            return releases(self._read(HF_MIRROR,f'/api/{kind}?'+params),source,now)
+            return releases(self._read(HF_MIRROR,f'/api/{kind}?'+params),source,now,catalogue)
         if source == 'HF Papers' or source.startswith('HF-'):
             offset = 0 if source=='HF Papers' else int(source[3:])
             when = (now-timedelta(days=offset)).date()

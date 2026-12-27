@@ -10,7 +10,7 @@ from mission_daily_demo import build
 
 def figure(n):
     return dict(image=f'https://arxiv.org/html/0000.00001v1/x{n}.png',
-                source=f'https://arxiv.org/pdf/0000.00001v1#page={n}',
+                source=f'https://arxiv.org/html/0000.00001v1#S1.F{n}',
                 label=f'图 {n}', caption=f'对照第 {n} 组结果。')
 
 
@@ -20,6 +20,7 @@ class DailyFigureView(unittest.TestCase):
         root = tempfile.TemporaryDirectory()
         cls.addClassCleanup(root.cleanup)
         app, _ = build(None, root.name)
+        cls.app = app
         cls.path = app.config['DATABASE']
         with connect(cls.path, write=True) as db:
             db.execute("INSERT INTO users(id,name,password) VALUES(1,'读者','!')")
@@ -46,7 +47,11 @@ class DailyFigureView(unittest.TestCase):
 
     def test_caption_and_source_do_not_depend_on_image_loading(self):
         fig = dict(figure(2), label='图 2 <例>', caption='对照 <em>两组</em> & 结果')
-        page = self.item(fig)
+        self.assertNotIn('dl-original', self.item(fig))
+        # Exercise template escaping separately, even for text the reader rejects.
+        with self.app.test_request_context():
+            page = self.app.jinja_env.get_template('components/daily_read.html').module.paper_figure(fig)
+        page = str(page)
         block = page.split('class="dl-fig dl-original">', 1)[1].split('</figure>', 1)[0]
         self.assertIn('<b>图 2 &lt;例&gt;</b>', block)
         self.assertIn('对照 &lt;em&gt;两组&lt;/em&gt; &amp; 结果', block)
@@ -66,3 +71,6 @@ class DailyFigureView(unittest.TestCase):
             self.assertNotIn('dl-original', self.item(figure(2), number=number))
         for field in ('image', 'source'):
             self.assertNotIn('dl-original', self.item(dict(figure(2), **{field: 'https://example.org/sample'})))
+            for foreign in ('0000.00002v1', '0000.00001v2'):
+                value = figure(2)[field].replace('0000.00001v1', foreign)
+                self.assertNotIn('dl-original', self.item(dict(figure(2), **{field: value})))

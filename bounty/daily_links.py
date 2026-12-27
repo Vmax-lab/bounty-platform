@@ -2,6 +2,8 @@
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from . import daily_figures
+
 BLOGS = {
     'OpenAI': ('openai.com', '/news/rss.xml'),
     'DeepMind': ('deepmind.google', '/blog/rss.xml'),
@@ -93,6 +95,9 @@ def visible(value):
 def brief(report, kind, url):
     """Build the original independently. Filtering a legacy URL must not shift the code links."""
     report = visible(report)
+    figures = report.pop('figures', None)
+    if kind == 'paper' and figures:
+        report['figures'] = daily_figures.verified(url, figures)[:2]
     links = {}
     if url:
         links[url] = dict(name='仓库' if kind == 'github' else '原文', url=url)

@@ -7,6 +7,7 @@ from urllib.parse import urlencode, urlsplit
 
 from . import daily
 from .daily_links import BLOG_HOSTS, code_urls, public_url
+from .daily_figures import paper_version
 from .daily_sources import HF_MIRROR, PAPER, RELEASES, REPO, Backoff, _get, as_text
 from .daily_text import PaperHTML
 
@@ -60,14 +61,6 @@ def technical(item):
                           r'simulation|multimodal|embedding|safety cases|vision|数据集|模型|开源', title+' '+item['abstract'], re.I))
 
 
-def paper_version(url):
-    """Only a canonical arXiv identifier may cross the mini's public fetch boundary."""
-    if not isinstance(url, str):
-        return ''
-    match = re.fullmatch(r'https://arxiv\.org/abs/([0-9]{4}\.[0-9]{4,5})(v[0-9]+)?', url)
-    return match[1] + (match[2] or 'v1') if match else ''
-
-
 def html_failure(error):
     """Return a fixed category, never the network error, path or response."""
     if isinstance(error, Backoff):
@@ -81,7 +74,7 @@ def html_failure(error):
     return 'unavailable'
 
 
-def article(raw):
+def article(raw, url):
     if len(raw) > HTML_LIMIT:
         raise OSError('source budget exceeded')
     doc = PaperHTML()
@@ -89,7 +82,7 @@ def article(raw):
     text = doc.text()
     if len(text) < 1500 or '<article' not in raw[:500000].decode('utf8','ignore').lower():
         raise ValueError('全文不可用。')
-    return text, doc.anchors
+    return text, doc.anchors, doc.figures.candidates(url)
 
 
 class Evidence:
@@ -189,7 +182,9 @@ class Evidence:
             raise ValueError('未识别的论文。')
         version = re.search(r'v\d+$',urlsplit(row['url']).path)
         path = '/html/'+key+(version[0] if version else 'v1')
-        text, anchors = article(self.read('arxiv.org',path,HTML_LIMIT))
+        text, anchors, figures = article(self.read('arxiv.org',path,HTML_LIMIT),row['url'])
+        if figures:
+            row['figures'] = figures
         row['text'] = text
         row['official'] = author_code(text,anchors)
         sites = [u.rstrip('.,)') for u in PROJECT.findall(text[:16000]) if '.github.io/' in u]

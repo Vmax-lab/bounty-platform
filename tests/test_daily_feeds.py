@@ -11,6 +11,30 @@ from tests.test_daily_sources import at
 
 
 class Feeds(Fixture):
+    def test_mirror_may_return_only_to_the_official_site_at_the_same_path_once(self):
+        path = '/api/models?author=google'
+        with patch.object(source.http.client, 'HTTPSConnection') as client:
+            redirect = Mock(status=308)
+            redirect.getheader.return_value = 'https://huggingface.co'+path
+            ok = Mock(status=200)
+            ok.getheader.side_effect = {}.get
+            ok.read1.side_effect = [b'[]',b'']
+            client.return_value.getresponse.side_effect = [redirect,ok]
+            self.assertEqual(source.Collector(self.path)._read(source.HF_MIRROR,path),b'[]')
+            self.assertEqual([c.args[0] for c in client.call_args_list],[source.HF_MIRROR,'huggingface.co'])
+            self.assertEqual([c.args[1] for c in client.return_value.request.call_args_list],[path,path])
+            client.return_value.getresponse.side_effect = None
+            client.return_value.getresponse.return_value = redirect
+            for location in ('https://other.invalid'+path,'https://huggingface.co'+path+'2',
+                             'http://huggingface.co'+path):
+                redirect.getheader.return_value = location
+                with self.assertRaises(OSError):
+                    source._get(source.HF_MIRROR,path,100)
+            redirect.getheader.return_value = 'https://huggingface.co'+path
+            with self.assertRaises(OSError):
+                source._get('huggingface.co',path,100)
+            self.assertEqual(client.call_count,6)
+
     def test_google_rss_uses_current_path(self):
         read = Mock(return_value=b'<rss/>')
         source.Collector(self.path, read).headlines('Google AI', at())

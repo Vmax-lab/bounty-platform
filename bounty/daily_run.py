@@ -175,7 +175,7 @@ def _star_samples(db, day):
 
 
 def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
-    from .daily_sources import Backoff, previous, record
+    from .daily_sources import RELEASES, Backoff, previous, record
     now = int(at.timestamp())
     for key, feed in feeds.items():
         if feed['state'] == 'ready' or feed.get('after', 0) > now:
@@ -187,7 +187,7 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 and at < anchor + timedelta(minutes=2)):
             continue
         day, skip = feed['day'], feed.get('skip', 0)
-        stars = None
+        stars = catalogue = None
         delay = 600
         try:
             if kind == 'paper':
@@ -200,6 +200,10 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                         "SELECT source_key FROM daily_items WHERE day=? AND kind='github'", (day,))}
                 rows, stars = collector.projects(name, at, before)
                 rows = [r for r in rows if daily._key('github', r['url']) not in known]
+            elif name in RELEASES:
+                with connect(path) as db:
+                    catalogue = previous(db,'cards/'+name)
+                rows = collector.headlines(name,at,catalogue=catalogue)
             else:
                 rows = collector.headlines(name, at)
             if rows:
@@ -220,6 +224,8 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
         feed.update(state=state, after=now + delay)
         with connect(path, write=True) as db:
             record(db, key, feed)
+            if catalogue is not None and state == 'ready' and not rehearsal:
+                record(db,'cards/'+name,catalogue)
             if stars is not None and not rehearsal:
                 if name == 'all':
                     # Recently updated projects may skip a day. Keep only the

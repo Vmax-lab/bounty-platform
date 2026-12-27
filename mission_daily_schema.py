@@ -35,6 +35,10 @@ def complete(value, schema):
         # The paper editor accepts missing empty layout slots on older, otherwise usable blocks.
         if 'refs' in schema['properties']:
             value = dict(heading='', quote='', refs=[]) | value
+        if 'figures' in schema['properties'] and 'cells' in schema['properties']:
+            # Optional figure suggestions must not discard a usable paid article.
+            # assess() matches each actual suggestion to the paper and its caption.
+            value = dict(value, figures=[])
         if value.get('type') == 'figure' and value.get('kind') != 'interactive':
             value = dict(fn='none', sliders=[], x_min=0, x_max=0, steps=[]) | value
         return all(key in value and complete(value[key], schema['properties'][key]) for key in schema['required'])

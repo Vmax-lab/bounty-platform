@@ -330,6 +330,10 @@ class Editor(Writer):
         pending = [r['id'] for r in rows if r['id'] not in completed]
         # A lost reply must not replay a write. Leases expire on the server.
         accepted = self.exchange('done',dict(lease,items=done))['accepted'] if done else []
+        incomplete = [str(item['id']) for item in done if item.get('missing_decision')]
+        if incomplete and phase in ('screen','compare'):
+            print(f'早报 {day} {phase} 条目 {",".join(incomplete)} 两次未取得有效判断，请核对原回包。',
+                  file=sys.stderr, flush=True)
         if pending:
             release = dict(lease,ids=pending,transient=failed)
             if stopped:

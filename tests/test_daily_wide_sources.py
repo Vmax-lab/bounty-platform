@@ -183,6 +183,24 @@ class WideSources(TestCase):
                    f'<pubDate>{STAMP}</pubDate></item></rss>')
             self.assertEqual(bool(sources.news(xml.encode(), 'OpenAI', NOW)), kept, title)
 
+    def test_early_upload_needs_new_public_visibility_not_an_invented_release_date(self):
+        name = 'baai-brain models'
+        old = dict(id='baai-brain/old',createdAt=(NOW-timedelta(days=8)).isoformat())
+        unseen = dict(old,id='baai-brain/new')
+        stale = dict(old,id='baai-brain/stale',createdAt=(NOW-timedelta(days=20)).isoformat())
+        catalogue = {}
+        self.assertFalse(sources.releases(json.dumps([old]), name, NOW, catalogue))
+        raw = json.dumps([old, unseen, stale, dict(old,id='baai-brain/hidden',private=True)])
+        self.assertFalse(sources.releases(raw,name,NOW+timedelta(hours=80),catalogue.copy()))
+        rows = sources.releases(raw,name,NOW+timedelta(days=1),catalogue.copy())
+        self.assertEqual([r['url'] for r in rows],['https://huggingface.co/baai-brain/new'])
+        self.assertIsNone(rows[0]['published_at'])
+        self.assertIn('不代表刚刚发布',rows[0]['signals'])
+        sources.releases(json.dumps([old,unseen]),name,NOW+timedelta(days=1),catalogue)
+        self.assertFalse(sources.releases(raw,name,NOW+timedelta(days=2),catalogue))
+        sources.releases(json.dumps([old]*32),name,NOW+timedelta(days=2),catalogue)
+        self.assertFalse(sources.releases(raw,name,NOW+timedelta(days=3),catalogue))
+
     def test_model_only_accounts_use_official_cards_but_not_a_release_date(self):
         for owner in ('inclusionAI', 'baai-brain'):
             with self.subTest(owner=owner):

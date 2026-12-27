@@ -128,6 +128,28 @@ class Recovery(Desk):
                 self.assertEqual(self.info()['html_status'], 'budget')
                 self.assertIsNone(daily_work.next_one(None))
 
+    def test_slow_stream_is_a_timeout_and_retry_can_recover_same_version_figures(self):
+        clock = Mock()
+        clock.time.return_value = 100
+        clock.monotonic.side_effect = [0,6,12,19.65]
+        with patch.object(daily_sources,'time',clock), patch.object(daily_sources.http.client,'HTTPSConnection') as client:
+            response = client.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = 'identity'
+            response.read1.side_effect = [b'x'*65536]*3+[b'']
+            self.assertTrue(daily_review.prepare(None,daily_sources.Collector(None)))
+        self.assertEqual(self.info()['html_status'],'timeout')
+        job = daily_work.next_one(None)
+        self.assertEqual(job['phase'],'pdf')
+        figure = (b'<figure id="S1.F2"><img src="2612.00001v3/x.png">'
+                  b'<figcaption>Figure 2: Shared results.</figcaption></figure>')
+        result = mini.read(job['items'][0],Mock(return_value=HTML+figure))
+        self.assertEqual(result['figures'][0]['source'],'https://arxiv.org/html/2612.00001v3#S1.F2')
+        result['figures'].append(dict(result['figures'][0],image='https://arxiv.org/html/2612.00001v1/x.png'))
+        self.assertEqual(self.send(job,result),[1])
+        self.assertEqual(self.info()['figures'],result['figures'][:1])
+        self.assertEqual(daily_work.next_one(None)['phase'],'review')
+
     def test_lost_mini_reply_cannot_reuse_old_turn_or_change_a_held_paid_job(self):
         with self.db:
             daily.ingest(None, DAY, [dict(kind='paper', title='Other', source='arXiv',

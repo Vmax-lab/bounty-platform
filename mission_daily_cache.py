@@ -26,7 +26,7 @@ def program():
     root = Path(__file__).resolve().parent
     modules = ('mission_daily', 'mission_daily_cache', 'mission_daily_vote', 'mission_daily_judge',
                'mission_daily_schema', 'mission_daily_paper', 'mission_daily_pool', 'bounty/daily_review',
-               'bounty/daily_copy', 'bounty/daily_digest', 'bounty/daily_text', 'bounty/daily_links',
+               'bounty/daily_copy', 'bounty/daily_digest', 'bounty/daily_text', 'bounty/daily_links', 'bounty/daily_figures',
                'bounty/daily_evidence', 'mission_daily_edit', 'bounty/daily_paper', 'bounty/daily_math')
     return digest({name: (root / (name+'.py')).read_text(encoding='utf8') for name in modules})
 

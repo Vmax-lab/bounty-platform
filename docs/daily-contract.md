@@ -281,6 +281,7 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
 
 ## 4. 简读与生成
 
+- 论文详情可带 `entry.brief.figures`，最多两项。每项有图号 `label`、中文说明 `caption`、同版 arXiv 原图 `image` 和带图号锚点的论文原文 `source`。第一张在问题后，第二张在方法后。图片延迟加载，点开看原图，图注和原文入口独立保留。旧简读、PDF、项目、资讯可以没有这个字段。无图不占位置。
 - 详情增加 `entry.brief`、`detail`、`can_generate`、`talk_url`、`material`。不显示英文摘要、不翻译摘要。卡片不包含这两份报告。历史稿可能没有简读，保留一句话和原文链接。旧论文根据编号恢复原文，附加链接按网址去重，展示时勿按位置剔除第一项。
 - `brief.cells` 按顺序画，每格 `{key,label,text,basis,quote}`。按 basis 标明来历，claim 是论文声称或来源说法，experiment 是实验结果，inference 是推断，uncertain 是不确定。短引非空时让人能看到原句。简读和精读都标「模型写的，未经人工核对」。
 - 论文的顺序为一句话、为什么选它、卡在哪、工作流程、效果、别全信、对我们有什么用、权重与数据、链接。项目在为什么火之后画工作流程。资讯只有格子和链接。流程图用 `flow.input` → `flow.steps`（3–5 步，`new:true` 是新增步骤）→ `flow.output`。标明依据，`uncertain` 表示尚未核实，不能标作实验结果或论文声称。窄屏可竖排。没有流程时为 null。
