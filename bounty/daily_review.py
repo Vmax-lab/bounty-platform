@@ -8,7 +8,7 @@ from . import daily, daily_digest
 from .daily_copy import _text
 from .daily_links import code_urls
 from .daily_evidence import FAILURES, PROJECT, author_code, technical
-from .daily_sources import Backoff, MissingHTML
+from .daily_sources import Backoff, LocalWait, MissingHTML
 from .daily_text import pdf_prose
 from .db import connect
 
@@ -83,6 +83,10 @@ def prepare(path, collector):
                 info['files'] = item['files']
     except MissingHTML:
         stage = 'pdf'
+    except LocalWait as pause:
+        # No request hit the origin. Preserve any earlier failure across the wait.
+        stage, tries = row['stage'], row['tries']
+        delay = int(time.time() + pause.args[0]) + 1
     except Backoff as pause:
         # A public quota is not a missing article. Defer once for the actual retry window.
         if row['tries']<1:

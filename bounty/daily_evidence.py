@@ -7,7 +7,7 @@ from urllib.parse import urlencode, urlsplit
 
 from . import daily
 from .daily_links import BLOG_HOSTS, code_urls, public_url
-from .daily_sources import PAPER, RELEASES, REPO, Backoff, _get, as_text
+from .daily_sources import HF_MIRROR, PAPER, RELEASES, REPO, Backoff, _get, as_text
 from .daily_text import PaperHTML
 
 NEWS_HOSTS = BLOG_HOSTS | {'huggingface.co'}
@@ -140,7 +140,9 @@ class Evidence:
                         or not name.startswith(publisher+'/')):
                     raise ValueError('来源与发布账号不符。')
                 path += '/raw/main/README.md'
-            raw = self.read(url.hostname,path,2_500_000)
+            # Validate the official link above. The mirror is a transport, never a reader-facing origin.
+            host = HF_MIRROR if url.hostname == 'huggingface.co' else url.hostname
+            raw = self.read(host,path,2_500_000)
             row['text'] = as_text(raw.decode('utf-8','replace'),24000)
             if len(row['text'])<250:
                 raise ValueError('资讯正文不可用。')

@@ -1,6 +1,7 @@
 """A single, serial reader in the existing worker, started on the first request after fork."""
 from datetime import datetime, time as wall_time, timedelta
 import json
+import math
 from pathlib import Path
 import re
 from http.client import HTTPException
@@ -139,9 +140,9 @@ def opening(at, config):
 
 
 def _sources(path, day, closed):
-    from .daily_sources import ARXIV, TOPICS, NEWS
+    from .daily_sources import ARXIV, GITHUB_FEEDS, NEWS
     names = [*(('paper', c) for c in (() if closed else ARXIV)),
-             *(('github', t) for t in TOPICS), *(('news', n) for n in NEWS)]
+             *(('github', t) for t in GITHUB_FEEDS), *(('news', n) for n in NEWS)]
     with connect(path) as db:
         saved = {name: json.loads(value) for name, value in db.execute(
             "SELECT name,value FROM daily_sources WHERE name LIKE 'feed/%'")}
@@ -153,8 +154,28 @@ def _sources(path, day, closed):
     return result
 
 
+def _star_samples(db, day):
+    # A repository can move between topics. Keep its latest sample across all searches.
+    from .daily_sources import GITHUB_FEEDS
+    samples = {}
+    for name, raw in db.execute("SELECT name,value FROM daily_sources WHERE name LIKE 'stars/%'"):
+        if name.removeprefix('stars/') not in GITHUB_FEEDS:
+            continue
+        for key, point in json.loads(raw).items():
+            # The general page samples more than it selects. A later topic must
+            # still compare an unselected project with the pre-scan observation.
+            if (name == 'stars/all' and len(point) > 2
+                    and datetime.fromtimestamp(point[0], daily.BEIJING).date().isoformat() == day):
+                point = point[2]
+                if point is None:
+                    continue
+            if key not in samples or point[0] > samples[key][0]:
+                samples[key] = point[:2]
+    return samples
+
+
 def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
-    from .daily_sources import previous, record
+    from .daily_sources import Backoff, previous, record
     now = int(at.timestamp())
     for key, feed in feeds.items():
         if feed['state'] == 'ready' or feed.get('after', 0) > now:
@@ -167,28 +188,46 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
             continue
         day, skip = feed['day'], feed.get('skip', 0)
         stars = None
+        delay = 600
         try:
             if kind == 'paper':
                 rows, skip = collector.papers(name, day, skip)
             elif kind == 'github':
                 with connect(path) as db:
-                    before = previous(db, 'stars/' + name)
+                    before = _star_samples(db, day)
+                    # Overlap must not replace a project's first growth note with a different sample.
+                    known = {r[0] for r in db.execute(
+                        "SELECT source_key FROM daily_items WHERE day=? AND kind='github'", (day,))}
                 rows, stars = collector.projects(name, at, before)
+                rows = [r for r in rows if daily._key('github', r['url']) not in known]
             else:
                 rows = collector.headlines(name, at)
             if rows:
                 daily.ingest(path, day, rows)
             state = 'waiting' if rows is None else 'paging' if skip else 'ready'
             feed['skip'] = skip
+            if state == 'paging':
+                delay = 0
+            elif state == 'waiting' and at < anchor + timedelta(minutes=45):
+                delay = 45
+        except Backoff as exc:
+            state = 'failed'
+            if kind == 'github':
+                delay = max(1, math.ceil(exc.args[0]))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError,
                 RecursionError, HTTPException, ParseError):
             state = 'failed'
-        # A stale listing is not a holiday. Retry the source without blocking the others.
-        delay = 0 if state == 'paging' else 45 if state == 'waiting' and at < anchor + timedelta(minutes=45) else 600
         feed.update(state=state, after=now + delay)
         with connect(path, write=True) as db:
             record(db, key, feed)
             if stars is not None and not rehearsal:
+                if name == 'all':
+                    # Recently updated projects may skip a day. Keep only the
+                    # comparison window and never nest a third observation.
+                    history = {k: p[:2] for k, p in previous(db, 'stars/all').items()
+                               if 0 <= now - p[0] <= 14 * 86400}
+                    history.update({k: [*p, before.get(k)] for k, p in stars.items()})
+                    stars = history
                 record(db, 'stars/' + name, stars)
         return True
     return False

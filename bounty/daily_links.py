@@ -5,12 +5,13 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 BLOGS = {
     'OpenAI': ('openai.com', '/news/rss.xml'),
     'DeepMind': ('deepmind.google', '/blog/rss.xml'),
-    'Google AI': ('blog.google', '/technology/ai/rss/'),
+    'Google AI': ('blog.google', '/innovation-and-ai/technology/ai/rss/'),
     'Google Research': ('research.google', '/blog/rss/'),
     'Hugging Face': ('huggingface.co', '/blog/feed.xml'),
-    'NVIDIA Research': ('blogs.nvidia.com', '/blog/category/deep-learning/feed/'),
+    'NVIDIA Research': ('research.nvidia.com', '/rss.xml'),
 }
-BLOG_HOSTS = frozenset(host for host, _ in BLOGS.values())
+# Keep previously published NVIDIA links readable after moving the feed.
+BLOG_HOSTS = frozenset(host for host, _ in BLOGS.values()) | {'blogs.nvidia.com'}
 SITES = BLOG_HOSTS | {'arxiv.org', 'github.com', 'huggingface.co'}
 LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 INLINE = re.compile(r"""(?:https?|ftp|file)://[^\s<>"'“”‘’。，、；]*""", re.I)
