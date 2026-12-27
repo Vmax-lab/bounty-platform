@@ -1052,26 +1052,34 @@ def keeper_gone(file_id):
     return ok(dict(id=file_id, gone=True))
 
 
+def _filing_turn(data):
+    return text(data, 'turn') if 'turn' in data else None
+
+
 @api.post('/filing/next')
 def filing_next():
-    return ok(dict(next=attach.filing_next(database())))
+    data = payload() if request.get_data() else {}  # 旧机器可以不发正文
+    return ok(dict(next=attach.filing_next(database(), interruptible=data.get('interruptible', False))))
 
 
 @api.post('/filing/<int:file_id>/text')
 def filing_text(file_id):
     data = payload()
-    return ok(attach.filing_text(database(), file_id, data.get('text'), data.get('total')))
+    return ok(attach.filing_text(database(), file_id, data.get('text'), data.get('total'), turn=_filing_turn(data)))
 
 
 @api.post('/filing/<int:file_id>/done')
 def filing_done(file_id):
     data = payload()
-    return ok(attach.filing_done(database(), file_id, data.get('title'), text(data, 'folder'), text(data, 'summary'), data.get('points', [])))
+    return ok(attach.filing_done(database(), file_id, data.get('title'), text(data, 'folder'), text(data, 'summary'),
+                                 data.get('points', []), turn=_filing_turn(data)))
 
 
 @api.post('/filing/<int:file_id>/release')
 def filing_release(file_id):
-    return ok(dict(attach.filing_release(database(), file_id), id=file_id))
+    data = payload() if request.get_data() else {}
+    result = attach.filing_release(database(), file_id, turn=_filing_turn(data), transient=data.get('transient', False))
+    return ok(dict(result, id=file_id))
 
 
 # 闲着时的整理，也凭图书管理员的钥匙

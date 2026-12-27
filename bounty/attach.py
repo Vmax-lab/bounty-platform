@@ -10,6 +10,7 @@
 - 整理成的资料记在 doc_id 上，谁能看跟着任务变（library.select），所以删掉附件后这一行还留着，直到任务彻底删除。"""
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import threading
@@ -592,28 +593,42 @@ def keeper_gone(path, file_id):
 
 
 # ---------------- 机器：整理 ----------------
-def filing_next(path):
-    """取走排在最前、还没整理的一份；没有就返回 None。"""
+def filing_next(path, interruptible=False):
+    """取走排在最前、还没整理的一份。能让路的机器凭 turn 交回，旧机器照旧。"""
+    if type(interruptible) is not bool:
+        raise InvalidAction('interruptible 需要是布尔值。')
     waiting = f"a.sent_at IS NOT NULL AND a.gone_at IS NULL AND a.filing='waiting' AND (a.taken_at IS NULL OR a.taken_at<='{ago(LEASE)}')"
     with connect(path) as db:
         if not db.execute(f'{SELECT} {_open(db)} AND {waiting} LIMIT 1').fetchone():
             return None
     with connect(path, write=True) as db:
-        db.execute(f"UPDATE attachments AS a SET filing='failed',text='',taken_at=NULL WHERE {waiting} AND a.tries>=?", (TRIES,))
-        row = db.execute(f'{SELECT} {_open(db)} AND {waiting} ORDER BY a.id LIMIT 1').fetchone()
+        eligible = f'{SELECT} {_open(db)} AND {waiting}'
+        db.execute(f"""UPDATE attachments SET filing='failed',text='',taken_at=NULL,filing_turn=NULL
+                       WHERE id IN (SELECT id FROM ({eligible} AND a.tries>=?))""", (TRIES,))
+        row = db.execute(f'{eligible} ORDER BY a.id LIMIT 1').fetchone()
         if not row:
             return None
-        db.execute("UPDATE attachments SET taken_at=?,tries=tries+1,text='' WHERE id=?", (now(), row['id']))
-        return dict(id=row['id'], name=row['name'], project=row['project'], own=row['task_id'] is None, rules=library.rules())
+        # 让路后同一秒就能再次领取，时间和尝试次数都可能相同。
+        turn = secrets.token_urlsafe(16) if interruptible else None
+        db.execute("UPDATE attachments SET taken_at=?,filing_turn=?,tries=tries+1,text='' WHERE id=?", (now(), turn, row['id']))
+        item = dict(id=row['id'], name=row['name'], project=row['project'], own=row['task_id'] is None, rules=library.rules())
+        if interruptible:
+            item['turn'] = turn
+        return item
 
 
-def _taken(db, file_id):
+def _taken(db, file_id, turn):
     row = db.execute(f'{SELECT} {_open(db)} AND a.id=?', (file_id,)).fetchone()
-    if not row or not row['sent_at']:
+    if not row or not row['sent_at'] or (turn is not None and row['gone_at']):
         raise Missing('这份现在不用整理：删掉了，或者任务改成了私密。')
-    if row['filing'] == 'waiting' and not row['taken_at']:
-        raise InvalidAction('要先取走这一份，才能接着整理。')
-    if row['filing'] not in ('waiting', 'done'):
+    if row['filing_turn'] != turn:
+        raise InvalidAction('这份附件不属于这次领取。')
+    if row['filing'] == 'waiting':
+        if not row['taken_at']:
+            raise InvalidAction('要先取走这一份，才能接着整理。')
+        if turn is not None and row['taken_at'] <= ago(LEASE):
+            raise InvalidAction('这次领取已过期。')
+    elif row['filing'] != 'done':
         raise InvalidAction('这一份已经有结果了。')
     return row
 
@@ -672,11 +687,13 @@ def _name(db, row, title, folder_name):
 
 
 def _close(db, row, filing, note=''):
-    db.execute("UPDATE attachments SET filing=?,note=?,text='',taken_at=NULL WHERE id=?", (filing, note, row['id']))
+    # 只留完成那次的标识，方便回复丢失时再交一次仍拿到同一篇。
+    turn = row['filing_turn'] if filing == 'done' else None
+    db.execute("UPDATE attachments SET filing=?,note=?,text='',taken_at=NULL,filing_turn=? WHERE id=?", (filing, note, turn, row['id']))
     return dict(filing=filing, note=note)
 
 
-def filing_text(path, file_id, text, total):
+def filing_text(path, file_id, text, total, turn=None):
     """收下抽出来的文字，给出交给模型的话。没有文字、像有密码的到这里为止，messages 是空的。"""
     if not isinstance(text, str) or len(text) > TEXT_LIMIT:
         raise InvalidAction(f'text 需要是文字，最多 {TEXT_LIMIT} 字。')
@@ -684,7 +701,7 @@ def filing_text(path, file_id, text, total):
         raise InvalidAction('total 需要是全文的字数。')
     text = text.replace('\r\n', '\n').strip()
     with connect(path, write=True) as db:
-        row = _taken(db, file_id)
+        row = _taken(db, file_id, turn)
         if row['filing'] == 'done':
             raise InvalidAction('这一份已经整理好了。')
         own = row['task_id'] is None
@@ -723,14 +740,14 @@ def _compose(name, summary, points, text, total):
     return f'{head}\n\n' + (f'```\n{kept}\n```' if fence else kept) + tail(max(total - len(kept), 0))
 
 
-def filing_done(path, file_id, title, folder_name, summary, points):
+def filing_done(path, file_id, title, folder_name, summary, points, turn=None):
     """模型写好了：存成资料。交过一次的再交，返回同一篇。"""
     if not all(isinstance(value, str) for value in (title, folder_name, summary)) or not isinstance(points, list) or not all(isinstance(point, str) for point in points):
         raise InvalidAction('title、folder、summary 需要是文字，points 需要是文字数组。')
     line = lambda value, limit: ' '.join(value.split())[:limit].strip()
     points = [point for point in (line(point, POINT_LIMIT) for point in points) if point][:POINTS]
     with connect(path, write=True) as db:
-        row = _taken(db, file_id)
+        row = _taken(db, file_id, turn)
         if row['filing'] == 'done':
             return dict(filing='done', note='', doc_id=row['doc_id'])
         if not row['text']:
@@ -751,12 +768,19 @@ def filing_done(path, file_id, title, folder_name, summary, points):
         return dict(filing='done', note='', doc_id=doc_id)
 
 
-def filing_release(path, file_id):
-    """模型出错了：放回去重排；试够了就算没整理成。"""
+def filing_release(path, file_id, turn=None, transient=False):
+    """为提问让路时退回本次尝试；实际失败仍按原次数上限处理。"""
+    if type(transient) is not bool:
+        raise InvalidAction('transient 需要是布尔值。')
     with connect(path, write=True) as db:
-        row = _taken(db, file_id)
+        row = _taken(db, file_id, turn)
         if row['filing'] == 'done':
             raise InvalidAction('这一份已经整理好了。')
+        if transient:
+            if turn is None:
+                raise InvalidAction('暂退需要本次领取的 turn。')
+            db.execute('UPDATE attachments SET tries=tries-1 WHERE id=?', (file_id,))
+            return _close(db, row, 'waiting')
         return _close(db, row, 'failed' if row['tries'] >= TRIES else 'waiting')
 
 
@@ -768,7 +792,7 @@ def refile(path, viewer, file_id):
             raise InvalidAction('只有传的人和任务发布者能让它重新整理。')
         if _state(row, True)[0] != 'failed':
             raise InvalidAction('这份不用重新整理。')
-        db.execute("UPDATE attachments SET filing='waiting',tries=0,taken_at=NULL WHERE id=?", (file_id,))
+        db.execute("UPDATE attachments SET filing='waiting',tries=0,taken_at=NULL,filing_turn=NULL WHERE id=?", (file_id,))
     return row
 
 
