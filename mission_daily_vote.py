@@ -58,11 +58,16 @@ def vote(pool, budget, folder, rows, policy):
             raise ValueError('比较结果不完整。')
         pending.remove(n)
         rule = rules[kinds[n]]
-        supported = r['change'] in rule['change'] and r['proof'] in rule['proof']
-        passes = supported and not r['undermined'] and r['defect']=='无' and r['grade'] in LEVELS[2:]
-        reason = _text(r['reason'],160,chinese=True)
-        if not supported and r['grade'] in LEVELS[2:] and r['defect']=='无':
+        wrong_kind = any(r[key]!='无' and r[key] not in rule[key] for key in ('change','proof'))
+        supported = not wrong_kind and '无' not in (r['change'],r['proof'])
+        recommended = r['defect']=='无' and r['grade'] in LEVELS[2:]
+        passes = supported and not r['undermined'] and recommended
+        # Don't validate discarded prose. A bad reason on this invalid ballot must
+        # not strand other candidates sharing the same paid response.
+        if wrong_kind or (not supported and recommended):
             reason = '没有给出本栏可核实的入选依据。'
+        else:
+            reason = _text(r['reason'],160,chinese=True)
         votes[n] = dict(r,passes=passes,position=(i+1)/len(rows),reason=reason)
     if pending:
         raise ValueError('比较结果缺少条目。')
