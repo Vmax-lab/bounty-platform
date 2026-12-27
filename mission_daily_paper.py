@@ -98,7 +98,7 @@ def material(paper, fetch):
     return item
 
 
-def research(pool, paper, budget, directory=None):
+def research(pool, paper, budget, directory=None, *, prompt=''):
     cfg = pool.rates['paper']
     query = dict(title=paper['title'][:500], abstract=paper['abstract'][:3000])
     path = directory/'search.json' if directory else None
@@ -108,11 +108,14 @@ def research(pool, paper, budget, directory=None):
         output = found['output']
         pool.bill.extend(found['usage'])
     else:
+        prefix = {k:paper[k] for k in ('title','abstract','material') if k in paper}
+        prefix.update(search_notes=[], bibliography=[])
         reply = pool.call('standard', dict(
             instructions=RESEARCH, input=encode(query).decode(),
             tools=[dict(type='web_search', search_context_size='low', filters=dict(allowed_domains=sorted(SITES)))],
             tool_choice='required', include=['web_search_call.action.sources'], max_tool_calls=cfg['search_max_calls'],
-            max_output_tokens=cfg['search_max_output_tokens']), **budget)
+            max_output_tokens=cfg['search_max_output_tokens']),
+            draft_prefix=dict(prompt=prompt,context=prefix), **budget)
         output = reply.get('output') or []
     if not any(r.get('type') == 'web_search_call' and r.get('status') == 'completed' for r in output):
         raise Unavailable('未取得已完成的网页搜索。')
@@ -241,7 +244,7 @@ def compose(pool, prompt, paper, budget, issue_day, directory=None):
         if 'revision' in record:
             return _result(record,_evaluate(record))
     else:
-        sources,notes = research(pool,paper,budget,directory)
+        sources,notes = research(pool,paper,budget,directory,prompt=prompt)
         paper = {k:paper[k] for k in ('id','kind','title','abstract','material','url','text','coverage') if k in paper}
     context = {k:paper[k] for k in ('title','abstract','material')}
     context.update(search_notes=notes, bibliography=[dict(n=i,title=r['title']) for i,r in enumerate(sources,1)])

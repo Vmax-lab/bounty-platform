@@ -348,6 +348,75 @@ class Review(unittest.TestCase):
         self.assertFalse((checks.root/'search.json').exists())
         self.assertEqual(pool.db.execute("SELECT COUNT(*) FROM paid_steps").fetchone()[0],0)
 
+    def test_search_skips_fragmented_channel_balances_before_any_charge(self):
+        pool = self.pool()
+        today = day()
+        # Both calls are still reserved. The combined balance can fund a draft
+        # but neither channel can reserve even its smallest single request.
+        with pool.db:
+            pool.db.executemany("INSERT INTO calls(day,alias,cost) VALUES(?,?,?)",
+                                [(today,alias,amount(4.62)) for alias in ('a','b')])
+        budget = dict(issue='old',demand=today,paper=today+'/8')
+        with self.assertRaisesRegex(Budget,'key'):
+            compose(pool,'原文。',self.paper,budget,'old')
+        self.assertEqual(self.sent,[])
+        self.assertEqual(pool.db.execute('SELECT COUNT(*) FROM calls').fetchone(),(2,))
+        self.assertEqual(pool.db.execute('SELECT COUNT(*) FROM paid_steps').fetchone(),(0,))
+
+    def test_search_does_not_count_a_blocked_draft_channel(self):
+        pool = self.pool()
+        today = day()
+        pool.blocked.add((today,'b',pool.models['pro']))
+        with pool.db:
+            pool.db.execute("INSERT INTO calls(day,alias,cost) VALUES(?,?,?)",
+                            (today,'a',amount(4.62)))
+        with self.assertRaisesRegex(Budget,'key'):
+            compose(pool,'原文。',self.paper,dict(issue='old',demand=today,paper=today+'/8'),'old')
+        self.assertFalse(self.sent)
+
+    def test_search_and_long_draft_can_use_different_channels(self):
+        self.profile['keys'][0]['daily_usd'] = .38
+        self.profile['keys'][1]['daily_usd'] = .65
+        self.args.pool.write_text(json.dumps(self.profile))
+        pool = self.pool()
+        paper = dict(self.paper, text='before 25, after 22\n' + 'evidence ' * 16000)
+        budget = dict(issue='old',demand=day(),paper=day()+'/8')
+        result = compose(pool,'原文。',paper,budget,'old')
+        self.assertEqual([(key,path) for key,path,_ in self.sent],
+                         [('fake-first','/responses'),('fake-next','/chat/completions')])
+        draft = self.sent[-1][2]
+        self.assertGreaterEqual(draft['max_completion_tokens'],8000)
+        self.assertLessEqual(price(pool.rates,pool.models['pro'],len(encode(draft))+1024,
+                                   0,draft['max_completion_tokens'],0),amount(.65))
+        self.assertEqual(len(result['detail']['sections']),4)
+
+    def test_search_protects_only_viable_draft_channel_when_usage_is_unknown(self):
+        self.profile['keys'][0]['daily_usd'] = .65
+        self.profile['keys'][1]['daily_usd'] = .38
+        self.args.pool.write_text(json.dumps(self.profile))
+        pool = self.pool()
+        def unmetered(key, path, body):
+            status, headers, reply = self.mock(key, path, body)
+            reply.pop('usage')
+            return status, headers, reply
+        pool.transport = unmetered
+        paper = dict(self.paper, text='before 25, after 22\n' + 'evidence ' * 16000)
+        result = compose(pool,'原文。',paper,dict(issue='old',demand=day(),paper=day()+'/8'),'old')
+        self.assertEqual([(key,path) for key,path,_ in self.sent],
+                         [('fake-next','/responses'),('fake-first','/chat/completions')])
+        self.assertEqual(len(result['detail']['sections']),4)
+        self.assertLessEqual(pool.db.execute('SELECT SUM(cost) FROM calls').fetchone()[0],amount(1))
+
+    def test_known_prompt_can_rule_out_draft_before_search(self):
+        pool = self.pool()
+        with pool.db:
+            pool.db.executemany("INSERT INTO calls(day,alias,cost) VALUES(?,?,?)",
+                                [(day(),alias,amount(4.55)) for alias in ('a','b')])
+        self.assertLess(pool._paper_floor(),amount(.45))
+        with self.assertRaisesRegex(Budget,'key'):
+            compose(pool,'原文。'*1300,self.paper,dict(issue='old',demand=day(),paper=day()+'/8'),'old')
+        self.assertFalse(self.sent)
+
     def test_tight_daily_balance_after_search_stops_draft_and_preserves_search(self):
         pool = self.pool()
         pool.limits.update(demand=amount(6),paper=amount(1))
