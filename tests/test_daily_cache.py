@@ -576,6 +576,55 @@ class Reuse(WritingFixture):
         for groups in (self.votes[:3], self.votes[3:]):
             self.assertEqual(sorted(sum(groups, [])), list(range(1,121)))
 
+    def restart_with_late_candidate(self, number):
+        self.restart()
+        self.now += 1900
+        self.assertIsNone(self.editor.turn())  # Expire the lost lease, starting the retry delay.
+        self.now += 30
+        n, = daily.ingest(self.path, DAY, [paper(number)])
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_items SET stage='decide',material='full',body=?,assessment=?,grade='必看'
+                          WHERE id=?""", (QUOTE, daily.encode(examined()), n))
+        self.now += 31  # Both the old batch and the new arrival are now eligible.
+
+    def test_paid_final_vote_survives_expiry_and_a_late_41st_candidate(self):
+        self.stage(count=40)
+        self.model.side_effect = lambda body: completion([answer(r['id'], r['id'] == 41) for r in ballot(body)])
+        self.interrupt_done()
+        self.assertEqual(self.charges(), 2)
+        self.restart_with_late_candidate(41)
+        accepted = self.editor.turn()
+        self.assertEqual(self.charges(), 2)
+        self.assertEqual((accepted, self.model.call_count), (40, 2))
+        self.assertEqual(self.editor.turn(), 1)
+        self.assertEqual((self.charges(), self.model.call_count), (4, 4))
+        with connect(self.path) as db:
+            rows = db.execute("SELECT stage,assessment FROM daily_items ORDER BY id").fetchall()
+        self.assertEqual([r['stage'] for r in rows], ['rejected'] * 40 + ['edit'])
+        self.assertFalse(any('comparison_batch' in json.loads(r['assessment']) for r in rows))
+
+    def test_late_arrival_does_not_reshuffle_three_groups_after_one_failed_vote(self):
+        self.stage(count=81)
+
+        def respond(body):
+            ids = sorted(r['id'] for r in ballot(body))
+            self.votes.append(ids)
+            if len(self.votes) == 6:  # Third group's second ballot, no usage.
+                return 503, {}
+            return completion([answer(n, False) for n in ids])
+
+        self.model.side_effect = respond
+        self.interrupt_done()
+        self.assertEqual(self.charges(), 5)
+        self.restart_with_late_candidate(82)
+        accepted = self.editor.turn()
+        self.assertEqual(self.charges(), 6)
+        self.assertEqual(accepted, 81)
+        self.assertEqual(self.votes[6:], [self.votes[5]])
+        self.assertEqual(self.editor.turn(), 1)
+        self.assertEqual(self.votes[7:], [[82], [82]])
+        self.assertEqual(self.charges(), 8)
+
     def test_restart_after_two_groups_pays_for_only_the_other_four(self):
         self.stage(count=120)
         self.model.side_effect = self.vote

@@ -318,17 +318,20 @@ class Startup(Fixture):
         self.assertIsNone(run.settings(app))
 
     def test_startup_cancels_pending_after_disable_and_never_resends_history(self):
-        with connect(self.path, write=True) as db:
-            db.executemany("INSERT INTO daily_issues(day,push) VALUES(?,'queued')",
-                           [(daily.today(),), ('2001-01-01',)])
-        self.instance(dict(enabled=True, pages=True, writer_token=self.key))
-        with connect(self.path) as db:
-            self.assertEqual(dict(db.execute("SELECT day,push FROM daily_issues")),
-                             {'2001-01-01': 'off', daily.today(): 'queued'})
-        self.instance(dict(enabled=False))
-        self.instance(dict(enabled=True, pages=True, writer_token=self.key))
-        with connect(self.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM daily_issues WHERE push='queued'").fetchone()[0], 0)
+        enabled = dict(enabled=True, pages=True, writer_token=self.key)
+        for push in ('queued', 'waiting'):
+            with self.subTest(push=push):
+                with connect(self.path, write=True) as db:
+                    db.executemany("INSERT OR REPLACE INTO daily_issues(day,push) VALUES(?,?)",
+                                   [(daily.today(), push), ('2001-01-01', push)])
+                self.instance(enabled)
+                with connect(self.path) as db:
+                    self.assertEqual(dict(db.execute("SELECT day,push FROM daily_issues")),
+                                     {'2001-01-01': 'off', daily.today(): push})
+                self.instance(dict(enabled=False))
+                self.instance(enabled)
+                with connect(self.path) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM daily_issues WHERE push<>'off'").fetchone()[0], 0)
 
 
 class Publication(Fixture):
@@ -567,6 +570,76 @@ class Publication(Fixture):
             self.channel.tick()
         due.assert_called_once()
         self.assertNotIn('synthetic', str(logs.output))
+
+    def test_source_outage_does_not_spend_the_only_notification_before_the_first_story(self):
+        self.now = at(9, 1, '2026-12-27')
+        self.service.headlines.side_effect = TimeoutError()
+        self.collect()
+        self.assertEqual(self.state()['state'], 'partial')
+        first = self.state()['published_at']
+        self.channel.tick()
+        self.assertFalse(self.sent)
+        self.assertEqual(self.state()['attempts'], 0)
+        with connect(self.path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM dingtalk_pause").fetchone())
+        self.now += timedelta(minutes=15)
+        def recovered(name, *args, **kwargs):
+            if name == source.NEWS[0]:
+                raise TimeoutError()
+            return [dict(paper(), source='HF Papers', recent=True)] if name == 'HF Papers' else []
+        self.service.headlines.side_effect = recovered
+        self.collect()
+        self.channel.tick()
+        self.assertFalse(self.sent)
+        self.submit_all()
+        self.collect()
+        self.assertEqual(self.state()['state'], 'partial')
+        self.make_channel('unknown').tick()
+        self.assertEqual(self.state()['push'], 'unknown')
+        self.assertEqual(self.state()['published_at'], first)
+        self.now += timedelta(minutes=10)
+        self.collect()
+        self.make_channel().tick()
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('论文 1 篇', self.sent[0]['markdown']['text'])
+
+    def test_empty_after_all_sources_recover_can_send_a_confirmed_empty_issue(self):
+        self.now = at(9, 1, '2026-12-27')
+        self.service.headlines.side_effect = TimeoutError()
+        self.collect()
+        self.channel.tick()
+        self.assertFalse(self.sent)
+        self.service.headlines.side_effect = None
+        self.now += timedelta(minutes=11)
+        self.collect()
+        self.channel.tick()
+        self.assertEqual(self.state()['state'], 'published')
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('今天没有特别值得看的', self.sent[0]['markdown']['text'])
+
+    def test_no_announcement_rechecks_only_todays_empty_paper_list_before_final_review(self):
+        day = '2026-12-28'
+        config = dict(no_papers={day})
+        def headlines(name, *args, **kwargs):
+            if name == 'HF Papers' and self.now >= at(8, 45, day):
+                return [dict(paper(), source='HF Papers', recent=True)]
+            return []
+        self.service.headlines.side_effect = headlines
+        self.now = at(8, 15, day)
+        self.collect(config)
+        self.now = at(8, 51, day)
+        self.collect(config)
+        self.assertEqual(self.service.headlines.call_count, len(source.NEWS))
+        self.now = at(8, 52, day)
+        self.collect(config)
+        self.now = at(9, 0, day)
+        self.collect(config)
+        self.assertEqual(self.service.headlines.call_count, len(source.NEWS) + 1)
+        self.assertEqual(self.service.headlines.call_args.args[0], 'HF Papers')
+        self.assertEqual(self.service.projects.call_count, len(source.GITHUB_FEEDS))
+        self.service.papers.assert_not_called()
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE kind='paper'").fetchone()[0], 1)
 
     def test_robot_respects_shared_slot_and_persisted_rate_limit(self):
         self.now = at(11)

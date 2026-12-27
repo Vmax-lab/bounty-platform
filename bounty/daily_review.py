@@ -201,9 +201,9 @@ def lease(db, now, ttl):
         turn = max(turn,row['turn']+1)
     if phase == 'decide':
         ttl = FINAL_LEASE
-    if phase in COMPARISONS and comparison_batch is None:
-        # A lease can outlive the writer. Regrouping with late arrivals would
-        # give already-paid steps a new cache identity after a restart.
+    if comparison_batch is None and (phase in COMPARISONS or phase == 'decide'):
+        # Freeze the whole lease before splitting final ballots. A late arrival
+        # could otherwise reshuffle paid groups and change their cache keys on retry.
         group_id = batch[0]['id']
         db.executemany("UPDATE daily_items SET assessment=json_set(assessment,'$.comparison_batch',?) WHERE id=?",
                        [(group_id, item['id']) for item in batch])

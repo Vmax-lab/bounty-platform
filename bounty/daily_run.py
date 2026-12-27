@@ -15,6 +15,8 @@ from . import daily, daily_review, daily_work
 from .daily_links import clean_text, site_origin
 from .db import connect
 
+FINAL_REVIEW_LEAD = timedelta(minutes=8)
+
 
 def settings(app):
     if app.testing:
@@ -84,7 +86,8 @@ def install(app):
     if not app.testing:
         # Do not replay an earlier day or a queued bulletin from before notifications were disabled.
         with connect(app.config['DATABASE'], write=True) as db:
-            db.execute("UPDATE daily_issues SET push='off' WHERE push='queued' AND (day<>? OR NOT ? OR rehearsal=1)",
+            db.execute("""UPDATE daily_issues SET push='off' WHERE push IN ('queued','waiting')
+                          AND (day<>? OR NOT ? OR rehearsal=1)""",
                        (daily.today(), notify))
     if config is None:
         return
@@ -214,6 +217,12 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 delay = 0
             elif state == 'waiting' and at < anchor + timedelta(minutes=45):
                 delay = 45
+            elif not rehearsal and anchor is None and name == 'HF Papers' and not rows:
+                # With no new listing, give today's empty paper feed one more
+                # look before the final vote. Never re-fetch the historical days.
+                review = at.replace(hour=9, minute=0, second=0, microsecond=0) - FINAL_REVIEW_LEAD
+                if at < review:
+                    state, delay = 'waiting', int(review.timestamp()) - now
         except Backoff as exc:
             state = 'failed'
             if kind == 'github':
@@ -345,7 +354,7 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
     notice = ''.join(notes)
     # The final vote waits for the whole intake, unless the deadline needs its last eight minutes.
     grouped = checked and all(f['state'] in ('ready','failed') for f in feeds.values())
-    window = 2 if at>=cutoff-timedelta(minutes=8) else int(grouped)
+    window = 2 if at>=cutoff-FINAL_REVIEW_LEAD else int(grouped)
     if trial:
         window = int(grouped_trial)
     values = (state,paper_state,notice,complete_sources,window)
@@ -356,8 +365,11 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
         db.execute("""UPDATE daily_issues SET state=?,paper_state=?,notice=?,sources_ready=?,final_window=?,selected=?
                       WHERE day=? AND state<>'published'""",(*values,done,day))
         if send:
-            db.execute("""UPDATE daily_issues SET published_at=?,push=CASE WHEN rehearsal=0 AND ? THEN 'queued' ELSE 'off' END
-                          WHERE day=? AND published_at IS NULL""",(at.isoformat(timespec='seconds'),notify,day))
+            # Publish progress on the web even during an outage. Only the first
+            # notification can wait, and only if it was enabled at publication.
+            push = 'queued' if complete_sources or stats['accepted'] or stats['held'] else 'waiting'
+            db.execute("""UPDATE daily_issues SET published_at=?,push=CASE WHEN rehearsal=0 AND ? THEN ? ELSE 'off' END
+                          WHERE day=? AND published_at IS NULL""",(at.isoformat(timespec='seconds'),notify,push,day))
 
 
 def step(path, collector, config, channel, at=None):
@@ -457,7 +469,12 @@ def deliver(channel):
     now = channel.clock()
     day = datetime.fromtimestamp(now / 1000, daily.BEIJING).date().isoformat()
     wanted = """SELECT attempts FROM daily_issues WHERE day=? AND published_at IS NOT NULL
-                AND rehearsal=0 AND push='queued' AND due<=?"""
+                AND rehearsal=0 AND due<=? AND (push='queued' OR (push='waiting' AND
+                    (state='published' OR EXISTS (
+                        SELECT 1 FROM daily_items i WHERE i.day=daily_issues.day AND
+                        ((i.stage='selected' AND i.brief_state='ready') OR
+                         (i.brief_state IN ('queued','writing') AND json_extract(i.assessment,'$.hold') IS NOT NULL))
+                    ))))"""
     with connect(channel.path) as db:
         if not db.execute(wanted, (day, now)).fetchone():
             return False
