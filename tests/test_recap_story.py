@@ -133,6 +133,37 @@ class RecapStoryTest(unittest.TestCase):
         # 确认未出现陈舟不可见的任务
         self.assertNotIn(ids['t_secret'], [t['raw_id'] for p in heavy['projects'] for t in p['tasks']])
 
+    def test_preemption_only_returns_the_current_story(self):
+        self._seed_multi_project()
+        recap_story.request_refresh(self.path, 2, self.term, 'factual')
+        old = self._machine_call('POST', '/recap/next')['data']['next']
+        handoff = dict(kind='recap', user_id=2, term=self.term, style='factual', turn=old['turn'])
+        def status():
+            with connect(self.path) as db:
+                return tuple(db.execute('SELECT status,tries,leased_at FROM recap_stories WHERE user_id=2 AND term=? AND style=?',
+                                        (self.term, 'factual')).fetchone())
+        librarian.ask(self.path, 2, '先回答')
+        result = self._machine_call('POST', '/asks/next', dict(vault=1, handoff=handoff))
+        self.assertTrue(result['data']['handoff_checked'])
+        self.assertEqual(status(), ('queued', 0, None))
+        new = self._machine_call('POST', '/recap/next')['data']['next']
+        self.assertNotEqual(old['turn'], new['turn'])
+        librarian.ask(self.path, 2, '交换后才到的请求')
+        self._machine_call('POST', '/asks/next', dict(vault=1, handoff=handoff))
+        self._machine_call('POST', '/recap/release', dict(handoff, transient=True))
+        self.assertEqual(status(), ('running', 0, new['turn']))
+        project = dict(project=old['project'], source_hash=old['source_hash'],
+                       story=dict(headline='底盘标定工具链', summary='整理标定记录并复测了底盘高度。'))
+        overview = dict(projects_hash=old['projects_hash'], story=dict(
+            tagline='底盘标定工具链交付', rhythm_note='周初整理记录，周五集中复测。',
+            seal='复测', letter='本学期从标定记录开始，逐一找回旧版的测量点，在原来的车上完成了复测，并交出了完整的标定工具链。'))
+        for path, result in (('/recap/project', project), ('/recap/done', overview)):
+            with self.assertRaisesRegex(RuntimeError, '本次领取'):
+                self._machine_call('POST', path, dict(handoff, **result))
+            self.assertEqual(status(), ('running', 0, new['turn']))
+        self._machine_call('POST', '/recap/project', dict(handoff, **project, turn=new['turn']))
+        self.assertEqual(status(), ('queued', 0, None))
+
     def test_map_reduce_incremental_cache_and_style_switch(self):
         ids = self._seed_multi_project()
         recap_story.request_refresh(self.path, 2, self.term, 'factual')

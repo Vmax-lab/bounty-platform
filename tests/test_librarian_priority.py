@@ -213,6 +213,68 @@ class PriorityTest(unittest.TestCase):
         self.assertEqual(answered, [(16,2), (25,1)])
         self.assertEqual(sum(p == '/filing/next' for p, _ in self.requests), 1)
 
+    def test_foreground_never_waits_for_a_second_release_request(self):
+        for kind in ('filing', 'recap'):
+            with self.subTest(kind=kind):
+                self.queued.clear()
+                self.model_exit.clear()
+                checked = []
+                def call(method, path, payload):
+                    self.assertFalse(path.endswith('/release'), '有人等回答时不能再发一次暂退')
+                    if kind == 'recap' and path == '/filing/next':
+                        return dict(data=dict(next=None))
+                    out = self.call(method, path, payload)
+                    if path == '/recap/next':
+                        out['data']['next']['turn'] = 'r'
+                    if path == '/asks/next' and out['data']['next']:
+                        checked.append(payload.get('handoff'))
+                        out['data']['handoff_checked'] = True
+                    return out
+                def respond(item, *args):
+                    self.assertIs(item, self.question)
+                    self.model_exit.set()
+                    raise Stop()
+                with patch.object(librarian, 'complete', self.blocked), patch.object(librarian, 'awake', return_value=True), \
+                        patch.object(mission_recap, 'format_project_prompt', return_value='回顾'), \
+                        patch.object(librarian, 'respond', respond), self.assertRaises(Stop):
+                    librarian.serve(call, 'url', 'model', store=self.store, tidy=False)
+                self.assertEqual(checked, [dict(kind='filing', id=7, turn='a') if kind == 'filing' else
+                                           dict(kind='recap', user_id=3, term='2026', style='factual', turn='r')])
+
+    def test_background_failure_does_not_pause_question_polling(self):
+        self.store.find = lambda n: None
+        sleeps = []
+        def delay(seconds):
+            sleeps.append(seconds)
+            self.queued.set()
+        with patch.object(librarian.time, 'sleep', delay), patch.object(librarian, 'awake', return_value=True), \
+                patch.object(librarian, 'respond', side_effect=Stop), self.assertRaises(Stop):
+            librarian.serve(self.call, 'url', 'model', interval=20, store=self.store, recap=False, tidy=False)
+        self.assertEqual(sleeps, [priority.POLL])
+        self.assertEqual(sum(p == '/filing/next' for p, _ in self.requests), 1)
+
+    def test_once_never_asks_for_another_question_after_one_index_batch(self):
+        polls = []
+        def call(method, path, payload):
+            if path == '/asks/next':
+                polls.append(path)
+                self.assertEqual(len(polls), 1)
+            return self.call(method, path, payload)
+        with patch.object(librarian.mission_find, 'Index') as index, patch.object(librarian, 'file_next', return_value=None):
+            index.return_value.turn.return_value = True
+            result = librarian.serve(call, 'url', 'model', store=self.store, once=True,
+                                     meaning=SimpleNamespace(codes=str, model='embed'), recap=False, tidy=False)
+        self.assertIsNone(result['data']['handled'])
+        self.assertEqual(polls, ['/asks/next'])
+
+    def test_background_rejects_truncated_model_reply_even_with_a_complete_first_tool(self):
+        calls = filed()[1] + [dict(function=dict(name='file_document', arguments='{"title":'))]
+        raw = dict(choices=[dict(finish_reason='length', message=dict(tool_calls=calls))])
+        with patch.object(priority, 'open_model') as opened:
+            opened.return_value.__enter__.return_value.read.return_value = json.dumps(raw).encode()
+            with self.assertRaises(librarian.ModelError):
+                librarian.complete('http://localhost/', 'model', [], [], True, librarian.WAIT, librarian.OUTPUT)
+
     def test_embedding_yields_and_retries_before_index_is_marked_done(self):
         written = []
         class Index:

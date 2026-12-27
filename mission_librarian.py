@@ -110,6 +110,8 @@ def complete(url, model, messages, tools=None, think=False, timeout=420, output=
             text = whole(message.get('content') or '')
     except (OSError, ValueError, RecursionError, KeyError, IndexError, TypeError, AttributeError, http.client.HTTPException) as error:
         raise ModelError(f'模型没有正常回答：{type(error).__name__}') from error
+    if output is not None and choice.get('finish_reason') == 'length':
+        raise ModelError('模型的整理结果没写完。')
     text = re.sub(r'<think>.*?</think>', '', text, flags=re.S).strip()
     if not calls and (not text or '<think>' in text):
         raise ModelError('模型没有给出回答。')
@@ -552,6 +554,8 @@ def file_next(call, url, model, store, say, run=_direct):
     lease = dict(turn=item['turn']) if item.get('turn') else {}
     if not lease:  # 旧站不支持暂退，继续按原协议完成这份，防止消耗失败次数。
         run = _direct
+    elif run is not _direct:
+        run = partial(run, handoff=dict(kind='filing', id=number, **lease))
 
     def refused(why, transient=False):
         say(f'附件 {number}：{why}')
@@ -580,8 +584,9 @@ def file_next(call, url, model, store, say, run=_direct):
             done = f"整理成资料 {saved['doc_id']} 了。" if saved['doc_id'] else '网站没有存成资料，原件收好了。'
         else:   # 网站已经记下了，不用模型
             done = '字多，先放上开头，闲着时再拆。' if given.get('filing') == 'done' else f"{given.get('note') or '没有整理'}。原件收好了。"
-    except mission_priority.Interrupted:
-        refused('先回答提问，稍后重新整理。', transient=True)
+    except mission_priority.Interrupted as pause:
+        if not pause.handoff_checked:
+            refused('先回答提问，稍后重新整理。', transient=True)
         raise
     except ModelError as error:
         return refused(str(error))
@@ -832,13 +837,16 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
     # 仅后台编码调用可以中断。索引事务留在主线程，问答仍用原来的 meaning。
     encoder = SimpleNamespace(model=meaning.model, codes=partial(run, meaning.codes)) if meaning else None
     index, left, checked = mission_find.Index(store.root, encoder, check=questions.check) if encoder else None, False, None
-    chronicler = mission_recap.Recapping(call, url, model, say, partial(run, complete), partial(run, awake), hide) if recap else None
+    chronicler = mission_recap.Recapping(call, url, model, say, complete, partial(run, awake), hide,
+                                        run=questions.run if not once else None) if recap else None
     desk = Tidying(call, url, model, store, say, run) if tidy else None
-    idle_until = 0
+    idle_until = retry_at = 0
     while True:
         item, filed, failed, answered, coded, recapped, tidied = None, None, False, False, False, None, None
+        polled = False
         try:
             item = questions.next()
+            polled = True
             if item:
                 idle_until = 0
                 started = time.monotonic()
@@ -851,7 +859,7 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
                 else:
                     say(f'问题 {item["id"]} 答好了，查了 {rounds} 轮，用了 {time.monotonic() - started:.0f} 秒。' if answered else
                         f'问题 {item["id"]} 用到的内容刚刚改了谁能看，这次的回答不要了，重新答。')
-            elif not questions.ready() or time.monotonic() < idle_until:
+            elif not questions.ready() or time.monotonic() < max(idle_until, retry_at):
                 time.sleep(mission_priority.POLL)
                 continue
             elif filed := file_next(call, url, model, store, say, run):
@@ -893,14 +901,18 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
             say(str(error))
             if questions.pending is not None:  # 暂退未收到回执，仍须回答已经取走的问题。
                 continue
-        if (left or coded and (desk or chronicler) and not once) and not item and not filed and not failed:
+        if not once and (left or coded and (desk or chronicler)) and not item and not filed and not failed:
             continue
         if once:
             return dict(ok=True, data=dict(handled=item['id'] if item else None, answered=answered,
                                            filed=filed[0] if filed and filed[1] else None,
                                            **({'recapped' if recapped[1] else 'recapping': recapped[0]} if recapped else {}),
                                            **({'tidied' if tidied[1] else 'tidying': tidied[0]} if tidied else {})))
-        if failed:
+        if failed and polled and not item:
+            # 后台失败只推迟下一次整理，前台仍按原频率查题。
+            retry_at = time.monotonic() + interval
+            time.sleep(mission_priority.POLL)
+        elif failed:
             time.sleep(interval)
         elif not (item or filed or recapped or tidied):
             idle_until = time.monotonic() + interval

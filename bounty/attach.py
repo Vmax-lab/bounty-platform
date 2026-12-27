@@ -768,6 +768,23 @@ def filing_done(path, file_id, title, folder_name, summary, points, turn=None):
         return dict(filing='done', note='', doc_id=doc_id)
 
 
+def _return_attempt(db, row):
+    db.execute('UPDATE attachments SET tries=tries-1 WHERE id=?', (row['id'],))
+    return _close(db, row, 'waiting')
+
+
+def pause_filing(db, file_id, turn):
+    """和领题共用事务。原件已收起、已换手或已经完成时，不动它也不挡提问。"""
+    if not turn:
+        return
+    try:
+        row = _taken(db, file_id, turn)
+    except InvalidAction:
+        return
+    if row['filing'] == 'waiting':
+        _return_attempt(db, row)
+
+
 def filing_release(path, file_id, turn=None, transient=False):
     """为提问让路时退回本次尝试；实际失败仍按原次数上限处理。"""
     if type(transient) is not bool:
@@ -779,8 +796,7 @@ def filing_release(path, file_id, turn=None, transient=False):
         if transient:
             if turn is None:
                 raise InvalidAction('暂退需要本次领取的 turn。')
-            db.execute('UPDATE attachments SET tries=tries-1 WHERE id=?', (file_id,))
-            return _close(db, row, 'waiting')
+            return _return_attempt(db, row)
         return _close(db, row, 'failed' if row['tries'] >= TRIES else 'waiting')
 
 

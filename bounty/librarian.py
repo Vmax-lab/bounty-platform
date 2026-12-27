@@ -212,23 +212,50 @@ def _before(db, row):
     return [dict(question=old['question'], answer=old['answer']) for old in rows], vault.seen(db, row['user_id'], refs)
 
 
-def next_ask(path):
+def _last_poll(db, poll):
+    """只有一台常驻机器。只记上次实际领走的题号和轮次，不保存问题或上下文。"""
+    if poll is not None:
+        saved = db.execute("SELECT value FROM meta WHERE key='librarian_poll'").fetchone()
+        if saved:
+            key, number, turn = json.loads(saved[0])
+            if key == poll:
+                return number, turn
+
+
+def next_ask(path, on_claim=None, poll=None):
     """取走排在最前的一个问题；没有就返回 None。平时只读，一分钟记一次「来过」。"""
+    if poll is not None and not re.fullmatch('[0-9a-f]{32}', poll):
+        raise InvalidAction('poll 需要是 32 位小写十六进制编号。')
     waiting = 'answered_at IS NULL AND tries<? AND (taken_at IS NULL OR taken_at<=?)'
     with connect(path) as db:
         seen = db.execute("SELECT value FROM meta WHERE key='librarian_at'").fetchone()
-        if seen and seen[0] > ago(1) and not db.execute(f'SELECT 1 FROM asks WHERE {waiting} LIMIT 1', (TRIES, ago(LEASE))).fetchone():
+        if seen and seen[0] > ago(1) and not _last_poll(db, poll) and not db.execute(
+                f'SELECT 1 FROM asks WHERE {waiting} LIMIT 1', (TRIES, ago(LEASE))).fetchone():
             return None
     with connect(path, write=True) as db:
         _here(db)
-        row = db.execute(f'SELECT * FROM asks WHERE {waiting} ORDER BY id LIMIT 1', (TRIES, ago(LEASE))).fetchone()
+        repeat = _last_poll(db, poll)
+        if repeat:
+            row = db.execute('''SELECT * FROM asks WHERE id=? AND tries=? AND answered_at IS NULL
+                                AND rounds=0 AND taken_at>?''', (*repeat, ago(LEASE))).fetchone()
+            if row and any(not step.get('context') for step in json.loads(row['trail'])):
+                return None
+        else:
+            row = db.execute(f'SELECT * FROM asks WHERE {waiting} ORDER BY id LIMIT 1', (TRIES, ago(LEASE))).fetchone()
         if not row:
             return None
+        # 即使是补拿，也按此刻的权限取上下文，保留原始租期和尝试次数。
         before, refs = _before(db, row)
         history = [dict(say='', refs=sorted(refs), context=True)] if refs else []
-        db.execute('UPDATE asks SET taken_at=?,tries=tries+1,rounds=0,trail=? WHERE id=?', (now(), json.dumps(history), row['id']))
+        turn = row['tries'] if repeat else row['tries'] + 1
+        db.execute('UPDATE asks SET taken_at=?,tries=?,rounds=0,trail=? WHERE id=?',
+                   (row['taken_at'] if repeat else now(), turn, json.dumps(history), row['id']))
+        if poll and not repeat:
+            db.execute("INSERT OR REPLACE INTO meta (key,value) VALUES ('librarian_poll',?)", (json.dumps([poll, row['id'], turn]),))
         rooms = vault.rooms(db, row['user_id'])
-    return dict(id=row['id'], turn=row['tries'] + 1, question=row['question'], project=row['project'], rooms=rooms, before=before, today=now()[:10], readings=_readings(row))
+        if on_claim:
+            on_claim(db)  # 领题和让出后台这一步一起生效。断线不会卡在两次请求中间。
+    return dict(id=row['id'], turn=turn, question=row['question'], project=row['project'], rooms=rooms, before=before, today=now()[:10], readings=_readings(row))
 
 
 def _taken(db, ask_id, turn=None):

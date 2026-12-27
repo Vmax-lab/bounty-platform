@@ -1,5 +1,6 @@
 """单个领题者。只有不写入库或网站的计算能放到旁边等，收到提问就放弃这一步。"""
 import http.client
+import secrets
 import socket
 import threading
 import time
@@ -16,6 +17,10 @@ _local = threading.local()
 
 class Interrupted(Exception):
     """前台已领到问题。不能按模型出错或整理失败处理。"""
+
+    def __init__(self, handoff_checked=False):
+        super().__init__()
+        self.handoff_checked = handoff_checked
 
 
 class _Step:
@@ -93,21 +98,34 @@ class Questions:
     def __init__(self, call, say, interval, once):
         self.call, self.say, self.interval, self.once = call, say, interval, once
         self.pending = self.retiring = None
+        self.poll = None
         self.check_at = time.monotonic() + POLL
+
+    def _poll(self, handoff=None):
+        body = dict(vault=1)
+        if not self.once:
+            # 只在拿到回执后换编号。站点已领题而网络断开时，下一次仍取回原题。
+            self.poll = self.poll or secrets.token_hex(16)
+            body['poll'] = self.poll
+        if handoff:
+            body['handoff'] = handoff
+        data = self.call('POST', '/asks/next', body)['data']
+        self.poll = None
+        self.check_at = time.monotonic() + POLL
+        return data
 
     def next(self):
         if self.pending is not None:
             item, self.pending = self.pending, None
             return item
-        item = self.call('POST', '/asks/next', dict(vault=1))['data']['next']
-        self.check_at = time.monotonic() + POLL
-        return item
+        return self._poll()['next']
 
-    def check(self):
+    def check(self, handoff=None):
         if self.once or time.monotonic() < self.check_at:
             return
         try:
-            self.pending = self.next()
+            data = self._poll(handoff)
+            self.pending = data['next']
         except Exception as error:
             if getattr(error, 'exit_code', None) not in (4, 5):
                 raise
@@ -116,18 +134,18 @@ class Questions:
             return
         if self.pending is not None:
             # 领题比取用后台结果优先，即使轮询过程中模型已答完。
-            raise Interrupted()
+            raise Interrupted(data.get('handoff_checked') is True)
 
-    def run(self, work, *args):
+    def run(self, work, *args, handoff=None):
         """只把耗时的抽取或单次推理交给线程。领题、校验、写入和重试都在原循环。"""
         if self.once:
             return work(*args)
-        self.check()  # 连着几次短操作也共用一个轮询时钟。
+        self.check(handoff)  # 连着几次短操作也共用一个轮询时钟。
         step = _Step()
         threading.Thread(target=step.compute, args=(work, args), daemon=True).start()
         try:
             while not step.done.wait(max(0, self.check_at - time.monotonic())):
-                self.check()
+                self.check(handoff)
             return step.answer.result()
         finally:
             if not step.done.is_set():

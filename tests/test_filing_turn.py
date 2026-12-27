@@ -3,7 +3,8 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from bounty import archive, attach, library
+import mission_priority
+from bounty import archive, attach, librarian, library
 from bounty.db import connect, initialize
 from bounty.service import InvalidAction
 from tests.test_attachments import Fixture, HOURS
@@ -66,6 +67,106 @@ class FilingTurnTest(Fixture):
             self.assertEqual((self.row(n)['tries'], result['filing']), (tries, state))
         self.assertIsNone(self.machine('/filing/next', dict(interruptible=True))['next'])
         self.reject(n, dict(turn=turn))
+
+    def test_claim_refunds_third_filing_even_if_no_other_request_arrives(self):
+        _, n = self.sent()
+        self.set(n, tries=2)
+        turn = self.claim(n)
+        self.machine(f'/filing/{n}/text', dict(turn=turn, text='步骤', total=2))
+        take = dict(vault=1, handoff=dict(kind='filing', id=n, turn=turn))
+        before = self.row(n)
+        self.assertIsNone(self.machine('/asks/next', take)['next'])
+        self.assertEqual(self.row(n), before)
+        asked = librarian.ask(self.path, 1, '先答这个')
+        found = self.machine('/asks/next', take)
+        self.assertEqual(found['next']['id'], asked)
+        self.assertTrue(found['handoff_checked'])
+        # 领题后即使断线或重启，也不依赖另一次暂退请求。
+        initialize(self.path)
+        row = self.row(n)
+        self.assertEqual((row['tries'], row['taken_at'], row['text'], row['filing_turn']), (2, None, '', None))
+        later = self.claim(n)
+        self.assertNotEqual(later, turn)
+        librarian.ask(self.path, 1, '再问一个')
+        self.assertIsNotNone(self.machine('/asks/next', take)['next'])
+        self.assertEqual(self.row(n)['filing_turn'], later)
+        self.assertEqual(self.row(n)['tries'], 3)
+
+    def test_pause_and_question_claim_rollback_together(self):
+        _, n = self.sent()
+        turn = self.claim(n)
+        ask_id = librarian.ask(self.path, 1, '什么尺寸')
+        before = self.row(n)
+        with connect(self.path, write=True) as db:
+            db.execute("""CREATE TRIGGER do_not_pause BEFORE UPDATE OF taken_at ON attachments
+                          WHEN NEW.taken_at IS NULL BEGIN SELECT RAISE(ABORT, 'injected'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'injected'):
+            librarian.next_ask(self.path, lambda db: attach.pause_filing(db, n, turn))
+        self.assertEqual(self.row(n), before)
+        asked = self.machine('/asks/next', dict(vault=1))['next']
+        self.assertEqual((asked['id'], asked['turn']), (ask_id, 1))
+
+    def test_lost_claim_response_reuses_only_current_unstarted_question(self):
+        _, n = self.sent()
+        job = dict(kind='filing', id=n, turn=self.claim(n))
+        first, second = (librarian.ask(self.path, 1, q) for q in ('第一个', '第二个'))
+        polls = []
+        def lost(method, path, data):
+            polls.append(data)
+            out = self.machine(path, data)
+            if len(polls) <= 3:
+                raise TimeoutError('站点已提交，回执丢失')
+            return dict(data=out)
+        worker = mission_priority.Questions(lost, str, 10, False)
+        for _ in range(3):
+            with self.assertRaises(TimeoutError):
+                worker._poll(job)
+        self.assertEqual(self.row(n)['tries'], 0)
+        item = worker.next()
+        self.assertEqual((item['id'], item['turn']), (first, 1))
+        self.assertEqual(len({x['poll'] for x in polls}), 1)
+        self.machine(f'/asks/{first}/step', dict(turn=1, did=[dict(say='开始看', refs=[])]))
+        self.assertIsNone(self.machine('/asks/next', polls[0])['next'])
+        item = worker.next()
+        self.assertEqual((item['id'], item['turn']), (second, 1))
+        self.assertNotEqual(polls[-1]['poll'], polls[0]['poll'])
+
+    def test_ended_or_expired_claim_wont_reappear_on_same_poll(self):
+        for state in ('released', 'answered', 'expired'):
+            with self.subTest(state=state):
+                number = librarian.ask(self.path, 1, '核对领取')
+                data = dict(vault=1, poll=f'{number:032x}')
+                item = self.machine('/asks/next', data)['next']
+                self.assertEqual(item['id'], number)
+                if state == 'released':
+                    librarian.release(self.path, number, 1)
+                elif state == 'answered':
+                    librarian.answer(self.path, number, '完成', turn=1)
+                else:
+                    with connect(self.path, write=True) as db:
+                        db.execute('UPDATE asks SET taken_at=? WHERE id=?', (HOURS(-1), number))
+                self.assertIsNone(self.machine('/asks/next', data)['next'])
+                if state != 'answered':
+                    fresh = self.machine('/asks/next', dict(vault=1, poll=f'{number+100:032x}'))['next']
+                    self.assertEqual((fresh['id'], fresh['turn']), (number, 2))
+                    librarian.answer(self.path, number, '完成', turn=2)
+
+    def test_handoff_cannot_change_a_hidden_or_legacy_attachment(self):
+        task, n = self.sent()
+        turn = self.claim(n)
+        self.make_private(task)
+        before = self.row(n)
+        librarian.ask(self.path, 1, '先回答')
+        self.machine('/asks/next', dict(vault=1, handoff=dict(kind='filing', id=n, turn=turn)))
+        self.assertEqual(self.row(n), before)
+        _, other = self.sent()
+        self.machine('/filing/next')
+        before = self.row(other)
+        librarian.ask(self.path, 1, '接着问')
+        for bad in (True, {}, dict(kind='filing', id=other, turn=''), dict(kind='other', turn=turn)):
+            self.machine('/asks/next', dict(vault=1, handoff=bad), status=400)
+        self.machine('/asks/next', dict(vault=1, handoff=dict(kind='filing', id=other, turn=turn)))
+        self.assertEqual(self.row(other), before)
 
     def test_expiry_and_legacy_clients(self):
         _, n = self.sent()
