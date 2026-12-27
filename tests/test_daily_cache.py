@@ -98,6 +98,25 @@ class Reuse(WritingFixture):
         with connect(self.path, write=True) as db:
             db.execute("UPDATE daily_items SET turn=turn+1,due=0,brief_state='queued'")
 
+    def test_mismatched_project_evidence_and_bad_reason_do_not_hold_the_issue(self):
+        self.stage(count=3)
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET kind='github' WHERE id=2")
+            db.execute("UPDATE daily_items SET kind='news' WHERE id=3")
+        replies = [completion([answer(1, True),
+                               dict(answer(2, True), change='实用项目', proof='官方模型卡', reason=reason),
+                               dict(answer(3, True), change='研究进展', proof='机构原文',
+                                    reason='发布方说明了试验范围。')])
+                   for reason in ('创新的方法可以帮助创作者。', '')]
+        self.model.side_effect = replies
+        self.assertEqual(self.editor.turn(), 3)
+        self.assertEqual(self.charges(), 2)
+        with connect(self.path) as db:
+            rows = db.execute("SELECT id,stage,assessment FROM daily_items ORDER BY id").fetchall()
+        self.assertEqual([r['stage'] for r in rows], ['edit','rejected','edit'])
+        self.assertIn('本栏', json.loads(rows[1]['assessment'])['reason'])
+        self.assertFalse(any(json.loads(r['assessment']).get('hold') for r in rows))
+
     def test_json_server_error_without_output_retains_budget_but_allows_bounded_retry(self):
         self.stage(count=3)
         error = dict(error=dict(type='server_error'))

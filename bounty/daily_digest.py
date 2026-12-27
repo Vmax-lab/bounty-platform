@@ -16,6 +16,7 @@ RUBRIC = {
     'news': ('研究影响', '新信息', '一手证据', '可信度', '行动价值'),
 }
 LEAD = ('one', '一句话', 40)
+FACT_CELLS = frozenset(('one', 'what'))
 CELLS = {
     'paper': (LEAD, ('why', '为什么选它', 60), ('problem', '卡在哪', 80), ('limits', '别全信', 80),
               ('use', '对我们有什么用', 60), ('access', '权重与数据', 60)),
@@ -143,6 +144,8 @@ def assess(row, raw, policy, *, verdict=None, named=False):
     cells = []
     for key, label, size in CELLS[kind]:
         item = raw['cells'][key]
+        if named and key in FACT_CELLS and item['basis'] not in ('claim','experiment'):
+            raise ValueError('一句话和资讯事实都要有本条原文短引支持。')
         try:
             text = _sentence(item['text'], size, numbers)
             quote = _quote(item['quote'], source)
@@ -154,6 +157,8 @@ def assess(row, raw, policy, *, verdict=None, named=False):
         except ValueError:
             if key in ('one', 'why'):
                 raise ValueError('一句话或入选理由需缩短并核准引文数字。') from None
+            if named and key in ('problem', 'what'):
+                raise ValueError('请核准论文的问题背景或资讯事实，缩短并保留原文证据。') from None
             omitted += 1
             basis, text, quote = 'uncertain', '未能核实。', ''
         cells.append(dict(key=key, label=label, text=text, basis=basis, quote=quote))
