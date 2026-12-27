@@ -421,6 +421,51 @@ class Reuse(WritingFixture):
         self.assertIsNone(self.editor.turn())
         self.assertEqual(self.charges(),2)
 
+    def test_new_arrivals_and_extra_signals_do_not_rebill_a_lost_screen(self):
+        self.stage('screen',2)
+        one = dict(id=1,grade='值得看',reason='实测对照。')
+        self.model.side_effect = [completion([one]),completion([one])]
+        self.interrupt_done()
+        self.assertEqual(self.charges(),2)
+        self.restart()
+        self.now += 601
+        self.assertIsNone(daily_work.next_one(self.path))
+        daily.ingest(self.path,DAY,[dict(paper(1),hf_upvotes=18),paper(3)])
+        self.now += 61
+        with patch('sys.stderr',new_callable=io.StringIO):
+            self.assertEqual(self.editor.turn(),1)
+        self.assertEqual(self.charges(),2)
+        self.assertEqual(self.model.call_count,2)
+        fresh = daily_work.next_one(self.path)
+        self.assertEqual(fresh['phase'],'screen')
+        self.assertEqual([r['id'] for r in fresh['items']],[3])
+        with connect(self.path) as db:
+            states = db.execute('SELECT stage,assessment FROM daily_items ORDER BY id').fetchall()
+        self.assertEqual([r[0] for r in states],['compare','screen','screen'])
+        self.assertEqual(json.loads(states[0][1])['hf_upvotes'],18)
+        self.assertNotIn('comparison_batch',json.loads(states[0][1]))
+        self.assertNotIn('batch_hints',json.loads(states[0][1]))
+
+    def test_metered_empty_correction_parks_only_unresolved_item_even_on_redelivery(self):
+        self.stage('screen',2)
+        one = dict(id=1,grade='值得看',reason='实测对照。')
+        self.model.side_effect = [completion([one]),completion([])]
+        with patch('sys.stderr',new_callable=io.StringIO) as log:
+            self.interrupt_done()
+        self.assertIn('screen 条目 2 已暂停',log.getvalue())
+        self.assertIn('本机账目 2',log.getvalue())
+        self.reclaim()
+        self.restart()
+        with patch('sys.stderr',new_callable=io.StringIO):
+            self.assertEqual(self.editor.turn(),1)
+        self.now += 3600
+        job = daily_work.next_one(self.path)
+        self.assertEqual((job['phase'],[r['id'] for r in job['items']]),('compare',[1]))
+        self.assertIn('等人核对 screen 条目 2',daily_rehearsal.status(Path(self.path),DAY))
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(self.charges(),2)
+        self.assertIsNone(daily_work.next_one(self.path))
+
     def test_transient_vote_only_exhausts_its_group_and_preserves_paid_holds(self):
         self.stage(count=120)
         attempts = {1: 0, 2: 0, 3: 0}

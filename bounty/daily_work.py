@@ -164,7 +164,8 @@ def _input(row, detail):
 def next_one(path, demand_only=False):
     now = int(time.time())
     # Cheap idle checks avoid a write transaction per poll. A dedicated poller leaves batch work alone.
-    extra = " AND detail_state IN ('queued','fetching','writing')" if demand_only else ''
+    extra = (" AND detail_state IN ('queued','fetching','writing')" if demand_only
+             else " AND json_extract(assessment,'$.missing_decision') IS NULL")
     with connect(path) as db:
         if (not db.execute('SELECT 1 FROM daily_items WHERE ' + DUE + extra + ' LIMIT 1', (now,)).fetchone()
                 and (demand_only or not db.execute('SELECT 1 FROM daily_issues WHERE '+RANK_DUE+' LIMIT 1',(now,)).fetchone())):

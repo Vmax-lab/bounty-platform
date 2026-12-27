@@ -16,6 +16,8 @@ from .db import connect
 LIMITS = {'screen': 36, 'compare': 40, 'review': 1, 'pdf': 1, 'decide': 120, 'edit': 1}
 FINAL_LEASE = 30 * 60
 PAID = LIMITS.keys() - {'pdf'}
+COMPARISONS = ('screen','compare')
+HINTS = ('comment','code_urls','hf_upvotes','signals','files')
 PENDING = "stage IN ('screen','compare','review','pdf','decide','edit')"
 MATERIAL = "stage IN ('source','read')"
 HTML_ERRORS = {'timeout': '读取超时', 'budget': '超出传输限制', 'invalid': '正文无法识别',
@@ -138,9 +140,10 @@ def inputs(row):
         return daily_digest.ballot(row,notes)
     item = dict(id=row['id'],kind=row['kind'],title=row['original_title'],abstract=row['abstract'],
                 tags=json.loads(row['tags']),**{k:v for k,v in public.items() if k!='sources'})
-    for name in ('comment','code_urls','hf_upvotes','signals','files'):
-        if name in notes:
-            item[name] = code_urls(notes[name]) if name == 'code_urls' else notes[name]
+    hints = notes.get('batch_hints',notes) if row['stage'] in COMPARISONS else notes
+    for name in HINTS:
+        if name in hints:
+            item[name] = code_urls(hints[name]) if name == 'code_urls' else hints[name]
     if row['stage'] in ('review','edit'):
         item['text'] = row['body']
         if notes.get('pdf'):
@@ -158,7 +161,8 @@ def inputs(row):
 def lease(db, now, ttl):
     # Final comparison spans all kinds. Keep one lease per edition and leave time for the editors.
     first = db.execute(f"""SELECT i.day,i.stage,i.kind,json_extract(i.assessment,'$.hold'),
-               json_extract(i.assessment,'$.vote_retry') AS vote_retry
+               json_extract(i.assessment,'$.vote_retry') AS vote_retry,
+               json_extract(i.assessment,'$.comparison_batch') AS comparison_batch
         FROM daily_items i JOIN daily_issues d ON d.day=i.day
         WHERE {PENDING} AND i.due<=? AND i.brief_state='queued'
         AND json_extract(i.assessment,'$.missing_decision') IS NULL
@@ -178,12 +182,14 @@ def lease(db, now, ttl):
                  stage='screen' DESC,review_order,i.id LIMIT 1""",(now,now,now)).fetchone()
     if not first:
         return None
-    day, phase, kind, hold, vote_retry = first
+    day, phase, kind, hold, vote_retry, comparison_batch = first
     columns = 'id,kind,original_title,meta,turn,assessment,stage' if phase=='decide' else '*'
     rows = db.execute(f"""SELECT {columns} FROM daily_items WHERE day=? AND stage=? AND (kind=? OR stage='decide')
                   AND brief_state='queued' AND due<=? AND json_extract(assessment,'$.hold') IS ?
                   AND json_extract(assessment,'$.vote_retry') IS ?
-                  ORDER BY review_order,id LIMIT ?""", (day,phase,kind,now,hold,vote_retry,LIMITS[phase]))
+                  AND json_extract(assessment,'$.comparison_batch') IS ?
+                  AND json_extract(assessment,'$.missing_decision') IS NULL
+                  ORDER BY review_order,id LIMIT ?""",(day,phase,kind,now,hold,vote_retry,comparison_batch,LIMITS[phase]))
     batch, size, turn = [], 0, 1
     for row in rows:
         item = inputs(row)
@@ -195,6 +201,12 @@ def lease(db, now, ttl):
         turn = max(turn,row['turn']+1)
     if phase == 'decide':
         ttl = FINAL_LEASE
+    if phase in COMPARISONS and comparison_batch is None:
+        # A lease can outlive the writer. Regrouping with late arrivals would
+        # give already-paid steps a new cache identity after a restart.
+        group_id = batch[0]['id']
+        db.executemany("UPDATE daily_items SET assessment=json_set(assessment,'$.comparison_batch',?) WHERE id=?",
+                       [(group_id, item['id']) for item in batch])
     db.executemany("""UPDATE daily_items SET turn=?,brief_state='writing',due=?,tries=tries+1,
                    assessment=json_remove(assessment,'$.hold') WHERE id=?""",
                    [(turn,now+ttl,item['id']) for item in batch])
@@ -249,6 +261,8 @@ def _material(row, value, info, changes):
 
 def checked(row, phase, value, position):
     info = json.loads(row['assessment'])
+    info.pop('comparison_batch',None)
+    info.pop('batch_hints',None)
     changes = dict(tries=0,due=0,brief_state='queued')
     if phase=='pdf':
         _material(row, value, info, changes)
@@ -343,7 +357,7 @@ def finish(db, data, records, release, now, retry, update):
                              (n,data['phase'],data['turn'],now)).fetchone()
         if not row:
             continue
-        if not release and data['phase'] in ('screen','compare') and v.get('missing_decision') is True:
+        if not release and data['phase'] in COMPARISONS and v.get('missing_decision') is True:
             # A smaller new lease would have a different paid identity. Keep the
             # omitted item out of automatic retries and visible to the operator.
             info = dict(json.loads(row['assessment']),hold=n,missing_decision=True,

@@ -6,7 +6,7 @@ from bounty.daily_copy import _text
 from bounty.daily_digest import BASIS, QUALITY, CELLS, DEFECTS, FACT_CELLS, LEVELS, RUBRIC, assess, examine
 from bounty.daily_text import excerpt
 from mission_daily_paper import write_json
-from mission_daily_pool import encode, for_reply
+from mission_daily_pool import PaidStep, encode, for_reply
 from mission_daily_schema import NUMBER, STRING, array, enum, obj, strict
 
 PUBLIC = ('id','kind','title','abstract','stars','stars_per_day','growth_basis','license','comment','hf_upvotes',
@@ -97,7 +97,7 @@ def signals(row):
     return data
 
 
-def compare(pool, rows, budget, root, policy, *, coarse=False, checkpoints=None):
+def compare(pool, rows, budget, root, policy, *, coarse=False, checkpoints=None, on_hold=None):
     """Relative ordering within one group, with absolute thresholds across groups. No top-k truncation."""
     root.mkdir(mode=0o700,exist_ok=True)
     pending = {row['id']:row for row in rows}
@@ -127,6 +127,13 @@ def compare(pool, rows, budget, root, policy, *, coarse=False, checkpoints=None)
                         continue
                     result.append(dict(id=n,grade=item['grade'],reason=reason))
                     pending.pop(n)
+        except PaidStep as exc:
+            if not (checkpoints and result and on_hold):
+                raise
+            # A paid but unusable correction concerns only the remaining IDs.
+            # Do not put the local billing identifier in the server response.
+            on_hold(list(pending),exc)
+            break
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             pass
         if checkpoints:

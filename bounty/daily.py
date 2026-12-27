@@ -132,6 +132,10 @@ def ingest(path, day, items, *, legacy=False, connection=None):
                     meta['sources'] = sources(dict(meta, sources=meta['sources'] + links))
                     prior = json.loads(old['assessment'])
                     if not legacy:
+                        # Keep the paid comparison reproducible. New signals remain
+                        # available to the next stage, even when two feeds overlap.
+                        if 'comparison_batch' in prior and 'batch_hints' not in prior:
+                            prior['batch_hints'] = {k:prior[k] for k in daily_review.HINTS if k in prior}
                         prior['official'] = list(dict.fromkeys(prior.get('official',[])+info['official']))[:4]
                         prior['hf_upvotes'] = max(prior.get('hf_upvotes',0),info['hf_upvotes'])
                         prior['code_urls'] = daily_links.code_urls(prior.get('code_urls', []) + info['code_urls'])

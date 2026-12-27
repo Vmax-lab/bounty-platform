@@ -238,7 +238,8 @@ class Editor(Writer):
                         if works:
                             row['previous_work'] = works
                 return compare(self.pool, rows, budget, folder, daily_digest.POLICY,
-                               coarse=phase == 'screen', checkpoints=checks)
+                               coarse=phase == 'screen', checkpoints=checks,
+                               on_hold=lambda ids,err:log_hold(job['day'],phase,ids,err))
             if phase == 'decide':
                 return mission_daily_vote.select(self.pool, rows, budget, folder, checkpoints=checks)
             if phase == 'review':
