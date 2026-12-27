@@ -300,6 +300,7 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
             return
         stats = db.execute("""SELECT count(*) n,sum(stage='selected') accepted,
             sum(brief_state IN ('queued','writing') AND json_extract(assessment,'$.hold') IS NULL) pending,
+            sum(brief_state IN ('queued','writing') AND json_extract(assessment,'$.hold') IS NOT NULL) held,
             sum(brief_state='failed') failed,
             sum(budget IN ('issue','key') AND brief_state='failed') stopped,
             sum(kind='paper' AND NOT coalesce(json_extract(assessment,'$.recent'),0)) new_papers
@@ -318,6 +319,9 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
         # A daytime rehearsal has no deadline. Never publish a partial intake just because it is past 09:00.
         grouped_trial = checked and all(f['state']!='paging' for f in feeds.values())
         send = not early and grouped_trial and not stats['pending']
+    # Held work never delays a scheduled push. An empty page must not look like a final rejection.
+    if stats['held'] and not stats['accepted']:
+        done = False
     notes = []
     if paper_state=='waiting':
         notes.append('还在等今天的论文公告。')
@@ -406,12 +410,30 @@ def _bulletin(db, day, origin):
     parts.append(f"论文 {counts['paper']} 篇 · GitHub {counts['github']} 个 · 资讯 {counts['news']} 条")
     notes = []
     if issue['paper_state'] == 'none':
-        notes.append('今天没有新论文')
+        if rows and not counts['paper'] and issue['state'] == 'published':
+            notes.append('今天没有新论文')
+        else:
+            notes.append('arXiv 今天没有新论文公告')
     elif issue['paper_state'] != 'ready':
         notes.append('论文还在补')
-    if not rows and issue['state']=='published':
-        notes.append(daily.unfinished_notice(db, day) or '今天没有特别值得看的')
-    if issue['state'] == 'partial':
+    if not rows:
+        # Recheck the private queue at delivery. A zero visible count says nothing about review.
+        pending, failed = db.execute("""SELECT
+            sum(brief_state IN ('queued','writing') AND json_extract(assessment,'$.hold') IS NULL),
+            sum(brief_state='failed') FROM daily_items WHERE day=?""", (day,)).fetchone()
+        held = daily.unfinished_notice(db, day)
+        if pending:
+            notes.append('部分简读还在审稿')
+        if failed:
+            notes.append('部分原文未取得或简读未通过核对')
+        if held:
+            notes.append(held)
+        if not (held or pending or failed):
+            if issue['state']=='published':
+                notes.append('今天没有特别值得看的')
+            elif issue['state']=='partial':
+                notes.append('部分内容待补，请在网页查看进度')
+    elif issue['state'] == 'partial':
         notes.append('部分内容待补，请在网页查看进度')
     if when.weekday() == 6 and db.execute("""SELECT 1 FROM daily_items WHERE kind='paper'
             AND day>=? AND day<? AND brief_state='ready' LIMIT 1""",
