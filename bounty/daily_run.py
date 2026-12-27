@@ -222,7 +222,7 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 # look before the final vote. Never re-fetch the historical days.
                 review = at.replace(hour=9, minute=0, second=0, microsecond=0) - FINAL_REVIEW_LEAD
                 if at < review:
-                    state, delay = 'waiting', int(review.timestamp()) - now
+                    state, delay = 'recheck', int(review.timestamp()) - now
         except Backoff as exc:
             state = 'failed'
             if kind == 'github':
@@ -353,7 +353,8 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
     state = ('published' if done else 'partial') if early or send else 'writing' if stats['n'] else 'waiting'
     notice = ''.join(notes)
     # The final vote waits for the whole intake, unless the deadline needs its last eight minutes.
-    grouped = checked and all(f['state'] in ('ready','failed') for f in feeds.values())
+    # A successful empty listing can be revisited without holding up votes on other stories.
+    grouped = checked and all(f['state'] in ('ready','failed','recheck') for f in feeds.values())
     window = 2 if at>=cutoff-FINAL_REVIEW_LEAD else int(grouped)
     if trial:
         window = int(grouped_trial)

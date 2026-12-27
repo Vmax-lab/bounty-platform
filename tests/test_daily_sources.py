@@ -627,6 +627,8 @@ class Publication(Fixture):
         self.service.headlines.side_effect = headlines
         self.now = at(8, 15, day)
         self.collect(config)
+        # The scheduled second look must not delay votes on existing stories.
+        self.assertEqual(self.state()['final_window'], 1)
         self.now = at(8, 51, day)
         self.collect(config)
         self.assertEqual(self.service.headlines.call_count, len(source.NEWS))
