@@ -17,7 +17,7 @@ from mission_daily_judge import decide, edit
 from mission_daily_pool import Budget, NANO, PRICES, Pool, Unavailable, amount, encode, openai, price
 from mission_daily_reading import publish
 
-EXTRA = 1.50
+EXTRA = 0.75
 
 
 def drafts(root):

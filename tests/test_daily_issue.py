@@ -125,7 +125,7 @@ class Sample(unittest.TestCase):
             with self.assertRaises(Unavailable):
                 self.execute()
         rates = issue.load(PRICES)
-        self.assertEqual((rates['limits_usd']['issue'],rates['limits_usd']['demand']),(8,12))
+        self.assertEqual(rates['limits_usd'],dict(issue=4,demand=6,paper=1,key=5,trial=5))
         rates['limits_usd']['issue'] = 0
         self.args.prices = self.args.raw.parent/'rates'
         self.args.prices.write_text(json.dumps(rates))

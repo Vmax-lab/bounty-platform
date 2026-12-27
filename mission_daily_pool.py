@@ -167,7 +167,9 @@ class Pool:
                 raise ValueError()
             names.add(name)
             secrets.add(key)
-            cap = amount(member['daily_usd']) if 'daily_usd' in member else self.limits['key']
+            cap = self.limits['key']
+            if 'daily_usd' in member:
+                cap = min(cap, amount(member['daily_usd']))
             self.keys.append((name, key, cap))
         if not self.keys or names & secrets:
             raise ValueError()
@@ -204,9 +206,14 @@ class Pool:
         used = self.db.execute('SELECT COALESCE(SUM(cost),0) FROM calls WHERE '+where, params).fetchone()[0]
         return used, cap
 
-    def remaining(self, *, issue, demand=False, paper=''):
+    def balance(self, *, issue, demand=False, paper=''):
+        """Return the tightest balance and the scope to report if the draft cannot fit."""
         scopes = {'issue': '' if demand else issue, 'demand': day() if demand else '', 'paper': paper}
-        return min(cap-used for k,v in scopes.items() if v for used,cap in [self._bucket(k,v)])
+        return min((cap-used, 'trial' if k == 'issue' and v == 'trial' else k)
+                   for k,v in scopes.items() if v for used,cap in [self._bucket(k,v)])
+
+    def remaining(self, **scope):
+        return self.balance(**scope)[0]
 
     def check_step(self, step):
         if step:

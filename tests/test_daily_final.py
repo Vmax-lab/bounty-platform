@@ -82,6 +82,7 @@ class Final(unittest.TestCase):
         self.assertEqual(final.load(self.args.out/'limit.json'),baseline)
 
     def test_limit_stops_before_reserving_and_no_partial_vote_is_accepted(self):
+        self.assertEqual(final.EXTRA,0.75)
         with patch.object(final,'EXTRA',0.00001):
             self.assertFalse(self.execute())
             self.assertFalse(self.calls)

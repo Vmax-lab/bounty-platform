@@ -102,6 +102,7 @@ class Selection(unittest.TestCase):
         self.assertEqual({e['id'] for e in selection.load(args.out/'daily-real.json')['entries']},self.chosen)
 
     def test_hold_is_shared_and_unverified_headline_never_shown(self):
+        self.assertEqual(selection.EXTRA,0.50)
         args = self.previous()
         with contextlib.redirect_stdout(StringIO()),patch.object(selection,'EXTRA',0.0001):
             self.assertFalse(selection.run(args,self.model))

@@ -108,7 +108,7 @@ def research(pool, paper, budget, directory=None):
         output = found['output']
         pool.bill.extend(found['usage'])
     else:
-        reply = pool.call('pro', dict(
+        reply = pool.call('standard', dict(
             instructions=RESEARCH, input=encode(query).decode(),
             tools=[dict(type='web_search', search_context_size='low', filters=dict(allowed_domains=sorted(SITES)))],
             tool_choice='required', include=['web_search_call.action.sources'], max_tool_calls=cfg['search_max_calls'],
@@ -143,6 +143,9 @@ def research(pool, paper, budget, directory=None):
                                     if type(pos) is int and 0 <= pos <= len(text) else ''))
             if entries:
                 notes.extend(entries[:24])
+    if not sources:
+        pool.check_step(budget.get('step'))
+        raise Unavailable('网页搜索没有返回许可站点的有效引文。')
     return sources, notes[:24]
 
 
@@ -195,8 +198,12 @@ def _fit(pool, budget, paper, prompt, context):
     cfg, rates = pool.rates['paper'], pool.rates
     model = pool.models['pro']
     raw = paper['text']
+    remaining, scope = pool.balance(**{k: v for k, v in budget.items() if k in ('issue', 'demand', 'paper')})
+    # Leave half the balance for input where possible, even with older 24k price files.
+    # Keep room for high reasoning and the four sections or stop before buying a short draft.
+    output = max(8000, remaining // (2 * price(rates,model,0,0,1,0)))
+    cfg = dict(cfg, max_completion_tokens=min(cfg['max_completion_tokens'],output))
     overhead = len(encode(dict(_request(prompt, dict(context,text=''), cfg), model=model,store=False)))+1536
-    remaining = pool.remaining(**{k: v for k, v in budget.items() if k in ('issue', 'demand', 'paper')})
     available = remaining - price(rates,model,overhead,0,cfg['max_completion_tokens'],0)
     token_cost = price(rates,model,1,0,0,0)
     capacity = min(available//token_cost, rates['long_input']-overhead)
@@ -208,13 +215,14 @@ def _fit(pool, budget, paper, prompt, context):
             coverage = (coverage or '原文') + '，超出预算时优先保留方法、实验和局限'
         context.update(text=text,coverage=coverage)
         # Include the second layer of JSON escaping for the user message itself (e.g. LaTeX).
-        exact = len(encode(dict(_request(prompt,context,cfg),model=model,store=False)))+1024
+        request = _request(prompt,context,cfg)
+        exact = len(encode(dict(request,model=model,store=False)))+1024
         if exact <= overhead + capacity and (not raw or text):
-            return dict(paper, text=text, coverage=coverage)
+            return dict(paper, text=text, coverage=coverage), request
         if not text:
             break
         size -= max(64,exact-overhead-capacity)
-    raise Budget('paper')
+    raise Budget(scope)
 
 
 def compose(pool, prompt, paper, budget, issue_day, directory=None):
@@ -238,8 +246,11 @@ def compose(pool, prompt, paper, budget, issue_day, directory=None):
     context = {k:paper[k] for k in ('title','abstract','material')}
     context.update(search_notes=notes, bibliography=[dict(n=i,title=r['title']) for i,r in enumerate(sources,1)])
     if not path:
-        paper = _fit(pool,budget,paper,prompt,context)
-        reply = pool.call('pro',_request(prompt,context,cfg),**for_reply(budget, directory, 'draft-1.json'))
+        # A paid, missing draft needs reconciliation even if its charge exhausted the budget.
+        draft_budget = for_reply(budget, directory, 'draft-1.json')
+        pool.check_step(draft_budget.get('step'))
+        paper, request = _fit(pool,budget,paper,prompt,context)
+        reply = pool.call('pro',request,**draft_budget)
         record = dict(day=issue_day,paper=paper,sources=sources,search_notes=notes,usage=pool.bill[start:],raw=reply)
         write_json(directory,'draft-1.json',record)
     checked = _evaluate(record,directory)
