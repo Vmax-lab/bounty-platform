@@ -486,6 +486,171 @@ class Reuse(WritingFixture):
         self.assertEqual(self.charges(),2)
         self.assertIsNone(daily_work.next_one(self.path))
 
+    def close_to_daily_limit(self, issue=2.76, earlier=1.10):
+        self.stage(count=41)
+        pool = self.editor.pool
+        with pool.db:
+            pool.db.executemany("INSERT INTO calls(day,alias,issue,demand,cost) VALUES(?,?,?,?,?)", [
+                (DAY,'fixture',DAY,'',writer.amount(issue)),
+                (DAY,'other','',DAY,writer.amount(5)),
+                (DAY,'fixture','',DAY,writer.amount(1)),
+                (DAY,'fixture','earlier','',writer.amount(earlier))])
+        self.model.side_effect = self.disputed_vote
+
+    def disputed_vote(self, body):
+        ids = sorted(r['id'] for r in ballot(body))
+        self.votes.append(ids)
+        # Each call settles at $0.02. Only the second group needs a third pass.
+        yes = ids[0] != 2 or self.votes.count(ids) != 2
+        status, reply = completion([answer(n,yes) for n in ids])
+        reply['usage'] = dict(prompt_tokens=3500,completion_tokens=1300)
+        return status, reply
+
+    def test_daily_limit_on_third_vote_keeps_completed_group(self):
+        with patch('mission_daily_pool.day',return_value=DAY):
+            self.close_to_daily_limit()
+            self.assertEqual(self.editor.turn(),21)
+            self.assertEqual(self.editor.pool._bucket('day',DAY)[0],writer.amount(9.94))
+            self.assertEqual([len(ids) for ids in self.votes],[21,20,21,20])
+            self.assertEqual(self.actions.count('/api/v1/daily/done'),1)
+            self.assertNotIn('/api/v1/daily/release',self.actions)
+            with connect(self.path) as db:
+                states = {r[0]:tuple(r[1:]) for r in db.execute(
+                    'SELECT id,stage,brief_state,budget FROM daily_items')}
+            self.assertEqual(states,{n:('edit','queued','') if n%2 else ('failed','failed','key')
+                                     for n in range(1,42)})
+            # The remaining balance really does admit a short brief.
+            self.model.side_effect = None
+            self.model.return_value = completion(review())
+            self.assertEqual(self.editor.turn(),1)
+            self.assertEqual(self.charges(),5)
+
+    def test_issue_limit_before_another_group_yields_its_result_preserves_hold(self):
+        self.stage(count=81)
+        pool = self.editor.pool
+        with pool.db:
+            pool.db.execute("INSERT INTO calls(issue,cost) VALUES(?,?)",(DAY,writer.amount(3.838)))
+
+        def respond(body):
+            group = min(r['id'] for r in ballot(body))
+            if group == 1:
+                return 503, dict(usage=dict(prompt_tokens=31,completion_tokens=0))
+            return self.disputed_vote(body)
+
+        self.model.side_effect = respond
+        with patch('sys.stderr',new_callable=io.StringIO):
+            self.assertEqual(self.editor.turn(),27)
+        self.assertEqual(self.model.call_count,5)
+        with connect(self.path) as db:
+            states = {r[0]:tuple(r[1:]) for r in db.execute(
+                "SELECT id,stage,budget,json_extract(assessment,'$.hold') FROM daily_items")}
+        expected = [('edit','',None), ('decide','',1), ('failed','issue',None)]
+        self.assertEqual(states,{n:expected[n%3] for n in range(1,82)})
+        self.assertEqual(daily_rehearsal.status(Path(self.path),DAY).count('等人核对 decide 条目 '),27)
+
+    def test_lost_mixed_vote_before_commit_reclaims_only_unpaid_pass_next_day(self):
+        with patch('mission_daily_pool.day',return_value=DAY):
+            self.close_to_daily_limit()
+            self.interrupt_done()
+        self.assertEqual(self.charges(),4)
+        self.restart()
+        self.now += 86400
+        with patch('mission_daily_pool.day',return_value='2026-12-26'):
+            self.assertIsNone(self.editor.turn())
+            self.now += 61
+            self.assertEqual(self.editor.turn(),41)
+            self.assertEqual(self.charges(),5)
+            self.assertEqual(self.votes[-1],list(range(2,42,2)))
+            self.assertEqual(self.editor.pool._bucket('day','2026-12-26')[0],writer.amount(.02))
+            self.assertEqual(self.editor.pool._bucket('issue',DAY)[0],writer.amount(2.86))
+
+    def test_reclaimed_budget_group_does_not_rebuy_votes_or_include_late_arrival(self):
+        with patch('mission_daily_pool.day',return_value=DAY):
+            self.close_to_daily_limit()
+            self.interrupt_done()
+            self.restart_with_late_candidate(42)
+            self.assertEqual(self.editor.turn(),21)
+        self.assertEqual(self.charges(),4)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='edit'").fetchone()[0],21)
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE budget='key'").fetchone()[0],20)
+            self.assertEqual(db.execute("SELECT stage FROM daily_items WHERE id=42").fetchone()[0],'decide')
+
+    def test_budget_result_cannot_split_a_lease_or_override_a_decision(self):
+        self.stage(count=41)
+        job = daily_work.next_one(self.path)
+        items = [answer(n,True) if n%2 else dict(id=n,budget='issue') for n in range(1,42)]
+        def finish(rows):
+            return self.worker('daily/done',dict(phase='decide',turn=job['turn'],items=rows))
+        self.assertEqual(finish(items[:-1]).status_code,400)
+        for invalid in (dict(budget='paper'),dict(budget='demand'),dict(budget='issue',hold=40),
+                        dict(budget='issue',retry=40),dict(answer(40,True),budget='issue')):
+            self.assertEqual(finish(items[:-2]+[dict(invalid,id=40),items[-1]]).status_code,400)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='decide' AND brief_state='writing'").fetchone()[0],41)
+        response = finish(items)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(len(response.json['data']['accepted']),21)
+        self.assertEqual(finish(items).json['data']['accepted'],[])
+
+    def test_single_vote_budget_still_releases_the_lease_without_buying(self):
+        self.stage(count=2)
+        self.editor.pool.limits['issue'] = 0
+        with self.assertRaisesRegex(writer.Budget,'issue'):
+            self.editor.turn()
+        self.assertEqual(self.actions.count('/api/v1/daily/release'),1)
+        self.assertEqual(self.charges(),0)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='failed' AND budget='issue'").fetchone()[0],2)
+
+    def test_all_groups_stopped_keep_their_actual_limits(self):
+        # The 21-item request exceeds the issue balance. The 20-item request
+        # fits the issue but exceeds the daily balance shared with older issues.
+        with patch('mission_daily_pool.day',return_value=DAY):
+            self.close_to_daily_limit(issue=3.927,earlier=.013)
+            self.assertEqual(self.editor.turn(),0)
+        self.model.assert_not_called()
+        with connect(self.path) as db:
+            states = {r[0]:tuple(r[1:]) for r in db.execute('SELECT id,stage,budget FROM daily_items')}
+        self.assertEqual(states,{n:('failed','issue' if n%2 else 'key') for n in range(1,42)})
+
+    def test_entire_vote_over_one_limit_keeps_single_release(self):
+        self.stage(count=41)
+        self.editor.pool.limits['issue'] = 0
+        with self.assertRaisesRegex(writer.Budget,'issue'):
+            self.editor.turn()
+        self.model.assert_not_called()
+        self.assertEqual(self.actions.count('/api/v1/daily/release'),1)
+        self.assertNotIn('/api/v1/daily/done',self.actions)
+
+    def test_first_budget_refusal_does_not_buy_a_cheaper_first_vote(self):
+        self.stage(count=41)
+        pool = self.editor.pool
+        with pool.db:
+            pool.db.execute("INSERT INTO calls(issue,cost) VALUES(?,?)",(DAY,writer.amount(3.927)))
+        self.model.side_effect = self.disputed_vote
+        with self.assertRaisesRegex(writer.Budget,'issue'):
+            self.editor.turn()
+        self.assertEqual(pool.limits['issue'],writer.amount(4))
+        self.model.assert_not_called()
+        self.assertEqual(pool._bucket('issue',DAY)[0],writer.amount(3.927))
+
+    def test_full_budget_still_replays_later_groups_after_a_lost_receipt(self):
+        self.stage(count=41)
+        self.model.side_effect = lambda body: ((503,{}) if len(ballot(body)) == 21 else completion(ballot(body)))
+        self.interrupt_done()
+        self.assertEqual(self.charges(),2)
+        self.restart()
+        self.reclaim()
+        pool = self.editor.pool
+        with pool.db:
+            pool.db.execute("INSERT INTO calls(issue,cost) VALUES(?,?)",(DAY,pool.remaining(issue=DAY)))
+        self.assertEqual(self.editor.turn(),20)
+        self.assertEqual(self.model.call_count,3)
+        with connect(self.path) as db:
+            states = {r[0]:tuple(r[1:]) for r in db.execute('SELECT id,stage,budget FROM daily_items')}
+        self.assertEqual(states,{n:('failed','issue') if n%2 else ('edit','') for n in range(1,42)})
+
     def test_transient_vote_only_exhausts_its_group_and_preserves_paid_holds(self):
         self.stage(count=120)
         attempts = {1: 0, 2: 0, 3: 0}

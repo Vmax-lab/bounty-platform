@@ -251,6 +251,7 @@ class Editor(Writer):
         """One edition lease, one independent lock and replay scope per group of at most 40."""
         digests = job['source_digest']
         groups, ranked, deferred = [], [], []
+        stopped = ''
         for i, digest in enumerate(digests):
             rows = job['items'][i::len(digests)]
             part = dict(job, items=rows, source_digest=digest)
@@ -267,6 +268,14 @@ class Editor(Writer):
             except PaidStep as error:
                 log_hold(job['day'], 'decide', ids, error)
                 deferred.extend(dict(id=n, hold=min(ids)) for n in ids)
+            except Budget as error:
+                scope = stopped or str(error)
+                deferred.extend(dict(id=n, budget=scope) for n in ids)
+                if not stopped:
+                    # Finish cached votes and recover paid holds, but buy no more
+                    # ballots for this lease. turn() restores the cap in finally.
+                    stopped = scope if scope == 'key' else self.pool.balance(issue=job['day'])[1]
+                    self.pool.limits['issue'] = 0
             except (Unavailable, TimeoutError, ConnectionError, http.client.HTTPException, json.JSONDecodeError):
                 # Retry provider failures by group. LostLease and local I/O failures still stop the writer.
                 deferred.extend(dict(id=n, retry=min(ids)) for n in ids)
@@ -275,6 +284,11 @@ class Editor(Writer):
                     groups.append((checks, votes, ids))
                 else:
                     ranked.extend(result)
+        if not ranked:
+            # A whole-lease release can carry only one reason, and no holds or retries.
+            scopes = {item.get('budget') for item in deferred}
+            if len(scopes) == 1 and None not in scopes:
+                raise Budget(scopes.pop())
         return [item for _, item in sorted(ranked)] + deferred
 
     def turn(self, demand_only=False):

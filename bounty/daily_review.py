@@ -371,6 +371,14 @@ def finish(db, data, records, release, now, retry, update):
                         reason='两次比较后仍缺有效判断，请核对原回包。')
             update(db,n,dict(brief_state='queued',turn=row['turn']+1,due=0,assessment=daily.encode(info)))
             continue
+        if not release and data['phase'] == 'decide' and 'budget' in v:
+            # group() already checked the entire lease. Release only the unfunded
+            # group in this transaction, without counting its rows as decisions.
+            if v['budget'] not in ('issue', 'key') or any(k in v for k in ('grade','hold','retry')):
+                raise InvalidAction('请核对终审分组的预算状态。')
+            retry(db, row, 'brief', now, budget=v['budget'])
+            days.add(row['day'])
+            continue
         if not release and data['phase'] == 'decide' and ('hold' in v or 'retry' in v):
             # group() checked the whole lease. Preserve group membership for checkpoint replay.
             action = 'hold' if 'hold' in v else 'retry'
