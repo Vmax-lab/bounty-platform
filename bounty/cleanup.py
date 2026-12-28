@@ -9,6 +9,7 @@ request of the day starts it) and can be run by hand with `manage.py cleanup`.
   (the title and the term recap only need how many).
 - 「不感兴趣」 marks on tasks that are finished or past their deadline (those are never recommended again).
 - 回收站 tasks that have been deleted for more than 7 days (purge_expired).
+- 交给图书管理员的活: results older than jobs.KEEP days, finished or failed. Ones still waiting stay.
 - 附件: uploads never finished or never put on a task after a day, copies fetched back and idle for a day, and ones
   deleted for more than 7 days (attach.sweep). Library originals have no task but belong to a doc, so they stay; tidy then removes the files the database no longer points at.
 """
@@ -16,7 +17,7 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from . import archive, attach, teams
+from . import archive, attach, jobs, teams
 from .db import connect
 from .games import recent_days, today
 from .recap import term_of
@@ -81,6 +82,8 @@ def sweep(db, moment):
     removed['dismissals'] = db.execute(f'''DELETE FROM dismissals WHERE task_id IN
         (SELECT id FROM tasks t WHERE status='done' OR (deadline<? AND NOT {teams.OPEN_SHARE}))''',
         (stamp(0),)).rowcount
+
+    removed['jobs'] = db.execute("DELETE FROM jobs WHERE state<>'waiting' AND done_at<?", (stamp(jobs.KEEP),)).rowcount
 
     purged = archive.purge_expired(db, moment)
     if purged:

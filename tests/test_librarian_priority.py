@@ -63,6 +63,8 @@ class PriorityTest(unittest.TestCase):
         self.requests.append((path, payload))
         if path == '/asks/next':
             return dict(data=dict(next=self.question if self.queued.is_set() else None))
+        if path == '/jobs/next':
+            return dict(data=dict(next=None))
         if path == '/filing/next':
             return dict(data=dict(next=dict(id=7, turn='a')))
         if path == '/filing/7/text':

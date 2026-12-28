@@ -214,6 +214,24 @@ CREATE TABLE IF NOT EXISTS asks (
  model TEXT NOT NULL DEFAULT '',
  answered_at TEXT
 );
+CREATE TABLE IF NOT EXISTS jobs (   -- 交给图书管理员的活：只有交活的人看得到，做完清掉材料，结果留 7 天
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ name TEXT NOT NULL DEFAULT '',
+ wish TEXT NOT NULL,
+ material TEXT NOT NULL DEFAULT '',
+ schema TEXT NOT NULL DEFAULT '',
+ think INTEGER NOT NULL DEFAULT 0,
+ state TEXT NOT NULL DEFAULT 'waiting' CHECK(state IN ('waiting','done','failed')),
+ tries INTEGER NOT NULL DEFAULT 0,
+ note TEXT NOT NULL DEFAULT '',
+ result TEXT NOT NULL DEFAULT '',
+ model TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL,
+ taken_at TEXT,
+ done_at TEXT
+);
+CREATE INDEX IF NOT EXISTS jobs_by_state ON jobs(state,user_id);
 CREATE TABLE IF NOT EXISTS featured_honors (
  user_id INTEGER NOT NULL REFERENCES users(id),
  slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 3),
