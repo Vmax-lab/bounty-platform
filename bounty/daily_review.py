@@ -180,12 +180,16 @@ def inputs(row):
 
 def lease(db, now, ttl):
     # Final comparison spans all kinds. Keep one lease per edition and leave time for the editors.
+    # Serialize edits per edition so a pending charge cannot crowd out the next story.
     first = db.execute(f"""SELECT i.day,i.stage,i.kind,json_extract(i.assessment,'$.hold'),
                json_extract(i.assessment,'$.vote_retry') AS vote_retry,
                json_extract(i.assessment,'$.comparison_batch') AS comparison_batch
         FROM daily_items i JOIN daily_issues d ON d.day=i.day
         WHERE {PENDING} AND i.due<=? AND i.brief_state='queued'
         AND json_extract(i.assessment,'$.missing_decision') IS NULL
+        AND (i.stage<>'edit' OR NOT EXISTS(
+            SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.stage='edit'
+              AND x.brief_state='writing' AND x.due>? AND json_extract(x.assessment,'$.hold') IS NULL))
         AND (stage<>'compare' OR NOT EXISTS(
             SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.kind=i.kind AND x.stage IN ('screen','source')
               AND json_extract(x.assessment,'$.hold') IS NULL
@@ -199,7 +203,7 @@ def lease(db, now, ttl):
              AND x.stage IN ('screen','compare','review','pdf','read','source')
              AND json_extract(x.assessment,'$.hold') IS NULL))))
         ORDER BY i.day DESC,vote_retry IS NOT NULL DESC,stage='edit' DESC,stage='decide' DESC,stage='compare' DESC,
-                 stage='screen' DESC,review_order,i.id LIMIT 1""",(now,now,now)).fetchone()
+                 stage='screen' DESC,review_order,i.id LIMIT 1""",(now,now,now,now)).fetchone()
     if not first:
         return None
     day, phase, kind, hold, vote_retry, comparison_batch = first

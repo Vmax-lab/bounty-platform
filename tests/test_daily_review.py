@@ -1,7 +1,8 @@
 """Only the elected rows become public. No reader, model, URL or robot outside these fixtures."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import json
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from bounty import daily, daily_run, daily_review, daily_sources, daily_work
 from bounty.db import connect
@@ -52,6 +53,60 @@ def article(path, n=1, day=DAY):
     send(path,daily_work.next_one(path),[verdict(number)])
     send(path,daily_work.next_one(path),[dict(id=number,manuscript=review())])
     return number
+
+
+class EditLeases(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.now = 1000
+        clock = patch.object(daily_work, 'time', Mock(time=lambda: self.now))
+        clock.start()
+        self.addCleanup(clock.stop)
+        daily.ingest(self.path, DAY, [paper(1), paper(2), dict(kind='github', title='Robot',
+                     source='GitHub', url='https://github.com/example/robot')])
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_items SET stage='edit',material='full',body=?,assessment=?,
+                          grade='必看',review_order=id""", (QUOTE, daily.encode(examined())))
+            db.execute("UPDATE daily_items SET grade='值得看',review_order=1000001 WHERE id=1")
+
+    def test_concurrent_edit_claims_share_one_slot_across_kinds_in_vote_order(self):
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            jobs = list(workers.map(daily_work.next_one, [self.path]*3))
+        claimed = [job for job in jobs if job]
+        self.assertEqual([job['items'][0]['id'] for job in claimed], [2])
+        self.assertEqual(send(self.path, claimed[0], [dict(id=2, manuscript=review())]), [2])
+        self.assertEqual(daily_work.next_one(self.path)['items'][0]['id'], 3)
+        self.assertIsNone(daily_work.next_one(self.path))
+
+    def test_expired_editor_cannot_submit_or_displace_the_next_editor(self):
+        old = daily_work.next_one(self.path)
+        self.now += daily_work.LEASE
+        self.assertEqual(daily_work.next_one(self.path)['items'][0]['id'], 3)
+        self.assertEqual(send(self.path, old, [dict(id=2, manuscript=review())]), [])
+        self.now += 60
+        self.assertIsNone(daily_work.next_one(self.path))
+
+    def test_hold_backoff_and_failure_leave_the_slot_free(self):
+        job = daily_work.next_one(self.path)
+        self.assertTrue(daily_work.renew(self.path, dict(phase='edit', day=DAY, ids=[2],
+                        turn=job['turn'], hold=True))['active'])
+        for n, reason in ((3, dict(transient=True)), (1, dict(budget='issue'))):
+            job = daily_work.next_one(self.path)
+            self.assertEqual(job['items'][0]['id'], n)
+            daily_work.finish(self.path, dict(phase='edit', turn=job['turn'], ids=[n], **reason), release=True)
+        self.now += 60
+        self.assertEqual(daily_work.next_one(self.path)['items'][0]['id'], 3)
+
+    def test_busy_edition_allows_other_editions_and_other_stages(self):
+        older = '2026-12-24'
+        daily.ingest(self.path, older, [paper(4)])
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_items SET stage='edit',material='full',body=?,assessment=?,
+                          grade='必看' WHERE day=?""", (QUOTE, daily.encode(examined()), older))
+        daily.ingest(self.path, DAY, [paper(5)])
+        jobs = [daily_work.next_one(self.path) for _ in range(3)]
+        self.assertEqual([(job['day'], job['phase']) for job in jobs],
+                         [(DAY, 'edit'), (DAY, 'screen'), (older, 'edit')])
 
 
 class Publication(Fixture):
