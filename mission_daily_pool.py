@@ -138,10 +138,11 @@ def tokens(reply, search):
 
 
 class Gate:
-    """Workers keep separate SQLite connections but share disabled keys and provider backoff."""
+    """Workers share disabled keys, provider backoff and per-edition edit locks."""
     def __init__(self):
         self.blocked = set()
         self.resume = 0
+        self.edits = {}
 
 
 class Pool:

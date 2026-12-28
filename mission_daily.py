@@ -1,6 +1,7 @@
 """Standalone digest editor. Read public feed jobs only, never project material or browser sessions."""
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 import threading
 from datetime import date
 import http.client
@@ -46,6 +47,7 @@ GUIDES = {
     'news': '只写已证实的变化、研究意义和仍待验证的事，不转载全文。',
 }
 PUBLIC = ('id','kind','title','abstract','text','material','stars','stars_per_day','growth_basis','license')
+EDIT_RENEW_SECONDS = 240  # Less than half the editor lease.
 ERRORS = (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, IndexError, AttributeError,
           sqlite3.Error, RecursionError, Unavailable, ArithmeticError)
 
@@ -208,8 +210,8 @@ class Editor(Writer):
         phase, rows = job['phase'], job['items']
         claim = dict(phase=phase, turn=job['turn'], day=job['day'], ids=[r['id'] for r in rows])
 
-        def renew():
-            if self.exchange('renew', claim).get('active') is not True:
+        def renew(**extra):
+            if self.exchange('renew', {**claim, **extra}).get('active') is not True:
                 raise LostLease()
 
         policies = [daily_digest.POLICY, mission_daily_vote.POLICY]
@@ -221,7 +223,15 @@ class Editor(Writer):
         checks = Checkpoints(self.drafts, key, self.pool)
         folder = checks.root
         budget = dict(budget, before_charge=renew, checkpoints=checks)
-        with checks.locked():
+        with ExitStack() as stack:
+            if phase == 'edit':
+                # A provider call can outlive its lease. Wait outside the draft and database locks.
+                # Pool checks this turn again before every charge, including after the wait.
+                lock = self.pool.gate.edits.setdefault(job['day'], threading.Lock())
+                while not lock.acquire(timeout=EDIT_RENEW_SECONDS):
+                    renew(waiting=True)
+                stack.callback(lock.release)
+            stack.enter_context(checks.locked())
             if phase == 'detail':
                 # compose rechecks the saved research and drafts, even after a crash between calls.
                 result = self.batch(phase, rows, budget, folder)

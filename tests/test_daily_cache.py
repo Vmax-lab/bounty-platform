@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
 import time
 from unittest.mock import Mock, patch
 
@@ -242,6 +243,68 @@ class Reuse(WritingFixture):
         self.assertIn('已暂停', log.getvalue())
         self.assertNotIn(self.api_key, log.getvalue())
         self.assertEqual((self.charges(), len(self.votes)), (1, 1))
+
+    def test_late_edit_settles_before_next_budget_check(self):
+        self.stage('edit', count=2)
+        started, finish = Event(), Event()
+        pool = self.editor.pool
+
+        def model(body):
+            if not started.is_set():
+                started.set()
+                self.assertTrue(finish.wait(10))
+            return completion(review())
+
+        def transport(endpoint, token, route, data, timeout):
+            result = self.transport(endpoint, token, route, data, timeout)
+            if route.endswith('/next') and not started.is_set():
+                self.now += 5
+            if route.endswith('/renew') and data.get('waiting') and not finish.is_set():
+                self.now += 3
+                finish.set()
+            return result
+
+        def turn():
+            editor = writer.Editor(self.profile, transport, self.provider, pool.gate)
+            try:
+                return editor.turn()
+            finally:
+                editor.pool.close()
+
+        self.model.side_effect = model
+        self.editor.request = transport
+        with patch.object(writer, 'EDIT_RENEW_SECONDS', .01, create=True), ThreadPoolExecutor(1) as workers:
+            first = workers.submit(turn)
+            try:
+                self.assertTrue(started.wait(5))
+                reserved, = pool.db.execute('SELECT cost FROM calls').fetchone()
+                alias, _, cap = pool.keys[0]
+                # The next reservation fits after settlement, never alongside the first.
+                pool._reserve(alias, cap, pool.models['standard'],
+                              pool.limits['issue'] - reserved - writer.amount(.02), DAY, False, '')
+                self.now += daily_work.LEASE - 5
+                self.assertEqual(self.editor.turn(), 1)
+                self.assertTrue(finish.is_set())
+            finally:
+                finish.set()
+            self.assertEqual(first.result(timeout=5), 0)
+        self.now += 61
+        self.restart()
+        self.assertEqual(self.editor.turn(), 1)
+        self.assertIsNone(self.editor.turn())
+        self.assertEqual((self.model.call_count, self.charges()), (2, 2))
+
+    def test_only_current_edit_waiter_can_extend_its_lease(self):
+        self.stage('edit', count=2)
+        job = daily_work.next_one(self.path)
+        claim = dict(day=DAY, phase='edit', turn=job['turn'], ids=[1], waiting=True)
+        for _ in range(3):
+            self.now += daily_work.LEASE // 2
+            self.assertTrue(daily_work.renew(self.path, claim)['active'])
+            self.assertIsNone(daily_work.next_one(self.path))
+        self.now += daily_work.LEASE
+        self.assertFalse(daily_work.renew(self.path, claim)['active'])
+        self.assertEqual(daily_work.next_one(self.path)['items'][0]['id'], 2)
 
     def test_metered_empty_edit_is_locatable_and_does_not_hold_the_edition(self):
         with connect(self.path, write=True) as db:
