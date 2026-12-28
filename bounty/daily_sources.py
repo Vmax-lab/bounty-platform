@@ -11,7 +11,7 @@ import zlib
 from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
 
-from .daily import BEIJING, encode, plain
+from .daily import BEIJING, encode, plain, valid_day
 from .daily_links import BLOGS, BLOG_HOSTS, code_urls, https_parts, public_url
 from .db import connect
 
@@ -22,7 +22,8 @@ GITHUB_FEEDS = ('all', *TOPICS)
 PUBLISHERS = ('openai','google','meta-llama','facebook','Qwen','deepseek-ai','nvidia','allenai')
 RELEASES = {f'{org} {kind}':(org,kind) for org in PUBLISHERS for kind in ('models','datasets')}
 RELEASES.update({f'{org} models': (org, 'models') for org in ('inclusionAI', 'baai-brain')})
-NEWS = (*BLOGS, 'HF Papers', *(f'HF-{i}' for i in range(1,14)), *RELEASES)
+HF_PAPERS = ('HF Papers', *(f'HF-{i}' for i in range(1,14)))
+NEWS = (*BLOGS, *HF_PAPERS, *RELEASES)
 HF_MIRROR = 'hf-mirror.com'
 HOSTS = {'arxiv.org', 'api.github.com', HF_MIRROR, 'api.openalex.org',
          'huggingface.co', *BLOG_HOSTS}
@@ -374,7 +375,10 @@ def news(raw, source, now):
                          sources=[extra] if extra else [], tags=['AI 资讯']))
 
     if source == 'HF Papers':
-        for hit in json.loads(raw):
+        items = json.loads(raw)
+        if not isinstance(items, list):
+            raise ValueError('invalid paper list')
+        for hit in items:
             paper = hit.get('paper') or {}
             aid = paper.get('id') or ''
             if PAPER.fullmatch(aid):
@@ -434,6 +438,22 @@ class MissingHTML(OSError):
     """Only a confirmed article 404 permits a bounded PDF read on the mini."""
 
 
+class HFDatePending(OSError):
+    """The official list does not accept this date yet. A mirror cannot confirm an empty day."""
+
+
+def _hf_date_pending(body, requested):
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(data, dict) or not isinstance(data.get('error'), str):
+        return False
+    bound = re.fullmatch(r'✖ "date" must be less than or equal to "(\d{4}-\d\d-\d\d)T00:00:00\.000Z"\n  → at date',
+                         data['error'])
+    return bool(bound and valid_day(bound[1]) and valid_day(requested) and requested > bound[1])
+
+
 class _OfficialListing(OSError):
     """The mirror redirects to exactly the same public path on the official site."""
 
@@ -484,13 +504,19 @@ def _get(host, path, limit):
             raise MissingHTML()
         if reply.status in (403, 429, 503):
             raise _limited(reply, host == 'api.github.com' and path.startswith('/search/'))
+        check_date = (reply.status == 400 and host == 'huggingface.co'
+                      and re.fullmatch(r'/api/daily_papers\?date=(\d{4}-\d\d-\d\d)', path))
+        if check_date:
+            limit = min(limit, 2048)
+        elif reply.status != 200:
+            raise OSError('source unavailable')
         encoding = reply.getheader('Content-Encoding', 'identity').strip().lower()
-        if reply.status != 200 or encoding not in ('identity', 'gzip'):
+        if encoding not in ('identity', 'gzip'):
             raise OSError('source unavailable')
         decoder = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == 'gzip' else None
         body, received = bytearray(), 0
         started = time.monotonic()
-        while chunk := reply.read1(65536):
+        while chunk := reply.read1(min(65536, limit - received + 1)):
             received += len(chunk)
             if received > limit:
                 raise OSError('source budget exceeded')
@@ -509,6 +535,10 @@ def _get(host, path, limit):
                 raise TimeoutError('source transfer timeout')
         if decoder and not decoder.eof:
             raise OSError('incomplete gzip response')
+        if check_date:
+            if _hf_date_pending(body, check_date[1]):
+                raise HFDatePending()
+            raise OSError('source unavailable')
         return bytes(body)
     except zlib.error as exc:
         raise OSError('invalid gzip response') from exc
@@ -661,13 +691,13 @@ class Collector:
             publisher, kind = RELEASES[source]
             params = urlencode(dict(author=publisher,sort='createdAt',direction=-1,limit=32))
             return releases(self._read(HF_MIRROR,f'/api/{kind}?'+params),source,now,catalogue)
-        if source == 'HF Papers' or source.startswith('HF-'):
+        if source in HF_PAPERS:
             offset = 0 if source=='HF Papers' else int(source[3:])
             when = (now-timedelta(days=offset)).date()
             path = '/api/daily_papers?'+urlencode(dict(date=when.isoformat()))
             try:
                 data = self._read('huggingface.co',path,4_000_000)
-            except Backoff:
+            except (Backoff, HFDatePending):
                 raise
             except OSError:
                 data = self._read(HF_MIRROR,path,4_000_000)

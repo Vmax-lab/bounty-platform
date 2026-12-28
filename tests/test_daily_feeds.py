@@ -2,11 +2,13 @@
 from datetime import datetime, timedelta
 from email.utils import formatdate
 import gzip
+import json
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from bounty import daily, daily_run as run, daily_sources as source
-from tests.test_daily import DAY, Fixture
+from bounty.db import connect
+from tests.test_daily import DAY, Fixture, paper
 from tests.test_daily_sources import at
 
 
@@ -121,6 +123,109 @@ class Feeds(Fixture):
         self.assertEqual((len(completed), len(limited)), (20, 8))
         self.assertTrue(all(f['state']=='ready' for f in feeds.values()))
         self.assertLess(clock[0], anchor.timestamp())
+
+
+class HFPapers(Fixture):
+    day = '2026-12-28'
+    feed = 'feed/news/HF Papers'
+    error = '✖ "date" must be less than or equal to "2026-12-27T00:00:00.000Z"\n  → at date'
+
+    def reply(self, status, raw, **headers):
+        reply = Mock(status=status)
+        reply.getheader.side_effect = headers.get
+        reply.read1.side_effect = [raw, b'']
+        return reply
+
+    def collect(self, now, *responses):
+        feeds = {self.feed: run._sources(self.path, self.day, True)[self.feed]}
+        with patch.object(source.http.client, 'HTTPSConnection') as http, patch.object(source.time, 'time', now.timestamp):
+            http.return_value.getresponse.side_effect = responses
+            run._collect(self.path, source.Collector(self.path), now, None, feeds)
+        return feeds[self.feed], [call.args[0] for call in http.call_args_list]
+
+    def test_only_the_official_strict_date_ceiling_suppresses_the_mirror(self):
+        raw = json.dumps(dict(error=self.error)).encode()
+        now = at(8, 28, self.day)
+        feed, hosts = self.collect(now, self.reply(400, raw), self.reply(200, b'[]'))
+        self.assertEqual(hosts, ['huggingface.co'])
+        self.assertEqual((feed['state'], feed['after']), ('recheck', now.timestamp() + 600))
+        run.publish_reviewed(self.path, self.day, now, at(9, 0, self.day), {self.feed:feed}, False, False)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT final_window,sources_ready FROM daily_issues').fetchone()[:], (1, 0))
+        self.assertEqual(self.collect(now + timedelta(seconds=599))[1], [])
+        feed, hosts = self.collect(now + timedelta(minutes=10), self.reply(200, b'[]'))
+        self.assertEqual(hosts, ['huggingface.co'])
+        self.assertEqual(feed['after'], at(8, 52, self.day).timestamp())
+
+    def test_other_400s_still_use_the_mirror(self):
+        raw = json.dumps(dict(error=self.error)).encode()
+        cases = (b'bad request', b'{"error":null}', raw.replace(b'27T', b'28T'),
+                 raw.replace(b'27T', b'29T'), raw.replace(b'12-27', b'02-30'),
+                 raw.replace(b'00:00:00', b'01:00:00'), raw.replace(b'at date', b'at other'),
+                 raw + b' '*5000, gzip.compress(raw + b' '*5000))
+        for i, data in enumerate(cases):
+            with self.subTest(i=i):
+                encoding = 'gzip' if data.startswith(b'\x1f\x8b') else 'identity'
+                now = at(8, 15, self.day) + timedelta(minutes=10*i)
+                # The same date error from a mirror is not authoritative.
+                feed, hosts = self.collect(now, self.reply(400, data, **{'Content-Encoding':encoding}),
+                                           self.reply(400, raw))
+                self.assertEqual(hosts, ['huggingface.co', source.HF_MIRROR])
+                self.assertEqual(feed['state'], 'failed')
+        feed, _ = self.collect(now + timedelta(minutes=10), self.reply(400, b'{}'), self.reply(200, b'[]'))
+        self.assertEqual(feed['state'], 'ready')
+
+    def test_rate_limit_keeps_the_host_cooldown(self):
+        now = at(8, 28, self.day)
+        feed, hosts = self.collect(now, self.reply(429, b'', **{'Retry-After':'1200'}))
+        self.assertEqual((hosts, feed['state']), (['huggingface.co'], 'failed'))
+        self.assertEqual(self.collect(now + timedelta(minutes=10))[1], [])
+
+    def test_malformed_success_does_not_close_the_feed(self):
+        for i, raw in enumerate((b'null', b'""', b'{}')):
+            with self.subTest(raw=raw):
+                feed, _ = self.collect(at(9, 10*i, self.day), self.reply(200, raw))
+                self.assertEqual(feed['state'], 'failed')
+
+    def test_unopened_at_deadline_allows_existing_copy_and_only_one_bulletin(self):
+        now = at(8, 58, self.day)
+        raw = gzip.compress(json.dumps(dict(error=self.error), ensure_ascii=False).encode())
+        feed, hosts = self.collect(now, self.reply(400, raw, **{'Content-Encoding':'gzip'}), self.reply(200, b'[]'))
+        deadline = at(9, 0, self.day)
+        channel = Mock(path=self.path, origin='https://example.org')
+        channel.send.return_value = 'sent'
+
+        def publish(when):
+            channel.clock.return_value = int(when.timestamp()*1000)
+            run.publish_reviewed(self.path, self.day, when, deadline, {self.feed:feed}, True, False)
+            run.deliver(channel)
+            with connect(self.path) as db:
+                return daily.issue(db, self.day)
+
+        issue = publish(deadline)
+        self.assertEqual(issue['state'], 'partial')
+        self.assertIn('近期论文', issue['notice'])
+        self.assertNotIn('项目或资讯', issue['notice'])
+        channel.send.assert_not_called()
+        with connect(self.path) as db:
+            text = run._bulletin(db, self.day, channel.origin)['markdown']['text']
+            self.assertNotIn('今天没有特别值得看的', text)
+        daily.ingest(self.path, self.day, [paper(2)])
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET stage='selected',brief_state='ready',title_zh='演示论文'")
+        publish(deadline + timedelta(minutes=1))
+        channel.send.assert_called_once()
+        self.assertIn('演示论文', channel.send.call_args.args[0]['markdown']['text'])
+        late = now + timedelta(minutes=10)
+        row = dict(id='2612.00001', title='Demo', upvotes=12, publishedAt=now.isoformat())
+        feed, hosts = self.collect(late, self.reply(200, json.dumps([dict(paper=row)]).encode()))
+        self.assertEqual((hosts, feed['state']), (['huggingface.co'], 'ready'))
+        with connect(self.path, write=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='screen'").fetchone()[0], 1)
+            db.execute("UPDATE daily_items SET stage='selected',brief_state='ready'")
+        latest = publish(late)
+        self.assertEqual((latest['state'], latest['completed'], latest['published_at']), ('published', 2, issue['published_at']))
+        channel.send.assert_called_once()
 
 
 class SourceTiming(TestCase):

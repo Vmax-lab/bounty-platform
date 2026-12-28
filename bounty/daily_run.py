@@ -13,9 +13,11 @@ from zoneinfo import ZoneInfo
 from . import config as site_config
 from . import daily, daily_review, daily_work
 from .daily_links import clean_text, site_origin
+from .daily_sources import HF_PAPERS, HFDatePending
 from .db import connect
 
 FINAL_REVIEW_LEAD = timedelta(minutes=8)
+RECENT_PAPER_FEEDS = {'feed/news/' + name for name in HF_PAPERS}
 
 
 def settings(app):
@@ -223,6 +225,9 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 review = at.replace(hour=9, minute=0, second=0, microsecond=0) - FINAL_REVIEW_LEAD
                 if at < review:
                     state, delay = 'recheck', int(review.timestamp()) - now
+        except HFDatePending:
+            # Revisit just this date on the normal retry clock. Other days and voting can proceed.
+            state = 'recheck'
         except Backoff as exc:
             state = 'failed'
             if kind == 'github':
@@ -342,7 +347,10 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
         notes.append('还在等今天的论文公告。')
     if paper_state=='failed':
         notes.append('部分论文来源暂时读不到，正在重试。')
-    if any(f['state']!='ready' for k,f in feeds.items() if not k.startswith('feed/paper/')):
+    pending = {k for k,f in feeds.items() if f['state']!='ready' and not k.startswith('feed/paper/')}
+    if pending & RECENT_PAPER_FEEDS:
+        notes.append('近期论文还在收集。')
+    if pending - RECENT_PAPER_FEEDS:
         notes.append('部分项目或资讯来源还在收集。')
     if stats['stopped']:
         notes.append('本期写作额度不足，已保留完成的简读。' if stats['accepted'] else '本期写作额度不足。')
