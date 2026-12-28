@@ -34,15 +34,28 @@ def signals(item, day):
                 recent=bool(item.get('recent')), replacement=bool(item.get('replacement')), first_seen=day)
 
 
+def claimed(row, info):
+    # A retry is queued with tries intact. A paid hold can reset tries to zero.
+    # turn also counts earlier stages and cannot identify this stage's first lease.
+    return row['stage'] in PAID and (row['brief_state']=='writing' or row['tries']>0
+                                     or 'hold' in info or 'comparison_batch' in info)
+
+
 def eligible(db, day, key, item):
     """Do not replay published work. Only new evidence can bring back a recent rejection."""
-    old = db.execute("""SELECT day,stage,assessment,meta FROM daily_items WHERE source_key=? AND day<>?
-                       ORDER BY stage IN ('legacy','selected') DESC,day DESC LIMIT 1""",(key,day)).fetchone()
+    old = None
+    # An older unresolved charge still matters if a newer edition rejected the item.
+    for row in db.execute("""SELECT day,stage,assessment,brief_state,tries FROM daily_items
+                             WHERE source_key=? AND day<>? ORDER BY day DESC""",(key,day)):
+        if row['stage'] in ('selected','legacy') or row['day']>=day:
+            return False
+        info = json.loads(row['assessment'])
+        if claimed(row,info):
+            return False
+        if old is None:
+            old, prior = row, info
     if not old:
         return not item.pop('replacement',False)
-    if old['stage'] in ('selected','legacy') or old['day']>=day:
-        return False
-    prior = json.loads(old['assessment'])
     start = prior.get('first_seen',old['day'])
     if date.fromisoformat(day)-date.fromisoformat(start) >= timedelta(days=14):
         return False
@@ -147,7 +160,7 @@ def inputs(row):
         return daily_digest.ballot(row,notes)
     item = dict(id=row['id'],kind=row['kind'],title=row['original_title'],abstract=row['abstract'],
                 tags=json.loads(row['tags']),**{k:v for k,v in public.items() if k!='sources'})
-    hints = notes.get('batch_hints',notes) if row['stage'] in COMPARISONS else notes
+    hints = notes.get('batch_hints',notes)
     for name in HINTS:
         if name in hints:
             item[name] = code_urls(hints[name]) if name == 'code_urls' else hints[name]
