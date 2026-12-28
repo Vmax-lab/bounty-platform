@@ -83,7 +83,9 @@ def sweep(db, moment):
         (SELECT id FROM tasks t WHERE status='done' OR (deadline<? AND NOT {teams.OPEN_SHARE}))''',
         (stamp(0),)).rowcount
 
-    removed['jobs'] = db.execute("DELETE FROM jobs WHERE state<>'waiting' AND done_at<?", (stamp(jobs.KEEP),)).rowcount
+    old_jobs = db.execute("DELETE FROM jobs WHERE state<>'waiting' AND done_at<?", (stamp(jobs.KEEP),)).rowcount
+    if old_jobs:
+        removed['jobs'] = old_jobs
 
     purged = archive.purge_expired(db, moment)
     if purged:
