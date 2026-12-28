@@ -1,4 +1,5 @@
 """Leased public writing jobs, isolated from members, questions and the project library."""
+from datetime import datetime
 import json
 import time
 
@@ -181,6 +182,14 @@ def next_one(path, demand_only=False):
         if not rows:
             if demand_only:
                 return None
+            # A partial list or a transient failure can precede the main announcement.
+            # Leave the issue budget available for new papers until the voting window.
+            today = datetime.fromtimestamp(now, daily.BEIJING).date().isoformat()
+            db.execute("""UPDATE daily_items SET due=? WHERE stage='review' AND kind='paper'
+                AND brief_state='queued' AND tries=0 AND due<=?
+                AND json_extract(assessment,'$.recent') AND json_extract(assessment,'$.hold') IS NULL
+                AND day IN (SELECT day FROM daily_issues WHERE day=? AND paper_state IN ('waiting','failed')
+                    AND rehearsal=0 AND final_window<2 AND published_at IS NULL)""", (now+45, now, today))
             current = daily_review.lease(db, now, LEASE)
             if current:
                 return current
