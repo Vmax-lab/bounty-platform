@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from . import config as site_config
 from . import daily, daily_review, daily_work
 from .daily_links import clean_text, site_origin
-from .daily_sources import HF_PAPERS, HFDatePending
+from .daily_sources import HF_PAPERS, HFDatePending, HFIncomplete
 from .db import connect
 
 FINAL_REVIEW_LEAD = timedelta(minutes=8)
@@ -209,6 +209,11 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 with connect(path) as db:
                     catalogue = previous(db,'cards/'+name)
                 rows = collector.headlines(name,at,catalogue=catalogue)
+            elif feed.get('hf_pending'):
+                # A normal empty-list recheck can still use a mirror. An explicit
+                # date refusal needs confirmation from the original source.
+                rows = collector.headlines(name, at, pending_date=feed['hf_pending'])
+                del feed['hf_pending']
             else:
                 rows = collector.headlines(name, at)
             if rows:
@@ -225,9 +230,14 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 review = at.replace(hour=9, minute=0, second=0, microsecond=0) - FINAL_REVIEW_LEAD
                 if at < review:
                     state, delay = 'recheck', int(review.timestamp()) - now
-        except HFDatePending:
+        except HFDatePending as exc:
             # Revisit just this date on the normal retry clock. Other days and voting can proceed.
+            feed['hf_pending'] = str(exc)
             state = 'recheck'
+        except HFIncomplete as exc:
+            if exc.rows:
+                daily.ingest(path, day, exc.rows)
+            state = 'failed'
         except Backoff as exc:
             state = 'failed'
             if kind == 'github':

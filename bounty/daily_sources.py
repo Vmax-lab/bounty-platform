@@ -351,16 +351,33 @@ def releases(raw, source, now, catalogue=None):
     return rows
 
 
+def _hf_candidates(rows):
+    return [dict(r,kind='paper',recent=True,tags=_tags(r['title']+' '+r['abstract'],False))
+            for r in rows if r['hf_upvotes']>=10 or r['code_urls'] or r['has_project_page']]
+
+
+class HFIncomplete(ValueError):
+    """Keep usable candidates, but a damaged list cannot confirm an empty intake."""
+    def __init__(self, rows):
+        super().__init__('incomplete paper list')
+        self.rows = _hf_candidates(rows)
+
+
 def news(raw, source, now):
     floor = now - timedelta(days=14 if source=='HF Papers' else 3)
     rows = []
+    broken = False
 
     def add(title, abstract, url, at, extra=None):
+        nonlocal broken
         if source == 'Hugging Face' and url and url.startswith(f'https://{HF_MIRROR}/blog/'):
             url = 'https://huggingface.co' + url.removeprefix(f'https://{HF_MIRROR}')
         stamp, url = _stamp(at), public_url(url)
         title = as_text(title or '', 260)
-        if not title or not url or not stamp or not floor <= stamp <= now:
+        if not title or not url or not stamp:
+            broken = True
+            return
+        if not floor <= stamp <= now:
             return
         if source in BLOGS:
             parts = urlsplit(url)
@@ -379,9 +396,10 @@ def news(raw, source, now):
         if not isinstance(items, list):
             raise ValueError('invalid paper list')
         for hit in items:
-            paper = hit.get('paper') or {}
-            aid = paper.get('id') or ''
-            if PAPER.fullmatch(aid):
+            paper = hit.get('paper') if isinstance(hit, dict) else None
+            aid = paper.get('id') if isinstance(paper, dict) else None
+            if (isinstance(aid, str) and PAPER.fullmatch(aid) and isinstance(paper.get('title'), str)
+                    and isinstance(paper.get('summary') or '', str) and isinstance(paper.get('authors') or [], list)):
                 before = len(rows)
                 add(paper.get('title'), paper.get('summary'), 'https://arxiv.org/abs/' + aid,
                     paper.get('publishedAt') or hit.get('publishedAt'),
@@ -395,6 +413,8 @@ def news(raw, source, now):
                                # Keep the screening signal without storing or visiting an unlisted homepage.
                                has_project_page=bool(https_parts(paper.get('projectPage'))),
                                code_urls=code_urls([paper.get('githubRepo'), paper.get('projectPage')]))
+            else:
+                broken = True
     elif source == 'Hacker News':
         for hit in json.loads(raw)['hits']:
             number = str(hit.get('objectID', ''))
@@ -431,6 +451,8 @@ def news(raw, source, now):
                 if len(rows) > before:
                     break
     rows.sort(key=lambda r: r['published_at'], reverse=True)
+    if source == 'HF Papers' and broken:
+        raise HFIncomplete(rows)
     return rows
 
 
@@ -537,7 +559,7 @@ def _get(host, path, limit):
             raise OSError('incomplete gzip response')
         if check_date:
             if _hf_date_pending(body, check_date[1]):
-                raise HFDatePending()
+                raise HFDatePending(check_date[1])
             raise OSError('source unavailable')
         return bytes(body)
     except zlib.error as exc:
@@ -684,7 +706,7 @@ class Collector:
         fast = {r['title'].lower():r for r in rows+older if r['stars_per_day']>=5}
         return sorted(fast.values(),key=lambda r:-r['stars_per_day']), observations
 
-    def headlines(self, source, now, *, catalogue=None):
+    def headlines(self, source, now, *, catalogue=None, pending_date=None):
         if source not in NEWS:
             raise ValueError('unknown news source')
         if source in RELEASES:
@@ -693,17 +715,17 @@ class Collector:
             return releases(self._read(HF_MIRROR,f'/api/{kind}?'+params),source,now,catalogue)
         if source in HF_PAPERS:
             offset = 0 if source=='HF Papers' else int(source[3:])
-            when = (now-timedelta(days=offset)).date()
-            path = '/api/daily_papers?'+urlencode(dict(date=when.isoformat()))
+            when = (now-timedelta(days=offset)).date().isoformat()
+            path = '/api/daily_papers?'+urlencode(dict(date=when))
             try:
                 data = self._read('huggingface.co',path,4_000_000)
             except (Backoff, HFDatePending):
                 raise
             except OSError:
+                if pending_date == when:
+                    raise
                 data = self._read(HF_MIRROR,path,4_000_000)
-            candidates = news(data,'HF Papers',now)
-            return [dict(r,kind='paper',recent=True,tags=_tags(r['title']+' '+r['abstract'],False))
-                    for r in candidates if r['hf_upvotes']>=10 or r['code_urls'] or r['has_project_page']]
+            return _hf_candidates(news(data,'HF Papers',now))
         host, path = BLOGS[source]
         if host == 'huggingface.co':
             host = HF_MIRROR

@@ -187,6 +187,61 @@ class HFPapers(Fixture):
                 feed, _ = self.collect(at(9, 10*i, self.day), self.reply(200, raw))
                 self.assertEqual(feed['state'], 'failed')
 
+    def test_unopened_survives_restart_and_mirror_empty_until_official_recovery(self):
+        # collect() reloads the feed and starts a fresh collector for every tick.
+        raw = json.dumps(dict(error=self.error)).encode()
+        self.collect(at(8, 42, self.day), self.reply(400, raw))
+        feed, hosts = self.collect(at(8, 52, self.day), self.reply(502, b''), self.reply(200, b'[]'))
+        deadline = at(9, 0, self.day)
+        channel = Mock(path=self.path, origin='https://example.org')
+        channel.send.return_value = 'sent'
+
+        def publish(when):
+            channel.clock.return_value = int(when.timestamp()*1000)
+            run.publish_reviewed(self.path, self.day, when, deadline, {self.feed:feed}, True, False)
+            run.deliver(channel)
+
+        publish(deadline)
+        channel.send.assert_not_called()
+        self.assertEqual(hosts, ['huggingface.co'])
+        late = at(9, 2, self.day)
+        row = dict(id='2612.00001', title='Demo', upvotes=12, publishedAt=deadline.isoformat())
+        feed, hosts = self.collect(late, self.reply(200, json.dumps([dict(paper=row)]).encode()))
+        self.assertEqual((hosts, feed['state']), (['huggingface.co'], 'ready'))
+        with connect(self.path, write=True) as db:
+            self.assertEqual(db.execute("UPDATE daily_items SET stage='selected',brief_state='ready',"
+                                        "title_zh='补到的论文' WHERE stage='screen'").rowcount, 1)
+        publish(late)
+        publish(late + timedelta(minutes=10))
+        channel.send.assert_called_once()
+        self.assertIn('补到的论文', channel.send.call_args.args[0]['markdown']['text'])
+
+    def test_broken_papers_are_not_a_confirmed_empty_or_filtered_list(self):
+        raw = json.dumps(dict(error=self.error)).encode()
+        self.collect(at(8, 40, self.day), self.reply(400, raw))
+        self.collect(at(8, 50, self.day), self.reply(429, b'', **{'Retry-After':'600'}))
+        now = at(9, 0, self.day)
+        row = dict(id='2612.00001', title='Demo', publishedAt=now.isoformat(), upvotes=12)
+        for missing in ('id', 'title', 'publishedAt'):
+            with self.subTest(missing=missing):
+                broken = {k:v for k,v in row.items() if k!=missing}
+                raw = json.dumps([dict(paper={}), dict(paper=broken)]).encode()
+                feed, _ = self.collect(now, self.reply(200, raw))
+                self.assertEqual(feed['state'], 'failed')
+            now += timedelta(minutes=10)
+        # Good entries can proceed, but a broken neighbour cannot clear the refusal.
+        raw = json.dumps([dict(paper=row), dict(paper={})]).encode()
+        feed, _ = self.collect(now, self.reply(200, raw))
+        self.assertEqual(feed['state'], 'failed')
+        feed, hosts = self.collect(now + timedelta(minutes=10), TimeoutError(), self.reply(200, b'[]'))
+        self.assertEqual((hosts, feed['state']), (['huggingface.co'], 'failed'))
+        raw = json.dumps([dict(paper=dict(row, id='2612.00002', upvotes=1))]).encode()
+        now += timedelta(minutes=20)
+        feed, _ = self.collect(now, self.reply(200, raw))
+        self.assertEqual(feed['state'], 'ready')
+        with connect(self.path) as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT source_key FROM daily_items")], [row['id']])
+
     def test_unopened_at_deadline_allows_existing_copy_and_only_one_bulletin(self):
         now = at(8, 58, self.day)
         raw = gzip.compress(json.dumps(dict(error=self.error), ensure_ascii=False).encode())
