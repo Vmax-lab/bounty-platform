@@ -128,6 +128,7 @@ ZIP 内的 `instance/bounty.sqlite3` 是专门新生成的演示数据库，不�
   - 主负责人第一次在服务器上定：`python manage.py leads 阿青 小满`；不写名字就列出现在是谁。TA 们看得到全部资料，私密任务的除外。
   - 整个库还能放到自己的一台机器上，就是普通的文件夹和 Markdown，程序直接读。用法见 [docs/CLI.md](docs/CLI.md)。
 - **图书管理员**：接上自己机器上的模型就能用。它只翻提问的人看得到的资料、任务、手帳和寄合，回答时写出处，能接着问。闲着的时候它读大家扔进来的长文和文件，拆成好找的几篇，写好要点，原文一个字不改。
+- **交活**：别的项目、别的 AI 用 `mission job` 把一句说明和几份材料交给图书管理员，它空下来就做，结果只有自己看得到。
 - **附件**：发布任务、拆分工时能带上文件，存到自己有模型的那台机器上，图书管理员整理成资料，原件随时能取回。私密任务的附件只有看得到任务的人能下载，不整理。
 - **做过的都留着**：任务删了，勋章、经验和贡献记录也还在。
 - **大任务**：要好几个人一起才能做完的事。发布时和小任务填的一样，再选想要几个人（或不限），可以勾「我也一起做」。
@@ -223,7 +224,7 @@ python manage.py --data-dir my-data backup backups/my-data.sqlite3
 - `bounty/library.py`、`library_pages.py`：资料的读写和谁能看，以及资料页。
 - `bounty/tidy.py`：闲着时整理：轮到哪一份、拆出来的几篇和导读怎么存。
 - `bounty/vault.py`：整个库放到机器上时有哪些文件、各归谁看，和生成的页。
-- `bounty/librarian.py`、`attach.py`：图书管理员的排队和谁能看问答；附件的收发和整理。
+- `bounty/librarian.py`、`jobs.py`、`attach.py`：图书管理员的排队和谁能看问答；别人交来的活；附件的收发和整理。
 - `bounty/extend.py`：延期申请、审批和直接延期。
 - `bounty/central_auth.py`：生产 OIDC 接入、本域会话和应用授权。
 - `bounty/unlocks.py`：勋章在縁側解锁什么（积木颜色和零件、游戏玩法、印章样式）。
@@ -233,7 +234,7 @@ python manage.py --data-dir my-data backup backups/my-data.sqlite3
 - `bounty/recap.py`、`bounty/recap_story.py`：学期划分、全项目贡献聚合，以及学期绘卷的图书管理员分治编纂队列、套话/权限校验与公开分享脱敏。
 - `bounty/demo.py`：独立演示数据生成器。
 - `templates/`、`static/`：完整界面。`ui.js` 管手感、音效和颁奖；`board.js` 管入场、海报展开、方向格、重新发牌、找任务的筛选和发布页预览；`work.js` 管任务页的折叠；`case.js` 管勋章柜和拿起来看；`iso.js` 把积木画成立体的（作品缩略图、零件小图和编辑器共用），`blocks.js` 是积木编辑器；`games.js` 是两个小游戏；`share.js` 管存成图片和学期绘卷的翻页。
-- `mission_*.py`：命令行。`mission_vault.py` 管同步，`mission_keeper.py` 在存文件的机器上跑，`mission_librarian.py` 和 `mission_find.py` 在跑模型的机器上查和答，`mission_recap.py` 管学期绘卷分治编纂，`mission_tidy.py` 管怎么拆长文。
+- `mission_*.py`：命令行。`mission_vault.py` 管同步，`mission_keeper.py` 在存文件的机器上跑，`mission_librarian.py` 和 `mission_find.py` 在跑模型的机器上查和答，`mission_recap.py` 管学期绘卷分治编纂，`mission_tidy.py` 管怎么拆长文，`mission_job.py` 管交来的活。
 - `manage.py`：数据库初始化、演示导入、定主负责人、旧数据清理和备份。
 - `vendor/`：发布包内附的运行依赖及其许可证。
 - `tests/`：后端流程、权限、冲突、持久化、推荐、经验和颁奖测试。

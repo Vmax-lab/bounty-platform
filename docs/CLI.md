@@ -412,6 +412,26 @@ mission ask '谁量的' --after 31                      # 接着上一问问
 
 问答别人也能看。查的时候用到了只给部分人看的内容，那就只有同样看得到它们的人才看得到这段问答，接着往下问的也一样；问的项目别人看不到，或者还没答完，别人也看不到。只给自己看的手帳不给它。问题里别写不想让别人看到的事。它也会看错，要紧的事点开出处核对。
 
+### 让它干活
+
+别的项目、别的 AI 也能把活交给它：一句说明，加几份材料。它在团队自己的机器上做，不花外面的模型额度。要查资料库里的东西用 `mission ask`，手上有材料要处理用 `mission job`。
+
+```bash
+mission job run '列出决定和待办，写清是谁' 周会/*.md --out 整理好的     # 一份材料一件，结果一件一个文件
+tail -500 run.log | mission job run '找出报错的原因' -                  # 从标准输入来
+mission job run '比较两份方案差在哪' a.docx b.docx --together           # 放在一起看
+mission job run '抽出型号和数量' 订单/*.pdf --schema 格式.json --json     # 按 JSON Schema 交，给程序用
+mission job list                                                        # 自己交过的
+mission job show 12 13 --out 整理好的                                   # 没等到的，做完再来取
+mission job drop 12                                                     # 撤回，或者删掉结果
+```
+
+- 适合量大、说得清、能抽查的：摘要、抽字段、分类、翻译、整理日志和会议记录。它看不到你的文件夹和资料库，也不会上网、跑命令。要紧的结论自己核对。
+- 能读文字、代码、Word、PPT、Excel、网页，PDF 要本机装了 `pdftotext`。一份最多 6 万字，一次最多 100 份，一个人最多排 100 件。
+- 只有你看得到，主负责人也看不到。材料会经过网站，做完就清掉，结果留 7 天。像密码、密钥、公网地址的行不收，加 `--hide` 就把这些行遮掉再交。
+- 有人提问时它先去答，回头重做手上这一件。几个人都交了就轮着做。一件试两次没做成就停下，写明原因。
+- 默认等 180 秒，`--max-wait 0` 不等。要推理的加 `--think`，慢一些。`--schema` 只核对最外层的字段和类型。
+
 ### 接上自己的模型
 
 它在自己的机器上查：那台机器放着整个库，凭一把专用钥匙和网站对上。主负责人先在自己电脑上生成钥匙：
@@ -474,9 +494,9 @@ mission --server https://mission.example.test keeper --key-file librarian.key --
 - 一个文件夹只给一个网站用，同时只能跑一个保管员，靠里面的 `.网站` 认。换了网站或数据库就换个空文件夹。附件早就取来过、文件夹却是空的，多半是硬盘没挂上，会停下来不动；确定要从头来，就照提示自己建 `.网站`。
 - 从 0.6.0 升级：`--dir` 还写原来那个文件夹，`归档/` 和 `暂存/` 里的原件会自己挪到位，不用搬。
 - `--interval` 是多久看一次附件，默认 10 秒；`--once` 只看一次就退出。
-- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_recap.py`、`mission_vault.py`、`mission_find.py`、`mission_tidy.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
+- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_recap.py`、`mission_vault.py`、`mission_find.py`、`mission_tidy.py`、`mission_priority.py`、`mission_job.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
 
-图书管理员也会整理附件、编纂学期绘卷和整理长的资料：先答问题，再整理附件，再算编码，再走一步学期绘卷编纂（不想编绘卷加 `--no-recap`），都没有了才走一步长文的整理（不想理长文加 `--no-tidy`），走完一步马上回头看有没有人提问。
+图书管理员也会整理附件、编纂学期绘卷和整理长的资料：先答问题，再整理附件，再算编码，再做成员交来的活（不想接加 `--no-jobs`），再走一步学期绘卷编纂（不想编绘卷加 `--no-recap`），都没有了才走一步长文的整理（不想理长文加 `--no-tidy`），走完一步马上回头看有没有人提问。
 
 - 附件只存放和抽文字，不执行。抽文字时限制解压大小，读不了的当没有文字。`pdftotext` 没装，PDF 就只存原件。
 - 模型只写标题、文件夹、摘要和要点；写错了让它重来一次，还不行就放回去，最多试三次。模型没开或正在加载时先不取，不算次数。
@@ -561,6 +581,8 @@ mission task create --input - --json < task.json
 | `GET /docs/{id}`、`POST /docs/{id}/shelve` | 读一篇和它的旧版列表（rev 看旧版）；收起来或放回来（away） |
 | `GET /docs/rules` | 上传前在本机检查用的规则：字数上限、像密码和公网地址的写法 |
 | `GET/POST /asks`、`GET /asks/{id}` | 问图书管理员：question，可选 project、after（接着哪一问）；返回状态 waiting/doing/done/failed、查过什么 trail 和出处 sources |
+| `GET/POST /jobs`、`GET/DELETE /jobs/{id}` | 交给图书管理员的活，只有自己看得到：wish，可选 name、body（或 body_gz）、schema、think；列表可带 ids、limit，不带结果；状态 waiting/doing/done/failed；able 表示跑模型的机器会接活 |
+| `POST /jobs/next`、`POST /jobs/{id}/done`、`/release` | 跑模型的机器用：取一件（没做完一直是同一件）；交结果（result、model）；没做成（why），两次就停 |
 | `POST /vault/list`、`/vault/read`、`/vault/alike` | 存文件的机器用：清单（known 是上次的 mark，没变只回 same）；取正文（want 最多 100 个，没装下的在 more）；交回哪两份相近（pairs） |
 | `POST /asks/next`、`POST /asks/{id}/step`、`/release`、`/answer` | 跑模型的机器用：取一个问题（vault=1，返回 question、rooms、before 和 turn，后面几步都要带上 turn）；报进度和用到了哪几份（did，返回还能不能再查 more）；放回去；交回答（answer、model），again 表示用到的内容刚改了谁能看，要重来。放久了又给了别人的，原来那个再交不收 |
 | `POST /attachments`、`POST /attachments/{id}/bytes?at=N` | 传附件：先报 name、size，返回 id、got、chunk；再一块块传（`application/octet-stream`，一块最多 96 KB），位置对不上返回 409 和 got，从 got 接着传 |

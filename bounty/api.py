@@ -9,7 +9,7 @@ import zlib
 
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
-from . import agenda, archive, attach, cli_auth, dingtalk, discover, extend, librarian, library, news, notes, private, progress, projects, recap_story, stages, tags, talk, teams, tidy, vault, work, wrapup
+from . import agenda, archive, attach, cli_auth, dingtalk, discover, extend, jobs, librarian, library, news, notes, private, progress, projects, recap_story, stages, tags, talk, teams, tidy, vault, work, wrapup
 from .db import connect, roster
 from .honors import IMPORTANCE
 from .service import InvalidAction, PLACES, TEAM_TZ, act, clap, create_task, edit_task, now, STATUSES
@@ -19,7 +19,8 @@ SHORT_TITLE = 30   # 标题不超过这么多字，就当它本身是一句人�
 MACHINE = {f'mission_api.{name}' for name in ('vault_list', 'vault_read', 'vault_alike', 'ask_next', 'ask_step', 'ask_release', 'ask_answer',
            'keeper_next', 'keeper_read', 'keeper_write', 'keeper_stored', 'keeper_gone', 'filing_next', 'filing_text', 'filing_done', 'filing_release',
            'tidy_next', 'tidy_page', 'tidy_done', 'tidy_release',
-           'recap_next', 'recap_project', 'recap_done', 'recap_release')}   # 只给图书管理员用，成员的凭据不行
+           'recap_next', 'recap_project', 'recap_done', 'recap_release',
+           'job_next', 'job_done', 'job_release')}   # 只给图书管理员用，成员的凭据不行
 DAILY = {'mission_api.daily_next', 'mission_api.daily_renew', 'mission_api.daily_done', 'mission_api.daily_release'}
 ACTIONS = ('claim', 'join', 'leave', 'submit', 'accept', 'return', 'comment')
 
@@ -49,7 +50,7 @@ def authenticate():
     if token.startswith(librarian.KEY) or request.endpoint in MACHINE:
         if len(token) > 2048 or not librarian.holds_key(database(), current_app.config['SECRET_KEY'], token):
             return failure('unauthorized', '图书管理员的钥匙不对，或者已经换过了。用 mission librarian-key 重新生成一把。', 401)
-        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取库里的内容、取问题、交回答、存取附件和整理资料。', 403)
+        return None if request.endpoint in MACHINE else failure('forbidden', '这把钥匙只能让图书管理员取库里的内容、取问题、交回答、存取附件、整理资料和做交来的活。', 403)
     # Cookie sessions alone never authorize API writes, so cross-site forms cannot act as the CLI.
     g.user = provider['authenticate'](token) if provider and 0 < len(token) <= 2048 else None
     if not g.user:
@@ -916,6 +917,40 @@ def ask_new():
     return ask_reply(librarian.ask(database(), g.user['id'], text(data, 'question'), text(data, 'project'), 'cli', after), 201)
 
 
+# ---------------- 交给图书管理员的活：只看得到自己交的 ----------------
+def job_reply(job_id, status=200):
+    with connect(database()) as db:
+        item = jobs.one(db, job_id, g.user['id'])
+        if not item:
+            abort(404, description='没有这件活，或者结果已经过期清掉了。')
+        return ok(dict(job=item, online=librarian.online(db), able=jobs.able(db)), status)
+
+
+@api.get('/jobs')
+def job_list():
+    ids = [integer(one, 'ids') for one in request.args['ids'].split(',')[:jobs.WAITING]] if request.args.get('ids') else None
+    with connect(database()) as db:
+        rows = jobs.listing(db, g.user['id'], ids, integer(request.args.get('limit', str(jobs.WAITING if ids else 20)), 'limit', maximum=100))
+        return ok(dict(jobs=rows, online=librarian.online(db), able=jobs.able(db)))
+
+
+@api.get('/jobs/<int:job_id>')
+def job_show(job_id):
+    return job_reply(job_id)
+
+
+@api.post('/jobs')
+def job_new():
+    data = payload()
+    return job_reply(jobs.send(database(), g.user['id'], text(data, 'wish'), body_text(data), text(data, 'name'), data.get('schema'), data.get('think') is True), 201)
+
+
+@api.delete('/jobs/<int:job_id>')
+def job_drop(job_id):
+    jobs.drop(database(), g.user['id'], job_id)
+    return ok(dict(id=job_id, dropped=True))
+
+
 @api.post('/librarian/key')
 def librarian_key():
     with connect(database()) as db:
@@ -992,6 +1027,23 @@ def ask_release(ask_id):
 def ask_answer(ask_id):
     data = payload()
     return ok(librarian.answer(database(), ask_id, text(data, 'answer'), text(data, 'model'), integer(data.get('turn'), 'turn')))
+
+
+@api.post('/jobs/next')
+def job_next():
+    return ok(dict(next=jobs.next_job(database())))
+
+
+@api.post('/jobs/<int:job_id>/done')
+def job_done(job_id):
+    data = payload()
+    jobs.done(database(), job_id, text(data, 'result'), text(data, 'model'))
+    return ok(dict(id=job_id, done=True))
+
+
+@api.post('/jobs/<int:job_id>/release')
+def job_release(job_id):
+    return ok(dict(id=job_id, again=jobs.release(database(), job_id, text(payload(), 'why'))))
 
 
 # ---------------- 附件 ----------------

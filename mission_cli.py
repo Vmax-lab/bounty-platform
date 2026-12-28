@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.11.0'
+VERSION = '0.12.0'
 READS = ('/docs/read', '/vault/list', '/vault/read')   # 用 POST 问、其实只是读的：断了可以再问一次
 
 
@@ -513,6 +513,21 @@ def build_parser():
     ask.add_argument('--project', help='先看这个项目；别的项目里很相关的也会带上')
     ask.add_argument('--after', type=int, metavar='问题编号', help='接着上一问问')
     ask.add_argument('--max-wait', type=float, default=180, help='最多等多少秒（默认 180，0 是不等）')
+    job = root.add_parser('job', help='把活交给图书管理员：一句说明加几份材料，团队自己的模型做完交回来，只有你看得到').add_subparsers(dest='operation', required=True)
+    run = job.add_parser('run', help='交活并等结果；一份材料一件')
+    run.add_argument('wish', help='要它做什么，例如：列出决定和待办')
+    run.add_argument('files', nargs='*', help='材料：文字、代码、Word、PPT、Excel、网页，PDF 要本机有 pdftotext；- 是标准输入。一份最多 6 万字')
+    run.add_argument('--together', action='store_true', help='几份放在一起当一件，例如要互相比较')
+    run.add_argument('--schema', metavar='文件', help='要 JSON 结果时给一个 JSON Schema，最外层是 object')
+    run.add_argument('--think', action='store_true', help='先想再做，慢一些，适合要推理的')
+    run.add_argument('--hide', action='store_true', help='像密码、密钥、公网地址的行遮掉再交；不加就不交')
+    run.add_argument('--out', metavar='文件夹', help='结果一件存一个文件，不覆盖已有的')
+    run.add_argument('--max-wait', type=float, default=180, help='最多等多少秒（默认 180，0 是不等）；没等到的以后用 job show 看')
+    job.add_parser('list', help='自己交过的，不带结果').add_argument('--limit', type=int, default=20)
+    shown = job.add_parser('show', help='看结果；结果留 7 天')
+    shown.add_argument('id', type=int, nargs='+')
+    shown.add_argument('--out', metavar='文件夹', help='存成文件，不覆盖已有的')
+    job.add_parser('drop', help='撤回还没做的，或者删掉结果').add_argument('id', type=int, nargs='+')
     librarian = root.add_parser('librarian', help='给图书管理员接上模型：在有模型的机器上一直跑')
     librarian.add_argument('--key-file', required=True, help='图书管理员的钥匙，用 mission librarian-key 生成；这台机器不用登录')
     librarian.add_argument('--llm', required=True, help='模型接口地址，例如 http://127.0.0.1:8080/v1')
@@ -525,6 +540,7 @@ def build_parser():
     librarian.add_argument('--interval', type=float, default=10, help='后台空闲或出错后等待多少秒（默认 10，最少 5）。常驻时每秒优先查提问')
     librarian.add_argument('--vault', '--files', required=True, metavar='库', help='这台机器上的库，和 mission keeper 的 --dir 写同一个；答题前会先和网站对一遍')
     librarian.add_argument('--no-tidy', dest='tidy', action='store_false', help='闲着时不整理长的和「待整理」里的')
+    librarian.add_argument('--no-jobs', dest='jobs', action='store_false', help='不做成员用 mission job 交来的活')
     librarian.add_argument('--no-recap', dest='recap', action='store_false', help='闲着时不编纂学期绘卷')
     librarian.add_argument('--once', action='store_true', help='只处理一个就退出')
     keeper = root.add_parser('keeper', help='保管员：在存文件的机器上一直跑，把整个库和网站对上，附件取来存好、有人要时送回；不用显卡')
@@ -767,6 +783,10 @@ def perform(args, global_args, parser):
                 if error.exit_code != 5:
                     raise
         return result
+    if args.command == 'job':
+        import mission_job
+        import mission_vault
+        return mission_job.command(args, client, lambda text: CLIError(text, 'input_error'), mission_vault.parcel)
     if args.command == 'librarian-key':
         target = Path(args.out).expanduser()
         if not target.parent.is_dir():   # 先看存不存得下，免得旧的作废了、新的又丢了
@@ -787,7 +807,7 @@ def perform(args, global_args, parser):
         import mission_keeper
         store = mission_keeper.Store(args.vault).open()
         machine = Client(server, read_file(args.key_file).strip(), global_args.timeout)
-        return plainly(lambda: mission_librarian.serve(machine.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning, store, args.tidy, args.recap))
+        return plainly(lambda: mission_librarian.serve(machine.call, url, args.model, args.interval, args.budget, args.think, args.once, meaning, store, args.tidy, args.recap, args.jobs))
     if args.command == 'keeper':
         import mission_keeper
         if args.interval < 5:
@@ -1383,6 +1403,11 @@ def show(result, machine):
         else:
             print({'failed': '图书管理员试了几次没答上来，换个问法，或者直接翻资料。'}.get(item['state'],
                   '还在排队，答好后 mission inbox 会告诉你。' if data['online'] else '图书管理员现在不在，问题先排着，答好后 mission inbox 会告诉你。'))
+    elif isinstance(data, dict) and 'jobs_dropped' in data:
+        print(f"撤掉了 {len(data['jobs_dropped'])} 件。")
+    elif isinstance(data, dict) and 'jobs' in data:
+        import mission_job
+        mission_job.show(data)
     elif isinstance(data, dict) and 'wrap' in data:
         for item in data['wrap']:
             print(f"#{item['task_id']}  {item['title']}  —— {item['why']}")

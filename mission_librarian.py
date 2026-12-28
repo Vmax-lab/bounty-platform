@@ -35,6 +35,7 @@ from types import SimpleNamespace
 from xml.parsers import expat
 
 import mission_find
+import mission_job
 import mission_priority
 import mission_recap
 import mission_tidy
@@ -667,6 +668,16 @@ def hide(text, rules):
     return ''.join(out)
 
 
+def fine(run, url, model):
+    """拿一件小事试试模型，办得成就不是它的问题。"""
+    tool = dict(type='function', function=dict(name='ok', description='说一声好。', parameters=dict(type='object', properties={})))
+    try:
+        run(complete, url, model, [dict(role='user', content='调用一次 ok。')], [tool], True, 60, 2000)
+    except ModelError as error:
+        return error.__cause__ is None
+    return True
+
+
 # ---------------- 闲着时整理又长又乱的资料 ----------------
 
 
@@ -765,19 +776,11 @@ class Tidying:
                 if self.strikes < STRIKES:
                     raise
                 self.strikes = 0
-                if not self.fine():
+                if not fine(self.run, self.url, self.model):
                     raise
                 raise mission_tidy.GaveUp(f'模型连着 {STRIKES} 次没有回应') from error
         self.strikes = 0
         return got
-
-    def fine(self):
-        tool = dict(type='function', function=dict(name='ok', description='说一声好。', parameters=dict(type='object', properties={})))
-        try:
-            self.run(complete, self.url, self.model, [dict(role='user', content='调用一次 ok。')], [tool], True, 60, 2000)
-        except ModelError as error:
-            return error.__cause__ is None
-        return True
 
     def hand(self, found):
         """先一篇篇交，最后交导读。断在中间，下次整份重新交一遍，不用再问模型；网站按标题认，不会多出来。"""
@@ -821,9 +824,9 @@ def aside(folder):
     return folder.split('/')[0].strip() in ('待整理', '原文')
 
 
-def serve(call, url, model, interval=10, budget=90000, think=False, once=False, meaning=None, store=None, tidy=True, recap=True):
+def serve(call, url, model, interval=10, budget=90000, think=False, once=False, meaning=None, store=None, tidy=True, recap=True, jobs=True):
     """call(method, path, data) 是已登录的 Mission 连接。模型出错就把问题放回去重排，网站最多让试三次。
-    store 是库所在的文件夹（mission_keeper.Store）。先答问题，再整理附件，再算编码，再编纂绘卷（recap 关掉就不做），最后走一步整理（tidy 关掉就不做）；走完一步马上回头看问题。"""
+    store 是库所在的文件夹（mission_keeper.Store）。先答问题，再整理附件，再算编码，再做别人交来的活（jobs 关掉就不接），再编纂绘卷（recap 关掉就不做），最后走一步整理（tidy 关掉就不做）；走完一步马上回头看问题。"""
     last = []
 
     def say(text):
@@ -839,10 +842,11 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
     index, left, checked = mission_find.Index(store.root, encoder, check=questions.check) if encoder else None, False, None
     chronicler = mission_recap.Recapping(call, url, model, say, complete, partial(run, awake), hide,
                                         run=questions.run if not once else None) if recap else None
+    worker = mission_job.Jobs(call, url, model, say, complete, awake, fine, ModelError, run) if jobs else None
     desk = Tidying(call, url, model, store, say, run) if tidy else None
     idle_until = retry_at = 0
     while True:
-        item, filed, failed, answered, coded, recapped, tidied = None, None, False, False, False, None, None
+        item, filed, failed, answered, coded, worked, recapped, tidied = None, None, False, False, False, None, None, None
         polled = False
         try:
             item = questions.next()
@@ -877,13 +881,19 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
                 except (ModelError, OSError, sqlite3.Error) as error:
                     failed = True
                     say(str(error) if isinstance(error, ModelError) else f'意思编码没存上（{type(error).__name__}），下次再算。')
-            if chronicler and not (item or filed or failed or left) and (once or not coded):
+            if worker and not (item or filed or failed or left) and (once or not coded):
+                try:
+                    worked = worker.turn()
+                except (ModelError, OSError) as error:
+                    failed = True
+                    say(f'交来的活停了一下，等会儿接着做：{error}')
+            if chronicler and not (item or filed or failed or left or worked) and (once or not coded):
                 try:
                     recapped = chronicler.turn()
                 except (ModelError, OSError, mission_vault.Trouble) as error:
                     failed = True
                     say(f'绘卷编纂停了一下，等会儿接着来：{error}')
-            if desk and not (item or filed or failed or left or recapped) and (once or not coded):   # 刚算过编码的，先回头看一眼问题
+            if desk and not (item or filed or failed or left or worked or recapped) and (once or not coded):   # 刚算过编码的，先回头看一眼问题
                 try:
                     tidied = desk.turn()
                 except (ModelError, OSError, mission_vault.Trouble) as error:
@@ -901,11 +911,12 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
             say(str(error))
             if questions.pending is not None:  # 暂退未收到回执，仍须回答已经取走的问题。
                 continue
-        if not once and (left or coded and (desk or chronicler)) and not item and not filed and not failed:
+        if not once and (left or coded and (desk or chronicler or worker)) and not item and not filed and not failed:
             continue
         if once:
             return dict(ok=True, data=dict(handled=item['id'] if item else None, answered=answered,
                                            filed=filed[0] if filed and filed[1] else None,
+                                           **(dict(worked=worked[0], made=worked[1]) if worked else {}),
                                            **({'recapped' if recapped[1] else 'recapping': recapped[0]} if recapped else {}),
                                            **({'tidied' if tidied[1] else 'tidying': tidied[0]} if tidied else {})))
         if failed and polled and not item:
@@ -914,6 +925,6 @@ def serve(call, url, model, interval=10, budget=90000, think=False, once=False, 
             time.sleep(mission_priority.POLL)
         elif failed:
             time.sleep(interval)
-        elif not (item or filed or recapped or tidied):
+        elif not (item or filed or worked or recapped or tidied):
             idle_until = time.monotonic() + interval
             time.sleep(mission_priority.POLL)
