@@ -17,7 +17,7 @@ import mission_daily_cache as checkpoints
 from tests.test_daily import DAY, brief, paper
 from tests.test_daily_paper import sample
 from tests.test_daily_reading import QUOTE, review
-from tests.test_daily_review import examined
+from tests.test_daily_review import article, examined, verdict
 from tests.test_daily_selection import answer
 from tests.test_daily_writer import WritingFixture, completion
 
@@ -380,6 +380,41 @@ class Reuse(WritingFixture):
         self.assertEqual(self.card(1)['detail_state'], 'ready')
         self.assertEqual(self.actions.count('/responses'), 1)
         self.assertEqual(self.charges() - before, 2)
+
+    def test_late_selections_do_not_rebill_a_paid_detail_after_disconnect(self):
+        with patch('tests.test_daily_review.verdict',return_value=verdict(1,'值得看')):
+            article(self.path)
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_items SET body='before 25, after 22' WHERE id=1")
+        self.assertTrue(self.card(1)['featured'])
+        self.assertEqual(self.post('/daily/item/1/detail').status_code,200)
+        self.model.return_value = completion(sample())
+        self.interrupt_done()
+        self.assertEqual(self.charges(),2)
+        for n in range(2,7):
+            article(self.path,n)
+            self.assertEqual(self.card(1)['featured'],n<6)
+        self.restart()
+        self.now += 1801
+        self.assertIsNone(self.editor.turn(demand_only=True))
+        self.now += 61
+        self.assertEqual(self.editor.turn(demand_only=True),1)
+        self.assertEqual(self.card(1)['detail_state'],'ready')
+        self.assertFalse(self.card(1)['featured'])
+        self.assertEqual(self.charges(),2)
+        self.assertEqual(self.actions.count('/responses'),1)
+
+    def test_only_detail_ignores_the_featured_flag(self):
+        def key(row, phase='detail', requested=DAY):
+            job = dict(day=DAY,phase=phase,requested_day=requested,items=[row])
+            return checkpoints.identity('example',job,'current','current')
+        row = dict(id=1,text=QUOTE,featured=True)
+        other = dict(row,featured=False)
+        self.assertEqual(key(row),key(other))
+        self.assertTrue(row['featured'])
+        self.assertNotEqual(key(row),key(dict(row,text='new text')))
+        self.assertNotEqual(key(row),key(row,requested='2026-12-26'))
+        self.assertNotEqual(key(row,'review'),key(other,'review'))
 
     def test_paid_screen_without_usable_rows_does_not_start_a_new_attempt_on_replay(self):
         self.stage('screen')
