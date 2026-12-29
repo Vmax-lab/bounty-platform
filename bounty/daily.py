@@ -121,7 +121,8 @@ def ingest(path, day, items, *, legacy=False, connection=None):
             # A mirror can announce a paper before arXiv. Keep its item, saves and topic,
             # but invalidate any news-format lease when the real paper arrives.
             related = ('news' if kind == 'paper' else 'paper') if re.fullmatch(r'\d{4}\.\d{4,5}', key) else kind
-            old = db.execute('SELECT id,kind,meta,stage,assessment FROM daily_items WHERE day=? AND kind IN (?,?) AND source_key=?',
+            old = db.execute("""SELECT id,kind,meta,stage,assessment,brief_state,tries FROM daily_items
+                                WHERE day=? AND kind IN (?,?) AND source_key=?""",
                              (day, kind, related, key)).fetchone()
             info = {} if legacy else daily_review.signals(item,day)
             if old:
@@ -132,9 +133,9 @@ def ingest(path, day, items, *, legacy=False, connection=None):
                     meta['sources'] = sources(dict(meta, sources=meta['sources'] + links))
                     prior = json.loads(old['assessment'])
                     if not legacy:
-                        # Keep the paid comparison reproducible. New signals remain
-                        # available to the next stage, even when two feeds overlap.
-                        if 'comparison_batch' in prior and 'batch_hints' not in prior:
+                        # Snapshot only the hints the current lease saw. checked()
+                        # drops this snapshot when the next stage can use new evidence.
+                        if 'batch_hints' not in prior and daily_review.claimed(old,prior):
                             prior['batch_hints'] = {k:prior[k] for k in daily_review.HINTS if k in prior}
                         prior['official'] = list(dict.fromkeys(prior.get('official',[])+info['official']))[:4]
                         prior['hf_upvotes'] = max(prior.get('hf_upvotes',0),info['hf_upvotes'])

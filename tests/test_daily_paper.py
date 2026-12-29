@@ -1,17 +1,23 @@
 """Local editor tests use a private temporary pool of invented credentials and a fake API."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from io import StringIO
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
+from threading import Event
 import unittest
+from unittest.mock import patch
 
+from bounty.daily_links import SITES
 from bounty.daily_math import mathml
 from bounty.daily_paper import validate
+from mission_daily_cache import Checkpoints
 from mission_daily_edit import review
-from mission_daily_paper import pilot, research
-from mission_daily_pool import Budget, Pool, PRICES, Unavailable, price, retry_after
+from mission_daily_paper import compose, pilot, research
+from mission_daily_pool import Budget, PaidStep, Pool, PRICES, Unavailable, amount, day, encode, price, retry_after
 
 
 def sample():
@@ -72,14 +78,14 @@ class Review(unittest.TestCase):
         with contextlib.redirect_stdout(StringIO()):
             pilot(self.args, lambda *_: self.pool(), lambda _: '')
         self.assertEqual([r[1] for r in self.sent], ['/responses', '/chat/completions'])
-        self.assertTrue(all(r[2]['model']=='gpt-6.3-astra' for r in self.sent))
+        self.assertEqual([r[2]['model'] for r in self.sent], ['gpt-6.2-sol','gpt-6.3-astra'])
         self.assertTrue(self.sent[-1][2]['messages'][0]['content'].startswith('原文。\r\n'))
         result = json.loads((self.args.out/'paper.json').read_text())
         ref = result['detail']['sections'][1]['blocks'][0]['refs'][0]
         self.assertEqual(ref['title'],'Earlier study')
         self.assertEqual([ref], result['search_sources'])
         html = (self.args.out/'preview.html').read_text()
-        for token in ('<mfrac>', 'data-plot=', '1,630 token', '0.01200', '其中缓存'):
+        for token in ('<mfrac>', 'data-plot=', '1,630 token', '0.01050', '其中缓存'):
             self.assertIn(token, html)
         self.assertNotIn('fake-first',html)
         self.assertNotIn(b'fake-first', (self.args.pool.parent/'daily-usage.sqlite3').read_bytes())
@@ -108,7 +114,9 @@ class Review(unittest.TestCase):
         search, write, edit = [r[2] for r in self.sent]
         self.assertEqual(search['max_tool_calls'],4)
         self.assertEqual(write['reasoning_effort'],'high')
-        self.assertGreater(write['max_completion_tokens'],15000)
+        self.assertEqual([r['model'] for r in (search,write,edit)], ['gpt-6.2-sol','gpt-6.3-astra','gpt-6.3-astra'])
+        self.assertEqual(write['max_completion_tokens'],12000)
+        self.assertEqual(edit['max_completion_tokens'],5600)
         for call in (write, edit):
             self.assertTrue(call['response_format']['json_schema']['strict'])
         self.assertIn('A new observation.',write['messages'][1]['content'])
@@ -157,22 +165,295 @@ class Review(unittest.TestCase):
         self.assertEqual(first['raw']['choices'][0]['message']['content'],'unfinished')
         self.assertEqual(len(first['missing']),4)
 
+    def test_long_paper_fits_one_dollar_even_if_search_usage_is_missing(self):
+        pool = self.pool()
+        pool.limits.update(paper=amount(1), demand=amount(6))
+        pool.rates['paper']['max_completion_tokens'] = 24000  # Existing local price file.
+        paper = dict(self.paper, text='## Methods\nbefore 25, after 22\n' + 'evidence ' * 16000
+                     + '\n## Experiments\nMeasured results.\n## Limitations\nIndoor only.')
+        budget = dict(issue='old', demand=day(), paper=day()+'/8')
+        holds = []
+        def unmetered(key, path, body):
+            holds.append(pool.db.execute('SELECT cost FROM calls ORDER BY id DESC LIMIT 1').fetchone()[0])
+            status, headers, reply = self.mock(key, path, body)
+            reply.pop('usage')
+            return status, headers, reply
+        pool.transport = unmetered
+        result = compose(pool, '原文。'*300, paper, budget, 'old')
+        search, write = [body for _,_,body in self.sent]
+        self.assertGreaterEqual(write['max_completion_tokens'],8000)
+        self.assertLess(write['max_completion_tokens'],12000)
+        self.assertEqual(search['tools'][0]['filters']['allowed_domains'], sorted(SITES))
+        self.assertEqual((search['tool_choice'],search['max_tool_calls']), ('required',4))
+        self.assertEqual(holds, [
+            price(pool.rates,pool.models['standard'],len(encode(search))+1024+131072,0,4800,4),
+            price(pool.rates,pool.models['pro'],len(encode(write))+1024,0,write['max_completion_tokens'],0)])
+        self.assertLessEqual(sum(holds),amount(1))
+        self.assertEqual(pool.remaining(**budget),amount(1)-sum(holds))
+        self.assertEqual(pool.remaining(issue='old'),amount(4))
+        text = json.loads(write['messages'][1]['content'])['text']
+        self.assertGreater(len(text.encode()),15000)
+        for part in ('before 25, after 22','Measured results.','Indoor only.'):
+            self.assertIn(part,text)
+        self.assertEqual(len(result['detail']['sections']),4)
+        self.assertEqual(result['detail']['sections'][3]['blocks'][1]['type'],'figure')
+
+    def test_paid_search_without_allowed_citation_and_invalid_paid_draft_stop(self):
+        pool = self.pool()
+        self.args.out.mkdir()
+        for case in ('uncited','outside','broken'):
+            with self.subTest(case):
+                search = self.mock('test','/responses',{})
+                part = search[2]['output'][1]['content'][0]
+                part['text'] = 'https://arxiv.org/abs/0000.00001'
+                self.replies = [search]
+                if case == 'broken':
+                    self.paper['text'] += '\n' + 'Methods. ' * 8000
+                    self.replies.append((200,{},dict(choices=[dict(finish_reason='length',message=dict(content='{'))],
+                                                     usage=dict(prompt_tokens=24000,completion_tokens=12000))))
+                else:
+                    part['annotations'] = [] if case=='uncited' else part['annotations'][1:]
+                self.sent.clear()
+                checks = Checkpoints(self.args.out,case,pool)
+                budget = dict(issue=case,demand=day(),paper=case,checkpoints=checks)
+                for _ in range(2):
+                    with self.assertRaises(PaidStep), checks.locked():
+                        compose(pool,'原文。',self.paper,budget,case,checks.root)
+                self.assertEqual(len(self.sent),2 if case=='broken' else 1)
+                self.assertTrue((checks.root/'search.json').is_file())
+
+    def test_day_and_paper_are_independent_and_two_keys_share_all_phases(self):
+        self.profile['keys'][0]['daily_usd'] = 20
+        self.args.pool.write_text(json.dumps(self.profile))
+        pool = self.pool()
+        today = day()
+        with pool.db:
+            pool.db.executemany("INSERT INTO calls(day,alias,issue,demand,paper,cost) VALUES(?,?,?,?,?,?)", [
+                (today,'a','issue','','',amount(4)), (today,'a','',today,'one',amount(1))])
+        payload = dict(max_completion_tokens=1000)
+        with self.assertRaisesRegex(Budget,'paper'):
+            pool.call('pro',payload,issue='issue',demand=today,paper='one')
+        with self.assertRaisesRegex(Budget,'issue'):
+            pool.call('fast',payload,issue='issue')
+        pool.call('pro',payload,issue='issue',demand=today,paper='two')
+        self.assertEqual(self.sent[0][0],'fake-next')
+        with pool.db:
+            pool.db.execute("INSERT INTO calls(day,alias,demand,cost) VALUES(?,?,?,?)",
+                            (today,'b',today,pool.remaining(issue='issue',demand=today)))
+        with self.assertRaisesRegex(Budget,'demand'):
+            pool.call('pro',payload,issue='other',demand=today,paper='three')
+        with self.assertRaisesRegex(Budget,'key'):
+            pool.call('fast',payload,issue='other')
+        self.assertEqual(len(self.sent),1)
+        with patch('mission_daily_pool.day',return_value='next'):
+            with self.assertRaisesRegex(Budget,'demand'):
+                pool.call('pro',payload,issue='issue',demand=today,paper='one')
+            pool.call('pro',payload,issue='issue',demand='next',paper='next/one')
+        self.assertEqual([row[0] for row in self.sent],['fake-next','fake-first'])
+
+    def test_legacy_spend_and_holds_survive_renamed_and_extra_keys(self):
+        self.profile['keys'].append(dict(name='extra',key='synthetic-extra'))
+        self.args.pool.write_text(json.dumps(self.profile))
+        rates = json.loads(PRICES.read_bytes())
+        rates['limits_usd'].pop('day',None)
+        prices = self.args.pool.parent/'old-prices'
+        prices.write_text(json.dumps(rates))
+        with contextlib.closing(Pool(self.args.pool,prices,transport=self.mock)) as pool:
+            today = day()
+            with pool.db:
+                pool.db.executemany("INSERT INTO calls(day,alias,issue,demand,cost,inputs) VALUES(?,?,?,?,?,?)",[
+                    (today,'retired','',today,amount(6),1200),
+                    (today,'b','sample/old','',amount(2),100),
+                    (today,'b','earlier','',amount(2),None)])
+            with self.assertRaisesRegex(Budget,'key'):
+                pool.call('pro',dict(max_completion_tokens=1000),issue='another',step='not-sent')
+            self.assertEqual(pool.remaining(issue='another'),0)
+            self.assertFalse(self.sent)
+            self.assertEqual(pool.db.execute("SELECT COUNT(*) FROM calls").fetchone()[0],3)
+            pool.check_step('not-sent')
+
+    def test_old_high_limits_cannot_raise_ceilings_and_lower_day_limit_wins(self):
+        rates = json.loads(PRICES.read_bytes())
+        rates['limits_usd'].update(day=50,issue=8,demand=12,paper=2,key=20,trial=10)
+        prices = self.args.pool.parent/'prices'
+        prices.write_text(json.dumps(rates))
+        with contextlib.closing(Pool(self.args.pool,prices,transport=self.mock)) as pool:
+            self.assertEqual(pool.limits, {k:amount(v) for k,v in dict(day=10,issue=4,demand=6,paper=1,key=5,trial=5).items()})
+        rates['limits_usd']['day'] = .01
+        prices.write_text(json.dumps(rates))
+        with contextlib.closing(Pool(self.args.pool,prices,transport=self.mock)) as pool:
+            with self.assertRaisesRegex(Budget,'key'):
+                pool.call('pro',dict(max_completion_tokens=1000),issue='sample/other')
+            self.assertFalse(self.sent)
+
+    def test_day_limit_includes_inflight_other_writer_and_releases_only_unused_cost(self):
+        first, second = self.pool(), self.pool()
+        payload = dict(max_completion_tokens=1000)
+        size = len(encode(dict(payload,model=first.models['pro'],store=False)))+1024
+        hold = price(first.rates,first.models['pro'],size,0,1000,0)
+        with first.db:
+            first.db.execute("INSERT INTO calls(day,alias,issue,cost) VALUES(?,?,?,?)",
+                             (day(),'former','old',amount(10)-hold))
+        def while_reserved(key,path,body):
+            with self.assertRaisesRegex(Budget,'key'):
+                second.call('fast',dict(max_completion_tokens=1),issue='trial')
+            return self.mock(key,path,body)
+        first.transport = while_reserved
+        first.call('pro',payload,issue='yesterday',step='paid')
+        self.assertEqual(second.remaining(issue='next'),hold-amount(.02648))
+        with self.assertRaises(PaidStep):
+            second.call('pro',payload,issue='yesterday',step='paid')
+        second.call('fast',dict(max_completion_tokens=1000),issue='trial')
+        self.assertEqual(len(self.sent),2)
+        self.assertEqual(first.db.execute("SELECT count(*) FROM warnings WHERE scope='day' AND bucket=?",
+                                         (day(),)).fetchone()[0],1)
+
+    def test_midnight_while_waiting_for_write_lock(self):
+        pool = self.pool()
+        old, new = '2026-12-27','2026-12-28'
+        for demand in (old,False):
+            with self.subTest(demand=demand):
+                locked, waiting = Event(), Event()
+                def hold_until_writer_waits():
+                    with contextlib.closing(sqlite3.connect(self.args.pool.parent/'daily-usage.sqlite3')) as db:
+                        db.execute('BEGIN IMMEDIATE')
+                        locked.set()
+                        self.assertTrue(waiting.wait(5))
+                        clock.return_value = new
+                        db.commit()
+                pool.db.set_trace_callback(lambda sql: waiting.set() if sql=='BEGIN IMMEDIATE' else None)
+                self.addCleanup(pool.db.set_trace_callback,None)
+                with patch('mission_daily_pool.day',return_value=old) as clock, ThreadPoolExecutor(1) as workers:
+                    lock = workers.submit(hold_until_writer_waits)
+                    self.assertTrue(locked.wait(5))
+                    with self.assertRaisesRegex(Budget,'demand') if demand else contextlib.nullcontext():
+                        pool.call('pro',dict(max_completion_tokens=1000),issue=old,demand=demand)
+                    lock.result()
+                if demand:
+                    self.assertFalse(self.sent)
+        self.assertEqual(pool.db.execute('SELECT day,issue FROM calls').fetchall(),[(new,old)])
+        self.assertEqual(len(self.sent),1)
+
+    def test_paper_with_no_room_for_minimum_draft_skips_paid_search(self):
+        pool = self.pool()
+        today = day()
+        checks = Checkpoints(self.args.pool.parent,'short',pool)
+        budget = dict(issue='old',demand=today,paper=today+'/8',checkpoints=checks)
+        with pool.db:
+            pool.db.execute("INSERT INTO calls(day,alias,demand,paper,cost) VALUES(?,?,?,?,?)",
+                            (today,'a',today,budget['paper'],amount(.62)))
+        with self.assertRaisesRegex(Budget,'paper'), checks.locked():
+            compose(pool,'原文。',self.paper,budget,'old',checks.root)
+        self.assertFalse(self.sent)
+        self.assertFalse((checks.root/'search.json').exists())
+        self.assertEqual(pool.db.execute("SELECT COUNT(*) FROM paid_steps").fetchone()[0],0)
+
+    def test_search_skips_fragmented_channel_balances_before_any_charge(self):
+        pool = self.pool()
+        today = day()
+        # Both calls are still reserved. The combined balance can fund a draft
+        # but neither channel can reserve even its smallest single request.
+        with pool.db:
+            pool.db.executemany("INSERT INTO calls(day,alias,cost) VALUES(?,?,?)",
+                                [(today,alias,amount(4.62)) for alias in ('a','b')])
+        budget = dict(issue='old',demand=today,paper=today+'/8')
+        with self.assertRaisesRegex(Budget,'key'):
+            compose(pool,'原文。',self.paper,budget,'old')
+        self.assertEqual(self.sent,[])
+        self.assertEqual(pool.db.execute('SELECT COUNT(*) FROM calls').fetchone(),(2,))
+        self.assertEqual(pool.db.execute('SELECT COUNT(*) FROM paid_steps').fetchone(),(0,))
+
+    def test_search_does_not_count_a_blocked_draft_channel(self):
+        pool = self.pool()
+        today = day()
+        pool.blocked.add((today,'b',pool.models['pro']))
+        with pool.db:
+            pool.db.execute("INSERT INTO calls(day,alias,cost) VALUES(?,?,?)",
+                            (today,'a',amount(4.62)))
+        with self.assertRaisesRegex(Budget,'key'):
+            compose(pool,'原文。',self.paper,dict(issue='old',demand=today,paper=today+'/8'),'old')
+        self.assertFalse(self.sent)
+
+    def test_search_and_long_draft_can_use_different_channels(self):
+        self.profile['keys'][0]['daily_usd'] = .38
+        self.profile['keys'][1]['daily_usd'] = .65
+        self.args.pool.write_text(json.dumps(self.profile))
+        pool = self.pool()
+        paper = dict(self.paper, text='before 25, after 22\n' + 'evidence ' * 16000)
+        budget = dict(issue='old',demand=day(),paper=day()+'/8')
+        result = compose(pool,'原文。',paper,budget,'old')
+        self.assertEqual([(key,path) for key,path,_ in self.sent],
+                         [('fake-first','/responses'),('fake-next','/chat/completions')])
+        draft = self.sent[-1][2]
+        self.assertGreaterEqual(draft['max_completion_tokens'],8000)
+        self.assertLessEqual(price(pool.rates,pool.models['pro'],len(encode(draft))+1024,
+                                   0,draft['max_completion_tokens'],0),amount(.65))
+        self.assertEqual(len(result['detail']['sections']),4)
+
+    def test_search_protects_only_viable_draft_channel_when_usage_is_unknown(self):
+        self.profile['keys'][0]['daily_usd'] = .65
+        self.profile['keys'][1]['daily_usd'] = .38
+        self.args.pool.write_text(json.dumps(self.profile))
+        pool = self.pool()
+        def unmetered(key, path, body):
+            status, headers, reply = self.mock(key, path, body)
+            reply.pop('usage')
+            return status, headers, reply
+        pool.transport = unmetered
+        paper = dict(self.paper, text='before 25, after 22\n' + 'evidence ' * 16000)
+        result = compose(pool,'原文。',paper,dict(issue='old',demand=day(),paper=day()+'/8'),'old')
+        self.assertEqual([(key,path) for key,path,_ in self.sent],
+                         [('fake-next','/responses'),('fake-first','/chat/completions')])
+        self.assertEqual(len(result['detail']['sections']),4)
+        self.assertLessEqual(pool.db.execute('SELECT SUM(cost) FROM calls').fetchone()[0],amount(1))
+
+    def test_known_prompt_can_rule_out_draft_before_search(self):
+        pool = self.pool()
+        with pool.db:
+            pool.db.executemany("INSERT INTO calls(day,alias,cost) VALUES(?,?,?)",
+                                [(day(),alias,amount(4.55)) for alias in ('a','b')])
+        self.assertLess(pool._paper_floor(),amount(.45))
+        with self.assertRaisesRegex(Budget,'key'):
+            compose(pool,'原文。'*1300,self.paper,dict(issue='old',demand=day(),paper=day()+'/8'),'old')
+        self.assertFalse(self.sent)
+
+    def test_tight_daily_balance_after_search_stops_draft_and_preserves_search(self):
+        pool = self.pool()
+        pool.limits.update(demand=amount(6),paper=amount(1))
+        today = day()
+        with pool.db:
+            pool.db.execute("INSERT INTO calls(demand,cost) VALUES(?,?)",(today,amount(5.30)))
+        search = self.mock('test','/responses',{})
+        search[2].pop('usage')
+        self.replies = [search]
+        self.sent.clear()
+        checks = Checkpoints(self.args.pool.parent,'close',pool)
+        budget = dict(issue='old',demand=today,paper=today+'/8',checkpoints=checks)
+        for _ in range(2):
+            with self.assertRaisesRegex(Budget,'demand'), checks.locked():
+                compose(pool,'原文。',self.paper,budget,'old',checks.root)
+        self.assertEqual([path for _,path,_ in self.sent],['/responses'])
+
     def test_trial_counts_previous_pilot_and_caps_each_run(self):
         p = self.pool()
         with p.db:
             p.db.execute("INSERT INTO calls(issue, cost) VALUES('sample/2026-12-26',1070000000)")
-        self.assertEqual(p.remaining(issue='trial'),8_930_000_000)
-        self.assertEqual(p.remaining(issue='2026-12-26'),8_000_000_000)
+        self.assertEqual(p.remaining(issue='trial'),3_930_000_000)
+        self.assertEqual(p.remaining(issue='2026-12-26'),4_000_000_000)
         self.replies = [(200,{},{}), (200,{},{})]
-        p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-1')
-        with self.assertRaises(Budget):
-            p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-1')
-        p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-2')
-        p.limits['trial'] = 3_600_000_000
-        with self.assertRaises(Budget):
-            p.call('pro',dict(max_completion_tokens=30000),issue='trial',paper='run-3')
+        payload = dict(max_completion_tokens=16000)
+        p.call('pro',payload,issue='trial',paper='run-1')
+        with self.assertRaisesRegex(Budget,'paper'):
+            p.call('pro',payload,issue='trial',paper='run-1')
+        p.call('pro',payload,issue='trial',paper='run-2')
+        with p.db:
+            p.db.execute("INSERT INTO calls(issue,cost) VALUES('sample/next',2100000000)")
+        with self.assertRaisesRegex(Budget,'trial'):
+            p.call('pro',payload,issue='trial',paper='run-3')
+        with self.assertRaisesRegex(Budget,'trial'):
+            p.call('pro',payload,issue='sample/other')
         self.assertEqual(len(self.sent),2)
-        self.assertEqual(p.remaining(issue='2026-12-26'),8_000_000_000)
+        self.assertEqual(p.remaining(issue='2026-12-26'),4_000_000_000)
 
     def test_html_and_budgeted_sections(self):
         from bounty.daily_text import extract, excerpt

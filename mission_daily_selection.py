@@ -18,7 +18,7 @@ from mission_daily_reading import publish
 from mission_daily_vote import POLICY, select
 from mission_daily_schema import STRING, enum, obj, strict
 
-EXTRA = 1.0
+EXTRA = 0.50
 
 
 def headline(pool, budget, directory, row, source, quotes, decision):

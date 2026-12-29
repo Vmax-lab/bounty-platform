@@ -34,15 +34,28 @@ def signals(item, day):
                 recent=bool(item.get('recent')), replacement=bool(item.get('replacement')), first_seen=day)
 
 
+def claimed(row, info):
+    # A retry is queued with tries intact. A paid hold can reset tries to zero.
+    # turn also counts earlier stages and cannot identify this stage's first lease.
+    return row['stage'] in PAID and (row['brief_state']=='writing' or row['tries']>0
+                                     or 'hold' in info or 'comparison_batch' in info)
+
+
 def eligible(db, day, key, item):
     """Do not replay published work. Only new evidence can bring back a recent rejection."""
-    old = db.execute("""SELECT day,stage,assessment,meta FROM daily_items WHERE source_key=? AND day<>?
-                       ORDER BY stage IN ('legacy','selected') DESC,day DESC LIMIT 1""",(key,day)).fetchone()
+    old = None
+    # An older unresolved charge still matters if a newer edition rejected the item.
+    for row in db.execute("""SELECT day,stage,assessment,brief_state,tries FROM daily_items
+                             WHERE source_key=? AND day<>? ORDER BY day DESC""",(key,day)):
+        if row['stage'] in ('selected','legacy') or row['day']>=day:
+            return False
+        info = json.loads(row['assessment'])
+        if claimed(row,info):
+            return False
+        if old is None:
+            old, prior = row, info
     if not old:
         return not item.pop('replacement',False)
-    if old['stage'] in ('selected','legacy') or old['day']>=day:
-        return False
-    prior = json.loads(old['assessment'])
     start = prior.get('first_seen',old['day'])
     if date.fromisoformat(day)-date.fromisoformat(start) >= timedelta(days=14):
         return False
@@ -62,16 +75,21 @@ def _retry_html(info):
 def prepare(path, collector):
     """Use the collector's rate limits and never wait on a network inside a write transaction."""
     now = int(time.time())
+    # Rotate extraction, not admission. A backlog of slow papers must not consume
+    # the review budget before any projects or official announcements are read.
+    last = getattr(collector, 'last_material', None)
+    order = {'news': ('github', 'paper'), 'github': ('paper', 'news')}.get(last, ('news', 'github'))
     with connect(path) as db:
         row = db.execute(f"""SELECT id,day,kind,stage,meta,original_title,abstract,assessment,tries,turn
-            FROM daily_items WHERE {MATERIAL} AND due<=? ORDER BY day DESC,stage='read' DESC,review_order,id LIMIT 1""",
-                         (now,)).fetchone()
+            FROM daily_items WHERE {MATERIAL} AND due<=?
+            ORDER BY day DESC,kind=? DESC,kind=? DESC,review_order,id LIMIT 1""", (now, *order)).fetchone()
     if not row:
         return False
     with connect(path,write=True) as db:
         if not db.execute("""UPDATE daily_items SET due=?,tries=tries+1 WHERE id=? AND stage=? AND due<=?
                              AND turn=?""",(now+120,row['id'],row['stage'],now,row['turn'])).rowcount:
             return True
+    collector.last_material = row['kind']
     info = json.loads(row['assessment'])
     item = dict(kind=row['kind'],title=row['original_title'],abstract=row['abstract'],
                 **json.loads(row['meta']),code_urls=code_urls(info.get('code_urls', [])))
@@ -96,7 +114,9 @@ def prepare(path, collector):
     except MissingHTML:
         stage, info['html_status'] = 'pdf', 'missing'
     except LocalWait as pause:
-        # No request hit the origin. Preserve any earlier failure across the wait.
+        # No request hit the origin. Drain other local deferrals on the same turn
+        # so an already collected batch can reach comparison before the next window.
+        collector.last_material = last
         stage, tries = row['stage'], row['tries']
         delay = int(time.time() + pause.args[0]) + 1
     except Backoff as pause:
@@ -140,7 +160,7 @@ def inputs(row):
         return daily_digest.ballot(row,notes)
     item = dict(id=row['id'],kind=row['kind'],title=row['original_title'],abstract=row['abstract'],
                 tags=json.loads(row['tags']),**{k:v for k,v in public.items() if k!='sources'})
-    hints = notes.get('batch_hints',notes) if row['stage'] in COMPARISONS else notes
+    hints = notes.get('batch_hints',notes)
     for name in HINTS:
         if name in hints:
             item[name] = code_urls(hints[name]) if name == 'code_urls' else hints[name]
@@ -160,12 +180,28 @@ def inputs(row):
 
 def lease(db, now, ttl):
     # Final comparison spans all kinds. Keep one lease per edition and leave time for the editors.
+    # Serialize edits per edition so a pending charge cannot crowd out the next story.
+    # After a first verdict (including a rejection), avoid buying two votes per
+    # follow-up paper when same-grade reviews can run now. Never delay a retry.
     first = db.execute(f"""SELECT i.day,i.stage,i.kind,json_extract(i.assessment,'$.hold'),
                json_extract(i.assessment,'$.vote_retry') AS vote_retry,
                json_extract(i.assessment,'$.comparison_batch') AS comparison_batch
         FROM daily_items i JOIN daily_issues d ON d.day=i.day
         WHERE {PENDING} AND i.due<=? AND i.brief_state='queued'
         AND json_extract(i.assessment,'$.missing_decision') IS NULL
+        AND NOT (i.stage='decide' AND i.kind='paper' AND d.final_window=2 AND i.tries=0
+            AND comparison_batch IS NULL AND vote_retry IS NULL AND json_extract(i.assessment,'$.hold') IS NULL
+            AND EXISTS(SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.grade<>'')
+            AND EXISTS(SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.stage='review' AND x.kind=i.kind
+                AND x.brief_state='queued' AND x.due<=? AND json_extract(x.assessment,'$.hold') IS NULL
+                AND json_extract(x.assessment,'$.missing_decision') IS NULL
+                AND json_extract(x.assessment,'$.compare.grade')=json_extract(i.assessment,'$.compare.grade'))
+            AND (SELECT count(*) FROM daily_items x WHERE x.day=i.day AND x.stage='decide'
+                AND x.brief_state='queued' AND x.due<=? AND x.tries=0
+                AND json_extract(x.assessment,'$.comparison_batch') IS NULL)<20)
+        AND (i.stage<>'edit' OR NOT EXISTS(
+            SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.stage='edit'
+              AND x.brief_state='writing' AND x.due>? AND json_extract(x.assessment,'$.hold') IS NULL))
         AND (stage<>'compare' OR NOT EXISTS(
             SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.kind=i.kind AND x.stage IN ('screen','source')
               AND json_extract(x.assessment,'$.hold') IS NULL
@@ -179,7 +215,7 @@ def lease(db, now, ttl):
              AND x.stage IN ('screen','compare','review','pdf','read','source')
              AND json_extract(x.assessment,'$.hold') IS NULL))))
         ORDER BY i.day DESC,vote_retry IS NOT NULL DESC,stage='edit' DESC,stage='decide' DESC,stage='compare' DESC,
-                 stage='screen' DESC,review_order,i.id LIMIT 1""",(now,now,now)).fetchone()
+                 stage='screen' DESC,review_order,i.id LIMIT 1""",(now,)*6).fetchone()
     if not first:
         return None
     day, phase, kind, hold, vote_retry, comparison_batch = first
@@ -303,19 +339,21 @@ def checked(row, phase, value, position):
     return changes
 
 
-def group(db, records, turn, release, now):
-    """A partial or mixed edition must not replace a complete relative ranking."""
+def group(db, records, phase, turn, release, now):
+    """Validate the entire lease before advancing or releasing any of its rows."""
     from .service import InvalidAction
     ids = [v if release else v.get('id') if isinstance(v,dict) else None for v in records]
     if any(type(n) is not int or not 0<n<2**63 for n in ids):
-        raise InvalidAction('终审条目编号不对。')
-    active = [r[0] for r in db.execute("""SELECT id FROM daily_items WHERE stage='decide' AND turn=?
+        raise InvalidAction('审稿条目编号不对。')
+    # Unlike final votes, simultaneous comparisons may share a day and turn.
+    scope = 'day' if phase == 'decide' else "json_extract(assessment,'$.comparison_batch')"
+    active = [r[0] for r in db.execute(f"""SELECT id FROM daily_items WHERE stage=? AND turn=?
         AND brief_state='writing' AND due>? AND json_extract(assessment,'$.hold') IS NULL
-        AND day=(SELECT day FROM daily_items WHERE id=?)""",(turn,now,ids[0]))]
+        AND {scope}=(SELECT {scope} FROM daily_items WHERE id=?)""",(phase,turn,now,ids[0]))]
     if not active:
         return False
     if sorted(ids)!=sorted(active):
-        raise InvalidAction('请一次交回同一期待比较的全部条目。')
+        raise InvalidAction('请一次交回本批待比较的全部条目。')
     return True
 
 
@@ -344,7 +382,10 @@ def park(db, where, args, cohort, now):
 
 def finish(db, data, records, release, now, retry, update):
     from .service import InvalidAction
-    if data['phase']=='decide' and not group(db,records,data['turn'],release,now):
+    phase = data['phase']
+    whole = phase == 'decide' or (not release and phase in COMPARISONS
+                                  and any(isinstance(v,dict) and 'budget' in v for v in records))
+    if whole and not group(db,records,phase,data['turn'],release,now):
         return dict(accepted=[])
     accepted, seen, days = [], set(), set()
     for pos,v in enumerate(records,1):
@@ -357,7 +398,14 @@ def finish(db, data, records, release, now, retry, update):
                              (n,data['phase'],data['turn'],now)).fetchone()
         if not row:
             continue
-        if not release and data['phase'] in COMPARISONS and v.get('missing_decision') is True:
+        if not release and whole and 'budget' in v:
+            # A budget shortfall is neither a decision nor a paid hold.
+            if v['budget'] not in ('issue','key') or any(k in v for k in ('grade','hold','retry','missing_decision')):
+                raise InvalidAction('请核对审稿分组的预算状态。')
+            retry(db, row, 'brief', now, budget=v['budget'])
+            days.add(row['day'])
+            continue
+        if not release and phase in COMPARISONS and v.get('missing_decision') is True:
             # A smaller new lease would have a different paid identity. Keep the
             # omitted item out of automatic retries and visible to the operator.
             info = dict(json.loads(row['assessment']),hold=n,missing_decision=True,

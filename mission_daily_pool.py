@@ -16,6 +16,7 @@ import time
 PRICES = Path(__file__).parent / 'scripts' / 'daily-prices.json'
 CST = timezone(timedelta(hours=8))
 NANO = 10**9
+CEILINGS = dict(day=10, key=5, issue=4, demand=6, paper=1, trial=5)
 
 
 class Budget(Exception):
@@ -137,10 +138,11 @@ def tokens(reply, search):
 
 
 class Gate:
-    """Workers keep separate SQLite connections but share disabled keys and provider backoff."""
+    """Workers share disabled keys, provider backoff and per-edition edit locks."""
     def __init__(self):
         self.blocked = set()
         self.resume = 0
+        self.edits = {}
 
 
 class Pool:
@@ -157,7 +159,10 @@ class Pool:
         self.models = {t: cfg['models'][t] for t in ('fast','standard','pro')}
         if any(m not in self.rates['per_million_usd'] for m in self.models.values()):
             raise ValueError()
-        self.limits = {k: amount(v) for k, v in self.rates['limits_usd'].items()}
+        # Older price files only specified separate credentials. Never infer a daily
+        # allowance from the number or names of the credentials currently configured.
+        limits = {'day': CEILINGS['day'], **self.rates['limits_usd']}
+        self.limits = {k: min(amount(limits[k]), amount(v)) for k,v in CEILINGS.items()}
         self.keys, names, secrets = [], set(), set()
         for member in cfg['keys']:
             name, key = member['name'], member['key']
@@ -167,7 +172,9 @@ class Pool:
                 raise ValueError()
             names.add(name)
             secrets.add(key)
-            cap = amount(member['daily_usd']) if 'daily_usd' in member else self.limits['key']
+            cap = self.limits['key']
+            if 'daily_usd' in member:
+                cap = min(cap, amount(member['daily_usd']))
             self.keys.append((name, key, cap))
         if not self.keys or names & secrets:
             raise ValueError()
@@ -204,9 +211,37 @@ class Pool:
         used = self.db.execute('SELECT COALESCE(SUM(cost),0) FROM calls WHERE '+where, params).fetchone()[0]
         return used, cap
 
-    def remaining(self, *, issue, demand=False, paper=''):
-        scopes = {'issue': '' if demand else issue, 'demand': day() if demand else '', 'paper': paper}
-        return min(cap-used for k,v in scopes.items() if v for used,cap in [self._bucket(k,v)])
+    def _balances(self, today, buckets):
+        for field, bucket in buckets.items():
+            if bucket:
+                used, cap = self._bucket(field, bucket)
+                yield cap-used, 'trial' if field == 'issue' and bucket == 'trial' else field
+        if buckets['issue'].startswith('sample/'):
+            used, cap = self._bucket('issue', 'trial')
+            yield cap-used, 'trial'
+        # The wire protocol reports exhausted channel capacity as 'key'.
+        used, cap = self._bucket('day', today)
+        yield cap-used, 'key'
+
+    def _draft_balances(self, today):
+        """A single Pro request must fit on one available channel."""
+        used = dict(self.db.execute('SELECT alias,SUM(cost) FROM calls WHERE day=? GROUP BY alias', (today,)))
+        return {name: cap-used.get(name,0) for name,_,cap in self.keys
+                if (today,name,self.models['pro']) not in self.blocked}
+
+    def balance(self, *, issue, demand=False, paper=''):
+        """Return the tightest balance and the scope to report if the draft cannot fit."""
+        today = day()
+        buckets = {'issue': '' if demand else issue, 'demand': today if demand else '', 'paper': paper}
+        balance = min(self._balances(today,buckets), key=lambda pair: pair[0])
+        if paper:
+            room = max(self._draft_balances(today).values(), default=0)
+            if room < balance[0]:
+                return room, 'key'
+        return balance
+
+    def remaining(self, **scope):
+        return self.balance(**scope)[0]
 
     def check_step(self, step):
         if step:
@@ -214,24 +249,37 @@ class Pool:
             if record:
                 raise PaidStep(record[0])
 
-    def _reserve(self, name, cap, model, cost, issue, demand, paper, step=''):
+    def _paper_floor(self, prompt='', context=None):
+        # Include the known draft prefix and one mandatory search. The returned
+        # citations and final text size are unknown. Only the search is reserved.
+        from mission_daily_paper import _request
+        cfg = self.rates['paper']
+        output = min(8000, cfg['max_completion_tokens'])
+        draft = _request(prompt,dict(context or {},text=''),dict(cfg,max_completion_tokens=output))
+        model = self.models['pro']
+        size = len(encode(dict(draft,model=model,store=False))) + 1536
+        return price(self.rates,model,size,0,output,1)
+
+    def _reserve(self, name, cap, model, cost, issue, demand, paper, step='', minimum=0):
         # A crash leaves the full reservation charged, never an unaccounted request.
-        today = day()
-        if demand and demand is not True and demand != today:
-            raise Budget('demand')
-        buckets = {'issue': '' if demand else issue, 'demand': today if demand else '', 'paper': paper}
         with self.db as db:
             db.execute('BEGIN IMMEDIATE')
+            # Waiting for the writer lock can cross Beijing midnight.
+            today = day()
+            if demand and demand is not True and demand != today:
+                raise Budget('demand')
+            buckets = {'issue': '' if demand else issue, 'demand': today if demand else '', 'paper': paper}
             self.check_step(step)
-            for field, bucket in buckets.items():
-                if bucket:
-                    used, maximum = self._bucket(field, bucket)
-                    if used + cost > maximum:
-                        raise Budget('trial' if field == 'issue' and issue == 'trial' else field)
-            if issue.startswith('sample/'):
-                used, maximum = self._bucket('issue', 'trial')
-                if used + cost > maximum:
-                    raise Budget('trial')
+            for available, scope in self._balances(today,buckets):
+                if max(cost,minimum) > available:
+                    raise Budget(scope)
+            if minimum:
+                # Search and draft can use different channels. Never buy a search
+                # if even the cheapest draft is already impossible under the lock.
+                fee = amount(self.rates['web_search_usd'])
+                if not any(room >= (minimum if alias == name else minimum-fee)
+                           for alias,room in self._draft_balances(today).items()):
+                    return None
             used = db.execute('SELECT COALESCE(SUM(cost),0) FROM calls WHERE day=? AND alias=?',
                               (today, name)).fetchone()[0]
             if used + cost > cap:
@@ -255,7 +303,7 @@ class Pool:
                 return
             db.execute('UPDATE calls SET cost=?,inputs=?,cached=?,outputs=?,searches=? WHERE id=?',
                        (cost, *(usage or (None,)*4), row))
-            for field, bucket in {**buckets, 'key': today + '/' + name}.items():
+            for field, bucket in {**buckets, 'day': today, 'key': today + '/' + name}.items():
                 if not bucket:
                     continue
                 if field == 'key':
@@ -269,7 +317,7 @@ class Pool:
         self.bill.append(dict(model=model, estimated=not usage, usd=cost/NANO,
                               **dict(zip(('input','cached','output','searches'), usage or (None,)*4))))
 
-    def call(self, tier, payload, *, issue, demand=False, paper='', before_charge=None, step=''):
+    def call(self, tier, payload, *, issue, demand=False, paper='', before_charge=None, step='', draft_prefix=None):
         if not issue:
             raise ValueError()
         model = self.models[tier]
@@ -282,16 +330,25 @@ class Pool:
         if maximum > self.rates['long_input'] or (search and not 1 <= body['max_tool_calls'] <= self.rates['paper']['search_max_calls']):
             raise ValueError()
         cost = price(self.rates, model, maximum, 0, output, body.get('max_tool_calls', 0))
+        minimum = self._paper_floor(**(draft_prefix or {})) if search and paper else 0
         if self.resume > time.monotonic():
             raise Unavailable('限流等待中。')
         exhausted = False
-        for name, key, cap in self.keys:
+        channels = self.keys
+        if minimum:
+            # If search has to keep its full prepayment, protect the only viable
+            # draft channel by trying the other channels first.
+            floor = minimum - amount(self.rates['web_search_usd'])
+            viable = [k for k,v in self._draft_balances(day()).items() if v >= floor]
+            if len(viable) == 1:
+                channels = sorted(channels,key=lambda entry: entry[0] == viable[0])
+        for name, key, cap in channels:
             if (day(), name, model) in self.blocked:
                 continue
             for attempt in range(2):
                 if before_charge is not None:
                     before_charge()  # Also recheck after a rate-limit wait or a key change.
-                hold = self._reserve(name, cap, model, cost, issue, demand, paper, step)
+                hold = self._reserve(name, cap, model, cost, issue, demand, paper, step, minimum)
                 if not hold:
                     exhausted = True
                     break

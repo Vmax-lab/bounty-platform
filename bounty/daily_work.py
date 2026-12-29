@@ -1,4 +1,5 @@
 """Leased public writing jobs, isolated from members, questions and the project library."""
+from datetime import datetime
 import json
 import time
 
@@ -181,6 +182,14 @@ def next_one(path, demand_only=False):
         if not rows:
             if demand_only:
                 return None
+            # A partial list or a transient failure can precede the main announcement.
+            # Leave the issue budget available for new papers until the voting window.
+            today = datetime.fromtimestamp(now, daily.BEIJING).date().isoformat()
+            db.execute("""UPDATE daily_items SET due=? WHERE stage='review' AND kind='paper'
+                AND brief_state='queued' AND tries=0 AND due<=?
+                AND json_extract(assessment,'$.recent') AND json_extract(assessment,'$.hold') IS NULL
+                AND day IN (SELECT day FROM daily_issues WHERE day=? AND paper_state IN ('waiting','failed')
+                    AND rehearsal=0 AND final_window<2 AND published_at IS NULL)""", (now+45, now, today))
             current = daily_review.lease(db, now, LEASE)
             if current:
                 return current
@@ -251,7 +260,8 @@ def renew(path, data):
             or any(type(n) is not int or not 0 < n < 2**63 for n in ids) or len(set(ids)) != len(ids)):
         raise InvalidAction('请核对续期的日期、阶段、轮次和条目。')
     hold = data.get('hold') is True
-    with connect(path, write=hold or phase == 'decide') as db:
+    waiting = phase == 'edit' and data.get('waiting') is True
+    with connect(path, write=hold or phase == 'decide' or waiting) as db:
         now = int(time.time())
         if phase == 'detail':
             where = "day=? AND turn=? AND due>? AND detail_state='writing' AND on_demand=1 AND requested_day=?"
@@ -269,8 +279,9 @@ def renew(path, data):
             return dict(active=False)
         if hold:
             daily_review.park(db, where, args, min(ids), now)
-        elif phase == 'decide':
-            db.execute('UPDATE daily_items SET due=? WHERE ' + where, [now + daily_review.FINAL_LEASE, *args])
+        elif phase == 'decide' or waiting:
+            ttl = LEASE if waiting else daily_review.FINAL_LEASE
+            db.execute('UPDATE daily_items SET due=? WHERE ' + where, [now + ttl, *args])
         return dict(active=True)
 
 

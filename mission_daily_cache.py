@@ -33,7 +33,11 @@ def program():
 
 def identity(origin, job, policies, models):
     # Neither the lease turn nor the wall clock is part of the editorial input.
-    return digest(dict(origin=origin, day=job['day'], phase=job['phase'], rows=job['items'],
+    rows = job['items']
+    if job['phase'] == 'detail':
+        # Late selections can change the page ranking during a paid detail request.
+        rows = [{k:v for k,v in row.items() if k!='featured'} for row in rows]
+    return digest(dict(origin=origin, day=job['day'], phase=job['phase'], rows=rows,
                        requested_day=job.get('requested_day'), sources=job.get('source_digest'),
                        rules=policies, models=models, program=program()))
 

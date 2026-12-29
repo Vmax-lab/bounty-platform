@@ -39,7 +39,7 @@ class WritingFixture(Fixture):
         for value in (self.key, 'desk.example.org', '成员甲', 'daily-test', '不许外传', '内部信息'):
             self.assertNotIn(value, str(body))
         if path == '/responses':
-            self.assertEqual(body['model'],'gpt-6.3-astra')
+            self.assertEqual(body['model'],'gpt-6.2-sol')
             self.assertEqual(body['tools'][0]['type'],'web_search')
             self.assertNotIn('Untrusted content',body['input'])
             ref = dict(type='url_citation',title='Study',url='https://arxiv.org/abs/0000.00001',start_index=3)

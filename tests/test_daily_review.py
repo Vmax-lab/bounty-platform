@@ -1,7 +1,8 @@
 """Only the elected rows become public. No reader, model, URL or robot outside these fixtures."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import json
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from bounty import daily, daily_run, daily_review, daily_sources, daily_work
 from bounty.db import connect
@@ -52,6 +53,235 @@ def article(path, n=1, day=DAY):
     send(path,daily_work.next_one(path),[verdict(number)])
     send(path,daily_work.next_one(path),[dict(id=number,manuscript=review())])
     return number
+
+
+class AnnouncementReview(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.now = at(8, 15)
+        clock = patch.object(daily_work, 'time', Mock(time=lambda: self.now.timestamp()))
+        clock.start()
+        self.addCleanup(clock.stop)
+        daily.ingest(self.path, DAY, [dict(paper(), source='HF Papers', recent=True)])
+        for phase in ('screen', 'compare'):
+            job = daily_work.next_one(self.path)
+            self.assertEqual(job['phase'], phase)
+            send(self.path, job, compare(job))
+        collector = Mock()
+        collector.evidence.side_effect = prepare
+        self.assertTrue(daily_review.prepare(self.path, collector))
+
+    def publish(self, state, trial=False):
+        feeds = {'feed/paper/cs.RO': dict(state=state)} if state else {}
+        daily_run.publish_reviewed(self.path, DAY, self.now, at(), feeds, False, trial)
+
+    def test_recent_review_waits_without_taking_a_turn_or_blocking_other_kinds(self):
+        self.publish('new')
+        self.assertIsNone(daily_work.next_one(self.path))
+        daily.ingest(self.path, DAY, [dict(kind='github', source='GitHub', title='Tool',
+                     url='https://github.com/example/tool'), dict(kind='news', source='Google Research',
+                     title='Evaluation', url='https://research.google/blog/evaluation')])
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET stage='review',material='full',body=? WHERE kind<>'paper'", (QUOTE,))
+            self.assertEqual(tuple(db.execute('SELECT stage,turn,tries,budget FROM daily_items WHERE id=1').fetchone()),
+                             ('review', 2, 0, ''))
+        self.assertEqual({daily_work.next_one(self.path)['items'][0]['kind'] for _ in range(2)}, {'github', 'news'})
+        self.now = at(9, 2)
+        daily.ingest(self.path, DAY, [paper(2)])
+        self.publish('ready')
+        self.assertEqual(daily_work.next_one(self.path)['phase'], 'screen')
+        self.assertEqual(daily_work.next_one(self.path)['items'][0]['id'], 1)
+
+    def test_waiting_announcement_cannot_block_the_final_window(self):
+        self.publish('waiting')
+        self.assertIsNone(daily_work.next_one(self.path))
+        self.now = at(9, 32)
+        self.publish('waiting')
+        self.assertEqual(daily_work.next_one(self.path)['phase'], 'review')
+
+    def test_transient_listing_failure_does_not_release_recent_reviews_early(self):
+        self.publish('waiting')
+        self.assertIsNone(daily_work.next_one(self.path))
+        self.now = at(9, 2)
+        self.publish('failed')
+        self.assertIsNone(daily_work.next_one(self.path))
+        self.now = at(9, 32)
+        self.publish('failed')
+        self.assertEqual(daily_work.next_one(self.path)['phase'], 'review')
+
+    def test_a_partial_listing_only_releases_new_papers(self):
+        self.publish('waiting')
+        self.assertIsNone(daily_work.next_one(self.path))
+        self.now = at(9, 2)
+        daily.ingest(self.path, DAY, [paper(2)])
+        self.publish('waiting')
+        for phase in ('screen', 'compare'):
+            job = daily_work.next_one(self.path)
+            self.assertEqual(job['phase'], phase)
+            send(self.path, job, compare(job))
+        collector = Mock()
+        collector.evidence.side_effect = prepare
+        self.assertTrue(daily_review.prepare(self.path, collector))
+        job = daily_work.next_one(self.path)
+        self.assertEqual((job['phase'], job['items'][0]['id']), ('review', 2))
+        self.now = at(9, 4)
+        self.assertIsNone(daily_work.next_one(self.path))
+        self.publish('ready')
+        self.now = at(9, 5)
+        self.assertEqual(daily_work.next_one(self.path)['items'][0]['id'], 1)
+
+    def test_yesterdays_stale_wait_does_not_defer_review_forever(self):
+        self.publish('waiting')
+        self.now += timedelta(days=1)
+        self.assertEqual(daily_work.next_one(self.path)['phase'], 'review')
+
+    def test_retry_of_a_claimed_review_keeps_its_original_input(self):
+        self.publish(None)
+        first = daily_work.next_one(self.path)
+        self.publish('waiting')
+        self.now += timedelta(seconds=daily_work.LEASE)
+        self.assertIsNone(daily_work.next_one(self.path))
+        self.now += timedelta(seconds=61)
+        retry = daily_work.next_one(self.path)
+        self.assertEqual(retry, dict(first, turn=first['turn']+1))
+
+    def test_no_announcement_needs_no_delay(self):
+        self.publish(None)
+        self.assertEqual(daily_work.next_one(self.path)['phase'], 'review')
+
+    def test_rehearsal_needs_no_delay(self):
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_issues SET rehearsal=1")
+        self.publish('waiting', trial=True)
+        self.assertEqual(daily_work.next_one(self.path)['phase'], 'review')
+
+
+class FollowupVote(Fixture):
+    def queue(self, count=1, previous=True):
+        if previous:
+            article(self.path)
+        ids = daily.ingest(self.path, DAY, [paper(n+2) for n in range(count+1)])
+        with connect(self.path, write=True) as db:
+            db.execute('UPDATE daily_issues SET final_window=2')
+            info = daily.encode(dict(examined(), compare=dict(grade='值得看')))
+            db.execute("""UPDATE daily_items SET stage='decide',review_order=1000001,
+                          body=?,material='full',assessment=? WHERE stage='screen'""", (QUOTE, info))
+            db.execute("UPDATE daily_items SET stage='review' WHERE id=?", (ids[-1],))
+        return ids
+
+    def test_first_vote_is_immediate(self):
+        self.queue(previous=False)
+        self.assertEqual(daily_work.next_one(self.path)['phase'], 'decide')
+
+    def test_rejected_first_vote_also_groups_followups(self):
+        a, b, c = self.queue(2, previous=False)
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET stage='review' WHERE id=?", (b,))
+        vote = daily_work.next_one(self.path)
+        self.assertEqual([r['id'] for r in vote['items']], [a])
+        send(self.path, vote, [verdict(a, '一般')])
+        for number in (b, c):
+            job = daily_work.next_one(self.path)
+            self.assertEqual((job['phase'], job['items'][0]['id']), ('review', number))
+            send(self.path, job, [dict(id=number, manuscript=examined())])
+        together = daily_work.next_one(self.path)
+        self.assertEqual([r['id'] for r in together['items']], [b,c])
+
+    def test_ready_peer_joins_the_next_vote_without_waiting_for_other_sources(self):
+        a, b = self.queue()
+        daily.ingest(self.path, DAY, [dict(kind='github', source='GitHub', title='Tool',
+                     url='https://github.com/example/tool')])
+        job = daily_work.next_one(self.path)
+        self.assertEqual(job['phase'], 'review')
+        self.assertEqual(send(self.path, job, [dict(id=b, manuscript=examined())]), [b])
+        vote = daily_work.next_one(self.path)
+        self.assertEqual(vote['phase'], 'decide')
+        self.assertEqual([r['id'] for r in vote['items']], [a,b])
+
+    def test_twenty_ready_peers_are_enough_to_start_the_next_vote(self):
+        self.queue(20)
+        vote = daily_work.next_one(self.path)
+        self.assertEqual(vote['phase'], 'decide')
+        self.assertEqual(len(vote['items']), 20)
+
+    def test_lower_grade_or_held_peer_cannot_delay_a_vote(self):
+        a, b, c = self.queue(2)
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_items SET review_order=1,
+                assessment=json_set(assessment,'$.compare.grade','必看') WHERE id IN (?,?)""", (a,b))
+            db.execute("""UPDATE daily_items SET stage='review',
+                assessment=json_set(assessment,'$.hold',id) WHERE id=?""", (b,))
+        vote = daily_work.next_one(self.path)
+        self.assertEqual(vote['phase'], 'decide')
+        self.assertEqual([r['id'] for r in vote['items']], [a])
+
+    def test_vote_skips_backoff_and_reclaims_its_frozen_batch_before_new_work(self):
+        a, b = self.queue()
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET due=4102444800 WHERE id=?", (b,))
+        job = daily_work.next_one(self.path)
+        self.assertEqual(job['phase'], 'decide')
+        daily_work.finish(self.path, dict(phase='decide', ids=[a], turn=job['turn']), release=True)
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_items SET due=0 WHERE id IN (?,?)", (a,b))
+        retry = daily_work.next_one(self.path)
+        self.assertEqual(retry['phase'], 'decide')
+        self.assertEqual(retry['items'], job['items'])
+        self.assertEqual(retry['source_digest'], job['source_digest'])
+
+
+class EditLeases(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.now = 1000
+        clock = patch.object(daily_work, 'time', Mock(time=lambda: self.now))
+        clock.start()
+        self.addCleanup(clock.stop)
+        daily.ingest(self.path, DAY, [paper(1), paper(2), dict(kind='github', title='Robot',
+                     source='GitHub', url='https://github.com/example/robot')])
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_items SET stage='edit',material='full',body=?,assessment=?,
+                          grade='必看',review_order=id""", (QUOTE, daily.encode(examined())))
+            db.execute("UPDATE daily_items SET grade='值得看',review_order=1000001 WHERE id=1")
+
+    def test_concurrent_edit_claims_share_one_slot_across_kinds_in_vote_order(self):
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            jobs = list(workers.map(daily_work.next_one, [self.path]*3))
+        claimed = [job for job in jobs if job]
+        self.assertEqual([job['items'][0]['id'] for job in claimed], [2])
+        self.assertEqual(send(self.path, claimed[0], [dict(id=2, manuscript=review())]), [2])
+        self.assertEqual(daily_work.next_one(self.path)['items'][0]['id'], 3)
+        self.assertIsNone(daily_work.next_one(self.path))
+
+    def test_expired_editor_cannot_submit_or_displace_the_next_editor(self):
+        old = daily_work.next_one(self.path)
+        self.now += daily_work.LEASE
+        self.assertEqual(daily_work.next_one(self.path)['items'][0]['id'], 3)
+        self.assertEqual(send(self.path, old, [dict(id=2, manuscript=review())]), [])
+        self.now += 60
+        self.assertIsNone(daily_work.next_one(self.path))
+
+    def test_hold_backoff_and_failure_leave_the_slot_free(self):
+        job = daily_work.next_one(self.path)
+        self.assertTrue(daily_work.renew(self.path, dict(phase='edit', day=DAY, ids=[2],
+                        turn=job['turn'], hold=True))['active'])
+        for n, reason in ((3, dict(transient=True)), (1, dict(budget='issue'))):
+            job = daily_work.next_one(self.path)
+            self.assertEqual(job['items'][0]['id'], n)
+            daily_work.finish(self.path, dict(phase='edit', turn=job['turn'], ids=[n], **reason), release=True)
+        self.now += 60
+        self.assertEqual(daily_work.next_one(self.path)['items'][0]['id'], 3)
+
+    def test_busy_edition_allows_other_editions_and_other_stages(self):
+        older = '2026-12-24'
+        daily.ingest(self.path, older, [paper(4)])
+        with connect(self.path, write=True) as db:
+            db.execute("""UPDATE daily_items SET stage='edit',material='full',body=?,assessment=?,
+                          grade='必看' WHERE day=?""", (QUOTE, daily.encode(examined()), older))
+        daily.ingest(self.path, DAY, [paper(5)])
+        jobs = [daily_work.next_one(self.path) for _ in range(3)]
+        self.assertEqual([(job['day'], job['phase']) for job in jobs],
+                         [(DAY, 'edit'), (DAY, 'screen'), (older, 'edit')])
 
 
 class Publication(Fixture):

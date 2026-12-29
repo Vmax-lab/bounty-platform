@@ -1,6 +1,7 @@
 """Standalone digest editor. Read public feed jobs only, never project material or browser sessions."""
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 import threading
 from datetime import date
 import http.client
@@ -46,6 +47,7 @@ GUIDES = {
     'news': '只写已证实的变化、研究意义和仍待验证的事，不转载全文。',
 }
 PUBLIC = ('id','kind','title','abstract','text','material','stars','stars_per_day','growth_basis','license')
+EDIT_RENEW_SECONDS = 240  # Less than half the editor lease.
 ERRORS = (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, IndexError, AttributeError,
           sqlite3.Error, RecursionError, Unavailable, ArithmeticError)
 
@@ -208,8 +210,8 @@ class Editor(Writer):
         phase, rows = job['phase'], job['items']
         claim = dict(phase=phase, turn=job['turn'], day=job['day'], ids=[r['id'] for r in rows])
 
-        def renew():
-            if self.exchange('renew', claim).get('active') is not True:
+        def renew(**extra):
+            if self.exchange('renew', {**claim, **extra}).get('active') is not True:
                 raise LostLease()
 
         policies = [daily_digest.POLICY, mission_daily_vote.POLICY]
@@ -221,7 +223,15 @@ class Editor(Writer):
         checks = Checkpoints(self.drafts, key, self.pool)
         folder = checks.root
         budget = dict(budget, before_charge=renew, checkpoints=checks)
-        with checks.locked():
+        with ExitStack() as stack:
+            if phase == 'edit':
+                # A provider call can outlive its lease. Wait outside the draft and database locks.
+                # Pool checks this turn again before every charge, including after the wait.
+                lock = self.pool.gate.edits.setdefault(job['day'], threading.Lock())
+                while not lock.acquire(timeout=EDIT_RENEW_SECONDS):
+                    renew(waiting=True)
+                stack.callback(lock.release)
+            stack.enter_context(checks.locked())
             if phase == 'detail':
                 # compose rechecks the saved research and drafts, even after a crash between calls.
                 result = self.batch(phase, rows, budget, folder)
@@ -251,6 +261,7 @@ class Editor(Writer):
         """One edition lease, one independent lock and replay scope per group of at most 40."""
         digests = job['source_digest']
         groups, ranked, deferred = [], [], []
+        stopped = ''
         for i, digest in enumerate(digests):
             rows = job['items'][i::len(digests)]
             part = dict(job, items=rows, source_digest=digest)
@@ -267,6 +278,14 @@ class Editor(Writer):
             except PaidStep as error:
                 log_hold(job['day'], 'decide', ids, error)
                 deferred.extend(dict(id=n, hold=min(ids)) for n in ids)
+            except Budget as error:
+                scope = stopped or str(error)
+                deferred.extend(dict(id=n, budget=scope) for n in ids)
+                if not stopped:
+                    # Finish cached votes and recover paid holds, but buy no more
+                    # ballots for this lease. turn() restores the cap in finally.
+                    stopped = scope if scope == 'key' else self.pool.balance(issue=job['day'])[1]
+                    self.pool.limits['issue'] = 0
             except (Unavailable, TimeoutError, ConnectionError, http.client.HTTPException, json.JSONDecodeError):
                 # Retry provider failures by group. LostLease and local I/O failures still stop the writer.
                 deferred.extend(dict(id=n, retry=min(ids)) for n in ids)
@@ -275,6 +294,11 @@ class Editor(Writer):
                     groups.append((checks, votes, ids))
                 else:
                     ranked.extend(result)
+        if not ranked:
+            # A whole-lease release can carry only one reason, and no holds or retries.
+            scopes = {item.get('budget') for item in deferred}
+            if len(scopes) == 1 and None not in scopes:
+                raise Budget(scopes.pop())
         return [item for _, item in sorted(ranked)] + deferred
 
     def turn(self, demand_only=False):
@@ -304,9 +328,9 @@ class Editor(Writer):
         folder = self.drafts / f"{day}-{phase}-{first['id']}-{job['turn']}-{time.time_ns()}"
         done, failed, stopped = [], False, ''
         full_cap = self.pool.limits['issue']
-        # Leave room for the joint vote and first edits even on unusually busy mornings.
+        # A smaller issue cap does not make the final votes or first edits cheaper.
         if phase in ('screen','compare','review'):
-            self.pool.limits['issue'] -= min(full_cap//6,amount(1.20))
+            self.pool.limits['issue'] -= min(full_cap//3,amount(1.20))
         try:
             if phase=='pdf':
                 done = [mission_daily_pdf.read(first)]
