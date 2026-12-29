@@ -1,7 +1,9 @@
 """Standalone digest editor. Read public feed jobs only, never project material or browser sessions."""
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+import fcntl
+import signal
 import threading
 from datetime import date
 import http.client
@@ -385,6 +387,8 @@ class Editor(Writer):
 
 def serve(profile, gate, stop, demand_only=False, once=False):
     editor = Editor(profile,gate=gate)
+    initial, maximum = (5,20) if demand_only else (10,60)
+    delay = initial
     try:
         while not stop.is_set():
             try:
@@ -402,13 +406,32 @@ def serve(profile, gate, stop, demand_only=False, once=False):
                 stop.wait(30)
                 continue
             if count is not None:
+                delay = initial
                 print(f'早报已交回 {count} 条。',flush=True)
             if once:
                 return
             if count is None:
-                stop.wait(5 if demand_only else 10)
+                stop.wait(delay)
+                delay = min(maximum,delay*2)
     finally:
         editor.pool.close()
+
+
+@contextmanager
+def resident(profile, stop):
+    # One process per ledger, even if two profiles name different pool files.
+    path = Path(profile['pool_file']).with_name('daily-writer.lock')
+    fd = os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    with os.fdopen(fd,'r+b') as lock, ExitStack() as handlers:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit('同一账本的早报写作端已经在运行。') from None
+        # Finish work already leased. Only release the process lock after all workers close.
+        for sig in (signal.SIGTERM,signal.SIGINT):
+            previous = signal.signal(sig,lambda *_:stop.set())
+            handlers.callback(signal.signal,sig,previous)
+        yield
 
 
 def main():
@@ -420,18 +443,17 @@ def main():
     gate, stop = Gate(), threading.Event()
     try:
         profile = private_json(args.config)
-        if args.once:
-            return serve(profile,gate,stop,once=True)
-        # Three batch workers also take reader requests first. One extra poller stays available
-        # for clicks during the morning run. The ledger serializes reservations, not model calls.
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            try:
-                jobs = [executor.submit(serve,profile,gate,stop,index==0) for index in range(4)]
-                done, _ = wait(jobs,return_when=FIRST_COMPLETED)
-                for future in done:
-                    future.result()
-            finally:
-                stop.set()
+        with resident(profile,stop):
+            if args.once:
+                return serve(profile,gate,stop,once=True)
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                try:
+                    jobs = [executor.submit(serve,profile,gate,stop,index==0) for index in range(4)]
+                    done, _ = wait(jobs,return_when=FIRST_COMPLETED)
+                    for future in done:
+                        future.result()
+                finally:
+                    stop.set()
     except ERRORS:
         raise SystemExit('启动或写作未完成，请检查配置、目录权限和接口。') from None
 
