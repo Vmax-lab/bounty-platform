@@ -1,7 +1,9 @@
 """Standalone digest editor. Read public feed jobs only, never project material or browser sessions."""
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+import fcntl
+import signal
 import threading
 from datetime import date
 import http.client
@@ -22,7 +24,7 @@ import mission_daily_vote
 import mission_daily_pdf
 from bounty.daily_copy import BASES, BATCH, RANK_LIMIT, SECTIONS, validate
 from mission_daily_paper import compose, write_json
-from mission_daily_pool import Budget, Gate, PRICES, PaidStep, Pool, Unavailable, amount, encode, for_reply, openai, private_json
+from mission_daily_pool import Budget, Gate, NoRoom, PRICES, PaidStep, Pool, Unavailable, amount, encode, for_reply, openai, private_json
 from mission_daily_schema import STRING, array, enum, obj, strict
 
 SYSTEM = """给研究三维重建、高斯泼溅、数字人和服装、具身智能、机器人操作、VLA、世界模型的读者写中文早报。
@@ -211,8 +213,15 @@ class Editor(Writer):
         claim = dict(phase=phase, turn=job['turn'], day=job['day'], ids=[r['id'] for r in rows])
 
         def renew(**extra):
-            if self.exchange('renew', {**claim, **extra}).get('active') is not True:
+            reply = self.exchange('renew', {**claim, **extra})
+            if reply.get('active') is not True:
                 raise LostLease()
+            pending = reply.get('pending',0)
+            if phase in ('screen','compare','review'):
+                return self.pool.finish_room(pending)
+            if phase=='edit' and pending:
+                return self.pool.finish_room(pending, voting=False)-self.pool.finish_room(1, voting=False)//2
+            return 0
 
         policies = [daily_digest.POLICY, mission_daily_vote.POLICY]
         if phase == 'detail':
@@ -253,7 +262,12 @@ class Editor(Writer):
             if phase == 'decide':
                 return mission_daily_vote.select(self.pool, rows, budget, folder, checkpoints=checks)
             if phase == 'review':
-                return [checks.run('review', lambda: referee(self.pool, rows[0], budget, folder, daily_digest.POLICY))]
+                try:
+                    return [checks.run('review', lambda: referee(self.pool, rows[0], budget, folder, daily_digest.POLICY))]
+                except NoRoom:
+                    if checks.current and checks.current.endswith('/check-1.json'):
+                        return [dict(id=rows[0]['id'],outside=True)]
+                    raise
             policy = dict(daily_digest.POLICY, headline=mission_daily_vote.POLICY['headline'])
             return [checks.run('edit', lambda: compose_brief(self.pool, rows[0], budget, folder, policy))]
 
@@ -330,7 +344,7 @@ class Editor(Writer):
         full_cap = self.pool.limits['issue']
         # A smaller issue cap does not make the final votes or first edits cheaper.
         if phase in ('screen','compare','review'):
-            self.pool.limits['issue'] -= min(full_cap//3,amount(1.20))
+            budget['early_room'] = min(full_cap//3,amount(1.20))
         try:
             if phase=='pdf':
                 done = [mission_daily_pdf.read(first)]
@@ -373,6 +387,8 @@ class Editor(Writer):
 
 def serve(profile, gate, stop, demand_only=False, once=False):
     editor = Editor(profile,gate=gate)
+    initial, maximum = (5,20) if demand_only else (10,60)
+    delay = initial
     try:
         while not stop.is_set():
             try:
@@ -390,13 +406,32 @@ def serve(profile, gate, stop, demand_only=False, once=False):
                 stop.wait(30)
                 continue
             if count is not None:
+                delay = initial
                 print(f'早报已交回 {count} 条。',flush=True)
             if once:
                 return
             if count is None:
-                stop.wait(5 if demand_only else 10)
+                stop.wait(delay)
+                delay = min(maximum,delay*2)
     finally:
         editor.pool.close()
+
+
+@contextmanager
+def resident(profile, stop):
+    # One process per ledger, even if two profiles name different pool files.
+    path = Path(profile['pool_file']).with_name('daily-writer.lock')
+    fd = os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    with os.fdopen(fd,'r+b') as lock, ExitStack() as handlers:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit('同一账本的早报写作端已经在运行。') from None
+        # Finish work already leased. Only release the process lock after all workers close.
+        for sig in (signal.SIGTERM,signal.SIGINT):
+            previous = signal.signal(sig,lambda *_:stop.set())
+            handlers.callback(signal.signal,sig,previous)
+        yield
 
 
 def main():
@@ -408,18 +443,17 @@ def main():
     gate, stop = Gate(), threading.Event()
     try:
         profile = private_json(args.config)
-        if args.once:
-            return serve(profile,gate,stop,once=True)
-        # Three batch workers also take reader requests first. One extra poller stays available
-        # for clicks during the morning run. The ledger serializes reservations, not model calls.
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            try:
-                jobs = [executor.submit(serve,profile,gate,stop,index==0) for index in range(4)]
-                done, _ = wait(jobs,return_when=FIRST_COMPLETED)
-                for future in done:
-                    future.result()
-            finally:
-                stop.set()
+        with resident(profile,stop):
+            if args.once:
+                return serve(profile,gate,stop,once=True)
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                try:
+                    jobs = [executor.submit(serve,profile,gate,stop,index==0) for index in range(4)]
+                    done, _ = wait(jobs,return_when=FIRST_COMPLETED)
+                    for future in done:
+                        future.result()
+                finally:
+                    stop.set()
     except ERRORS:
         raise SystemExit('启动或写作未完成，请检查配置、目录权限和接口。') from None
 

@@ -1011,3 +1011,90 @@ class Reuse(WritingFixture):
         self.now += 61
         self.assertGreater(daily_work.next_one(self.path)['turn'], job['turn'])
         self.assertFalse(self.worker(route, data).json['data']['active'])
+
+
+class ReviewRoom(WritingFixture):
+    def test_other_unsettled_manuscripts_keep_their_vote_and_edit_money(self):
+        daily.ingest(self.path, DAY, [paper(i+1) for i in range(21)])
+        with connect(self.path, write=True) as db:
+            db.execute("UPDATE daily_issues SET final_window=1")
+            db.execute("""UPDATE daily_items SET stage='decide',material='full',body=?,assessment=?""",
+                       (QUOTE, daily.encode(examined())))
+            db.execute("UPDATE daily_items SET due=? WHERE id<=20",(int(time.time())+300,))
+            db.execute("UPDATE daily_items SET stage='review',assessment='{}' WHERE id=21")
+        pool = self.editor.pool
+        name, _, cap = pool.keys[0]
+        pool._reserve(name, cap, pool.models['standard'], writer.amount(2.40), DAY, False, '')
+        self.model.return_value = completion(examined())
+        self.editor.turn()
+        self.model.assert_not_called()
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='decide'").fetchone()[0],20)
+            self.assertEqual(db.execute("SELECT stage FROM daily_items WHERE id=21").fetchone()[0],'rejected')
+        self.assertEqual(pool.limits['issue'],writer.amount(4))
+
+    def test_review_excerpt_keeps_four_sections_and_checks_the_original(self):
+        daily.ingest(self.path,DAY,[paper()])
+        headings = ['Introduction','Method','Results','Limitations']
+        text = ''.join('## '+h+'\n'+(QUOTE+'\n')*900 for h in headings)
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_items SET stage='review',material='full',body=?",(text,))
+        self.model.return_value = completion(examined())
+        self.assertEqual(self.editor.turn(),1)
+        data = json.loads(self.model.call_args.args[-1]['messages'][1]['content'])
+        self.assertTrue(data['abridged'])
+        self.assertLessEqual(len(data['text'].encode()),32000)
+        for h in headings:
+            self.assertIn('## '+h,data['text'])
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT body FROM daily_items").fetchone()[0],text)
+
+    def test_full_issue_settles_in_time_to_review_the_remaining_places(self):
+        daily.ingest(self.path,DAY,[paper(i+1) for i in range(24)])
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_issues SET final_window=1,paper_state='ready'")
+            db.execute("""UPDATE daily_items SET stage='review',material='full',body=?""",(QUOTE,))
+        def answer_all(body):
+            name = body['response_format']['json_schema']['name']
+            if name=='referee':
+                return completion(examined())
+            if name=='selection':
+                return completion(ballot(body))
+            return completion(review())
+        self.model.side_effect = answer_all
+        for _ in range(60):
+            if self.editor.turn() is None:
+                break
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='selected'").fetchone()[0],24)
+        self.assertLess(self.editor.pool._bucket('issue',DAY)[0],writer.amount(2))
+
+    def test_one_more_review_must_also_fit_the_shared_day_and_channel(self):
+        daily.ingest(self.path, DAY, [paper()])
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_items SET stage='review',material='full',body=?",(QUOTE,))
+        pool = self.editor.pool
+        with pool.db as ledger, patch('mission_daily_pool.day',return_value=DAY):
+            ledger.executemany('INSERT INTO calls(day,alias,issue,cost) VALUES(?,?,?,?)',
+                [(DAY,'other','old',writer.amount(5)),(DAY,'fixture','earlier',writer.amount(4.8))])
+            ledger.commit()
+            self.model.return_value = completion(examined())
+            self.editor.turn()
+        self.model.assert_not_called()
+        self.assertEqual(pool._bucket('issue',DAY)[0],0)
+
+    def test_compact_edit_near_limit_uses_one_charge_and_keeps_original(self):
+        daily.ingest(self.path, DAY, [paper()])
+        long_text = (QUOTE+'\n')*2700
+        with connect(self.path,write=True) as db:
+            db.execute("""UPDATE daily_items SET stage='edit',material='full',body=?,assessment=?,grade='必看'""",
+                       (long_text,daily.encode(examined())))
+        pool = self.editor.pool
+        name, _, cap = pool.keys[0]
+        pool._reserve(name,cap,pool.models['standard'],writer.amount(3.88),DAY,False,'')
+        self.model.return_value = completion(review())
+        self.assertEqual(self.editor.turn(),1)
+        self.model.assert_called_once()
+        self.assertLessEqual(len(writer.encode(self.model.call_args.args[0]))+1024,32768)
+        with connect(self.path) as db:
+            self.assertEqual(tuple(db.execute("SELECT stage,body FROM daily_items").fetchone()),('selected',long_text))

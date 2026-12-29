@@ -58,6 +58,10 @@ def article(path, n=1, day=DAY):
 class AnnouncementReview(Fixture):
     def setUp(self):
         super().setUp()
+        # Exercise waiting once this edition has no remaining early places.
+        exhausted = patch.dict(daily_review.SLOTS, early=0)
+        exhausted.start()
+        self.addCleanup(exhausted.stop)
         self.now = at(8, 15)
         clock = patch.object(daily_work, 'time', Mock(time=lambda: self.now.timestamp()))
         clock.start()
@@ -344,7 +348,7 @@ class Publication(Fixture):
         send(self.path,job,compare(job,'一般'))
         self.assertFalse(daily.ingest(self.path,'2026-12-26',[paper(1)]))
         self.assertEqual(len(daily.ingest(self.path,'2026-12-26',[
-            dict(paper(1),hf_upvotes=41),dict(paper(2),code_urls=['https://github.com/example/demo'])])),2)
+            dict(paper(1),hf_upvotes=41),dict(paper(2),comment='Our code is available at https://github.com/example/demo')])),2)
         self.assertFalse(daily.ingest(self.path,'2027-01-08',[dict(paper(3),signals='Accepted')]))
         with connect(self.path,write=True) as db:
             db.execute("UPDATE daily_items SET stage='selected' WHERE day=?",('2026-12-26',))
@@ -482,4 +486,4 @@ class Publication(Fixture):
             self.assertEqual(tuple(row),(1,'source','queued'))
             db.execute("UPDATE daily_items SET stage='rejected',brief_state='rejected'")
         self.assertFalse(daily.ingest(self.path,'2026-12-26',[source]))
-        self.assertTrue(daily.ingest(self.path,'2026-12-26',[dict(source,stars_per_day=20)]))
+        self.assertTrue(daily.ingest(self.path,'2026-12-26',[dict(source,stars_per_day=26)]))

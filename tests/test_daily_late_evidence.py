@@ -83,17 +83,17 @@ class LateEvidence(WritingFixture):
 
     def test_held_review_cannot_be_bought_from_screen_again_tomorrow(self):
         self.metered_error('review')
-        self.assertEqual(daily.ingest(self.path,'2026-12-26',[dict(paper(),hf_upvotes=13)]),[])
+        self.assertEqual(daily.ingest(self.path,'2026-12-26',[dict(paper(),hf_upvotes=42)]),[])
 
     def test_a_later_rejection_does_not_hide_an_older_hold(self):
         self.stage('review')
-        daily.ingest(self.path,'2026-12-26',[dict(paper(),hf_upvotes=13)])
+        daily.ingest(self.path,'2026-12-26',[dict(paper(),hf_upvotes=42)])
         newer = daily_work.next_one(self.path)
         self.assertEqual(send(self.path,newer,[dict(id=2,grade='一般',reason='改进有限。')]),[2])
         self.model.return_value = 503,dict(usage=dict(prompt_tokens=1250,completion_tokens=700))
         self.assertEqual(self.editor.turn(),0)
         self.assertTrue(self.held())
-        self.assertEqual(daily.ingest(self.path,'2026-12-27',[dict(paper(),hf_upvotes=14)]),[])
+        self.assertEqual(daily.ingest(self.path,'2026-12-27',[dict(paper(),hf_upvotes=100)]),[])
 
     def test_review_recovery_keeps_late_evidence_for_the_next_stage(self):
         self.stage('review')
@@ -163,4 +163,5 @@ class LateEvidence(WritingFixture):
         self.assertEqual(job['items'][0]['hf_upvotes'],13)
         result = dict(id=1,manuscript=examined(defect='对比不公'))
         self.assertEqual(send(self.path,job,[result]),[1])
-        self.assertEqual(daily.ingest(self.path,'2026-12-26',[dict(paper(),hf_upvotes=14)]),[2])
+        self.assertEqual(daily.ingest(self.path,'2026-12-26',[dict(paper(),hf_upvotes=14)]),[])
+        self.assertEqual(daily.ingest(self.path,'2026-12-26',[dict(paper(),hf_upvotes=33)]),[2])
