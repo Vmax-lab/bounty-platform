@@ -6,7 +6,7 @@ from bounty.daily_copy import _text
 from bounty.daily_digest import BASIS, QUALITY, CELLS, DEFECTS, FACT_CELLS, LEVELS, RUBRIC, assess, examine
 from bounty.daily_text import excerpt
 from mission_daily_paper import write_json
-from mission_daily_pool import Budget, PaidStep, encode, for_reply
+from mission_daily_pool import Budget, EDIT_INPUT, EDIT_OUTPUT, PaidStep, encode, for_reply
 from mission_daily_schema import NUMBER, STRING, array, enum, obj, strict
 
 PUBLIC = ('id','kind','title','abstract','stars','stars_per_day','growth_basis','license','comment','hf_upvotes',
@@ -80,7 +80,23 @@ def request(pool, budget, root, key, prompt, schema, payload, limit, tier='stand
         reply = json.loads(path.read_bytes())
     else:
         messages = [dict(role='system',content=prompt),dict(role='user',content=encode(payload).decode())]
-        reply = pool.call(tier,dict(messages=messages, response_format=schema, max_completion_tokens=limit),**budget)
+        body = dict(messages=messages, response_format=schema, max_completion_tokens=limit)
+        try:
+            reply = pool.call(tier,body,**budget)
+        except Budget:
+            # No request was sent. Use the reserved shorter excerpt only when a full edit cannot fit.
+            if not key.startswith('edit-') or not budget.get('step'):
+                raise
+            text = payload['text']
+            while len(encode(dict(body,model=pool.models[tier],store=False)))+1024 > EDIT_INPUT:
+                size = len(text.encode())//2
+                if size<2000:
+                    raise
+                text = excerpt(payload['text'],size)
+                messages[1]['content'] = encode(dict(payload,text=text)).decode()
+            if text==payload['text']:
+                raise
+            reply = pool.call(tier,body,**budget)
         write_json(root,path.name,reply)
     choice = reply['choices'][0]
     msg = choice['message']
@@ -218,7 +234,7 @@ def edit(pool, row, budget, root, policy, evidence, review, verdict, *, named=Fa
     prompt,schema = review_prompt(row['kind'],policy,edit=True,figures=figures)
     for attempt in (1,2):
         try:
-            data = request(pool,budget,root,f'edit-{attempt}',prompt,schema,evidence,4200)
+            data = request(pool,budget,root,f'edit-{attempt}',prompt,schema,evidence,EDIT_OUTPUT)
             result = assess(row,dict(data,review=review),policy,verdict=verdict,named=named)
             return data, result
         except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
@@ -235,7 +251,9 @@ def referee(pool, row, budget, root, policy):
     root.mkdir(mode=0o700,exist_ok=True)
     data = signals(row)
     data.pop('evidence',None)
-    data['text'] = excerpt(row['text'],policy['max_article_bytes'])
+    # Leave room for the abstract and metadata, including multilingual file names.
+    size = max(4000,policy['review_bytes']-max(0,len(encode(data))-2000))
+    data['text'] = excerpt(row['text'],min(policy['max_article_bytes'],size))
     data['abridged'] = data['text']!=row['text']
     note = obj(reason=STRING,quote=STRING)
     schema = strict('referee',obj(review=array(obj(score=dict(type='integer',minimum=0,maximum=4),

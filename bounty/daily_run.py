@@ -204,7 +204,7 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                     known = {r[0] for r in db.execute(
                         "SELECT source_key FROM daily_items WHERE day=? AND kind='github'", (day,))}
                 rows, stars = collector.projects(name, at, before)
-                rows = [r for r in rows if daily._key('github', r['url']) not in known]
+                rows = [dict(r,topic=name) for r in rows if daily._key('github', r['url']) not in known]
             elif name in RELEASES:
                 with connect(path) as db:
                     catalogue = previous(db,'cards/'+name)

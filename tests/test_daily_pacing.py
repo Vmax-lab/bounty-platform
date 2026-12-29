@@ -104,6 +104,7 @@ class Pacing(TestCase):
             job = daily_review.lease(self.db, self.now, 600)
         self.assertEqual((job['phase'], job['items'][0]['kind'], len(job['items'])), ('compare', 'github', 27))
 
+    @patch.dict(daily_review.daily_digest.POLICY, projects=108)
     def test_repositories_progress_across_windows_without_repeating_a_readme(self):
         self.seed(108)
         calls = []

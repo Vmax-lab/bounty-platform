@@ -22,7 +22,7 @@ import mission_daily_vote
 import mission_daily_pdf
 from bounty.daily_copy import BASES, BATCH, RANK_LIMIT, SECTIONS, validate
 from mission_daily_paper import compose, write_json
-from mission_daily_pool import Budget, Gate, PRICES, PaidStep, Pool, Unavailable, amount, encode, for_reply, openai, private_json
+from mission_daily_pool import Budget, Gate, NoRoom, PRICES, PaidStep, Pool, Unavailable, amount, encode, for_reply, openai, private_json
 from mission_daily_schema import STRING, array, enum, obj, strict
 
 SYSTEM = """给研究三维重建、高斯泼溅、数字人和服装、具身智能、机器人操作、VLA、世界模型的读者写中文早报。
@@ -211,8 +211,15 @@ class Editor(Writer):
         claim = dict(phase=phase, turn=job['turn'], day=job['day'], ids=[r['id'] for r in rows])
 
         def renew(**extra):
-            if self.exchange('renew', {**claim, **extra}).get('active') is not True:
+            reply = self.exchange('renew', {**claim, **extra})
+            if reply.get('active') is not True:
                 raise LostLease()
+            pending = reply.get('pending',0)
+            if phase in ('screen','compare','review'):
+                return self.pool.finish_room(pending)
+            if phase=='edit' and pending:
+                return self.pool.finish_room(pending, voting=False)-self.pool.finish_room(1, voting=False)//2
+            return 0
 
         policies = [daily_digest.POLICY, mission_daily_vote.POLICY]
         if phase == 'detail':
@@ -253,7 +260,12 @@ class Editor(Writer):
             if phase == 'decide':
                 return mission_daily_vote.select(self.pool, rows, budget, folder, checkpoints=checks)
             if phase == 'review':
-                return [checks.run('review', lambda: referee(self.pool, rows[0], budget, folder, daily_digest.POLICY))]
+                try:
+                    return [checks.run('review', lambda: referee(self.pool, rows[0], budget, folder, daily_digest.POLICY))]
+                except NoRoom:
+                    if checks.current and checks.current.endswith('/check-1.json'):
+                        return [dict(id=rows[0]['id'],outside=True)]
+                    raise
             policy = dict(daily_digest.POLICY, headline=mission_daily_vote.POLICY['headline'])
             return [checks.run('edit', lambda: compose_brief(self.pool, rows[0], budget, folder, policy))]
 
@@ -330,7 +342,7 @@ class Editor(Writer):
         full_cap = self.pool.limits['issue']
         # A smaller issue cap does not make the final votes or first edits cheaper.
         if phase in ('screen','compare','review'):
-            self.pool.limits['issue'] -= min(full_cap//3,amount(1.20))
+            budget['early_room'] = min(full_cap//3,amount(1.20))
         try:
             if phase=='pdf':
                 done = [mission_daily_pdf.read(first)]

@@ -1,4 +1,5 @@
 """One queue for the public feeds. A candidate is private until the full review commits."""
+from collections import Counter
 from datetime import date, datetime, timedelta
 import hashlib
 import json
@@ -9,7 +10,7 @@ from .daily_copy import _text
 from .daily_links import code_urls
 from .daily_evidence import (FAILURES, MINI_TEXT_LIMIT, PROJECT, author_code, html_failure,
                              paper_version, technical)
-from .daily_sources import Backoff, LocalWait, MissingHTML
+from .daily_sources import Backoff, LocalWait, MissingHTML, TOPICS
 from .daily_text import pdf_prose
 from .db import connect
 
@@ -20,6 +21,8 @@ COMPARISONS = ('screen','compare')
 HINTS = ('comment','code_urls','hf_upvotes','signals','files')
 PENDING = "stage IN ('screen','compare','review','pdf','decide','edit')"
 MATERIAL = "stage IN ('source','read')"
+CUT = '同组比较排在后面，本期未进全文审稿'
+SLOTS = daily_digest.POLICY['review_slots']
 HTML_ERRORS = {'timeout': '读取超时', 'budget': '超出传输限制', 'invalid': '正文无法识别',
                'limited': '来源限流', 'unavailable': '来源暂不可用'}
 
@@ -30,6 +33,7 @@ def signals(item, day):
     growth = item.get('stars_per_day') if item.get('growth_basis')=='observed' else 0
     official = author_code(comment+'\n'+(item.get('abstract') or '')) if item['kind']=='paper' else []
     return dict(growth=round(growth or 0,2),comment=comment, official=official, code_urls=code_urls(urls),
+                topic=item.get('topic',''),
                 hf_upvotes=max(0,int(item.get('hf_upvotes') or 0)), signals=daily.plain(item.get('signals'),300),
                 recent=bool(item.get('recent')), replacement=bool(item.get('replacement')), first_seen=day)
 
@@ -50,10 +54,9 @@ def eligible(db, day, key, item):
         if row['stage'] in ('selected','legacy') or row['day']>=day:
             return False
         info = json.loads(row['assessment'])
-        if claimed(row,info):
+        if claimed(row,info) or old is not None:
             return False
-        if old is None:
-            old, prior = row, info
+        old, prior = row, info
     if not old:
         return not item.pop('replacement',False)
     start = prior.get('first_seen',old['day'])
@@ -61,11 +64,46 @@ def eligible(db, day, key, item):
         return False
     item['recent'], item['first_seen'] = True,start
     if old['stage']=='failed':
-        return True
-    return (item['growth']>=max(5,prior.get('growth',0)*1.5)
-            or item['hf_upvotes']>prior.get('hf_upvotes',0)
-            or bool(set(item['code_urls'])-set(prior.get('code_urls',[])))
-            or bool(item['signals'] and item['signals']!=prior.get('signals')))
+        return prior.get('reason','').startswith(
+            ('没拿到全文，','未取得完整来源或代码目录。','原始来源持续限流，'))
+    votes = prior.get('hf_upvotes',0)
+    growth = prior.get('growth',0)
+    return ((growth>0 and item.get('growth',0)>=max(2*growth,growth+20))
+            or item.get('hf_upvotes',0)>=max(2*votes,votes+20)
+            or bool(item.get('official') and not prior.get('official')))
+
+
+def _reject(db, ids, reason=CUT):
+    db.executemany("""UPDATE daily_items SET stage='rejected',brief_state='rejected',body='',due=0,
+                   assessment=json_set(assessment,'$.reason',?) WHERE id=?""", ((reason,n) for n in ids))
+
+
+def _projects(db, day):
+    """Keep the whole star sample. Only the shortlist may start a README, including after restart."""
+    cutoff = (date.fromisoformat(day)-timedelta(days=14)).isoformat()
+    room = daily_digest.POLICY['projects']
+    lanes = Counter()
+    ranked = []
+    for r in db.execute("""SELECT id,stage,tries,tags,assessment,meta,brief_state FROM daily_items
+            WHERE day=? AND kind='github' ORDER BY json_extract(meta,'$.growth_basis')='observed' DESC,
+            json_extract(meta,'$.stars_per_day') DESC,id""",(day,)):
+        info = json.loads(r['assessment'])
+        if info.get('project_slot') or r['tries'] or claimed(r,info) or 'compare' in info or r['stage']=='failed':
+            room -= 1
+            continue
+        if r['stage'] not in ('source','compare'):
+            continue
+        meta = json.loads(r['meta'])
+        topic = info.get('topic') or next((t for t in json.loads(r['tags']) if t in TOPICS), 'all')
+        old = (meta.get('published_at') or day)[:10] < cutoff
+        # Alternate new and established projects within each topic, then rotate topics.
+        ranked.append(((r['stage']=='source',2*lanes[topic,old]+old), r['id']))
+        lanes[topic,old] += 1
+    ranked.sort(key=lambda pair: pair[0])
+    count = max(0, room)
+    db.executemany("UPDATE daily_items SET assessment=json_set(assessment,'$.project_slot',1) WHERE id=?",
+                   [(n,) for _,n in ranked[:count]])
+    _reject(db, (n for _,n in ranked[count:]), '本期项目候选已满。')
 
 
 def _retry_html(info):
@@ -85,12 +123,15 @@ def prepare(path, collector):
             ORDER BY day DESC,kind=? DESC,kind=? DESC,review_order,id LIMIT 1""", (now, *order)).fetchone()
     if not row:
         return False
+    info = json.loads(row['assessment'])
     with connect(path,write=True) as db:
+        if row['kind']=='github' and not row['tries'] and not info.get('project_slot'):
+            _intake(db,row['day'],projects=True)
+            info['project_slot'] = 1
         if not db.execute("""UPDATE daily_items SET due=?,tries=tries+1 WHERE id=? AND stage=? AND due<=?
                              AND turn=?""",(now+120,row['id'],row['stage'],now,row['turn'])).rowcount:
             return True
     collector.last_material = row['kind']
-    info = json.loads(row['assessment'])
     item = dict(kind=row['kind'],title=row['original_title'],abstract=row['abstract'],
                 **json.loads(row['meta']),code_urls=code_urls(info.get('code_urls', [])))
     stage, body, delay, tries = 'compare', '', 0, 0
@@ -178,12 +219,77 @@ def inputs(row):
     return item
 
 
+def _intake(db, day, projects=False):
+    # A writer can start after collection. Recheck untouched queues under the
+    # same rules as fresh intake, without changing a paid batch or a retry.
+    skip = []
+    for row in db.execute("""SELECT id,source_key,assessment FROM daily_items i
+            WHERE day=? AND stage IN ('screen','compare','source') AND tries=0 AND brief_state='queued'
+            AND json_extract(assessment,'$.hold') IS NULL AND json_extract(assessment,'$.comparison_batch') IS NULL
+            AND json_extract(assessment,'$.first_seen')<day""",(day,)):
+        if not eligible(db,day,row['source_key'],json.loads(row['assessment'])):
+            skip.append(row['id'])
+    _reject(db,skip,'往期已收录，本期没有新的实质证据。')
+    if projects or db.execute("""SELECT 1 FROM daily_items WHERE day=? AND kind='github' AND stage='compare'
+            AND tries=0 AND json_extract(assessment,'$.project_slot') IS NULL LIMIT 1""",(day,)).fetchone():
+        _projects(db,day)
+
+
+def _places(db, day, now):
+    issue = db.execute('SELECT * FROM daily_issues WHERE day=?',(day,)).fetchone()
+    used = Counter(dict(db.execute("""SELECT kind,count(*) FROM daily_items WHERE day=? AND (
+        json_extract(assessment,'$.review_slot') OR stage IN ('decide','edit','selected')
+        OR (stage IN ('failed','rejected') AND json_extract(assessment,'$.review') IS NOT NULL)
+        OR (stage='review' AND (tries>0 OR brief_state='writing' OR json_extract(assessment,'$.hold') IS NOT NULL)))
+        GROUP BY kind""",(day,))))
+    left = SLOTS['total']-sum(used.values())
+    if left<=0:
+        _reject(db,[r[0] for r in db.execute("""SELECT id FROM daily_items WHERE day=? AND stage IN ('review','read','pdf')
+            AND brief_state='queued' AND tries=0 AND json_extract(assessment,'$.hold') IS NULL
+            AND json_extract(assessment,'$.review_slot') IS NULL""",(day,))])
+        return
+    early = (issue['paper_state'] in ('waiting','failed') and issue['final_window']<2
+             and not issue['rehearsal'] and not issue['published_at']
+             and day==datetime.fromtimestamp(now,daily.BEIJING).date().isoformat())
+    waiting = Counter(dict(db.execute("""SELECT kind,count(*) FROM daily_items WHERE day=?
+        AND stage IN ('source','compare','review') AND tries=0 AND json_extract(assessment,'$.hold') IS NULL
+        AND json_extract(assessment,'$.review_slot') IS NULL AND (due<=? OR ?<2)
+        GROUP BY kind""",(day,now,issue['final_window']))))
+    reserved = {k:max(0,SLOTS[k]-used[k]) for k in ('github','news')}
+    if issue['final_window']:
+        reserved = {k:min(v,waiting[k]) for k,v in reserved.items()}
+    # A late listing can still use its places. Release unused shares after intake.
+    for kind in ('news','github','paper'):
+        if left<=sum(reserved.values())-reserved.get(kind,0):
+            condition = '1'
+        elif kind=='paper' and early and used[kind]>=SLOTS['early']:
+            condition = "json_extract(assessment,'$.recent')"
+        else:
+            continue
+        db.execute("""UPDATE daily_items SET due=? WHERE day=? AND kind=? AND stage='review'
+            AND brief_state='queued' AND tries=0 AND due<=? AND json_extract(assessment,'$.hold') IS NULL
+            AND json_extract(assessment,'$.review_slot') IS NULL AND """+condition,(now+45,day,kind,now))
+
+
 def lease(db, now, ttl):
+    for day, in db.execute("""SELECT DISTINCT day FROM daily_items WHERE stage IN ('review','compare','screen')
+            AND brief_state='queued' AND due<=? AND tries=0 AND json_extract(assessment,'$.hold') IS NULL""",
+            (now,)).fetchall():
+        _intake(db,day)
+        _places(db,day,now)
     # Final comparison spans all kinds. Keep one lease per edition and leave time for the editors.
     # Serialize edits per edition so a pending charge cannot crowd out the next story.
     # After a first verdict (including a rejection), avoid buying two votes per
     # follow-up paper when same-grade reviews can run now. Never delay a retry.
-    first = db.execute(f"""SELECT i.day,i.stage,i.kind,json_extract(i.assessment,'$.hold'),
+    # Clear a ready group before its outstanding draft allowance fills the issue.
+    first = db.execute(f"""WITH ballots AS (
+        SELECT day FROM daily_items WHERE stage='decide' AND brief_state='queued' AND due<=?
+        AND json_extract(assessment,'$.hold') IS NULL GROUP BY day HAVING count(*)>=?
+    ), admitted AS (
+        SELECT day,kind,count(*) used FROM daily_items WHERE json_extract(assessment,'$.review_slot')
+        GROUP BY day,kind
+    )
+        SELECT i.day,i.stage,i.kind,json_extract(i.assessment,'$.hold'),
                json_extract(i.assessment,'$.vote_retry') AS vote_retry,
                json_extract(i.assessment,'$.comparison_batch') AS comparison_batch
         FROM daily_items i JOIN daily_issues d ON d.day=i.day
@@ -196,9 +302,11 @@ def lease(db, now, ttl):
                 AND x.brief_state='queued' AND x.due<=? AND json_extract(x.assessment,'$.hold') IS NULL
                 AND json_extract(x.assessment,'$.missing_decision') IS NULL
                 AND json_extract(x.assessment,'$.compare.grade')=json_extract(i.assessment,'$.compare.grade'))
-            AND (SELECT count(*) FROM daily_items x WHERE x.day=i.day AND x.stage='decide'
-                AND x.brief_state='queued' AND x.due<=? AND x.tries=0
-                AND json_extract(x.assessment,'$.comparison_batch') IS NULL)<20)
+            AND i.day NOT IN ballots)
+        AND (i.stage<>'review' OR i.tries>0 OR json_extract(i.assessment,'$.hold') IS NOT NULL
+             OR (i.day NOT IN ballots AND NOT EXISTS(
+                SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.stage IN ('decide','edit')
+                AND x.brief_state='writing' AND json_extract(x.assessment,'$.hold') IS NULL)))
         AND (i.stage<>'edit' OR NOT EXISTS(
             SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.stage='edit'
               AND x.brief_state='writing' AND x.due>? AND json_extract(x.assessment,'$.hold') IS NULL))
@@ -211,11 +319,13 @@ def lease(db, now, ttl):
         AND (stage<>'decide' OR (d.final_window>0 AND NOT EXISTS(
             SELECT 1 FROM daily_items x WHERE x.day=i.day AND x.stage='decide' AND x.brief_state='writing'
               AND json_extract(x.assessment,'$.hold') IS NULL)
-            AND (d.final_window=2 OR NOT EXISTS(SELECT 1 FROM daily_items x WHERE x.day=i.day
+            AND (d.final_window=2 OR i.day IN ballots OR NOT EXISTS(SELECT 1 FROM daily_items x WHERE x.day=i.day
              AND x.stage IN ('screen','compare','review','pdf','read','source')
              AND json_extract(x.assessment,'$.hold') IS NULL))))
         ORDER BY i.day DESC,vote_retry IS NOT NULL DESC,stage='edit' DESC,stage='decide' DESC,stage='compare' DESC,
-                 stage='screen' DESC,review_order,i.id LIMIT 1""",(now,)*6).fetchone()
+                 stage='screen' DESC,CASE WHEN i.stage='review' THEN coalesce(
+                    (SELECT used FROM admitted a WHERE a.day=i.day AND a.kind=i.kind),0) END,
+                 review_order,i.id LIMIT 1""",(now,SLOTS['settle'],now,now,now,now,now)).fetchone()
     if not first:
         return None
     day, phase, kind, hold, vote_retry, comparison_batch = first
@@ -235,6 +345,10 @@ def lease(db, now, ttl):
             break
         batch.append(item)
         turn = max(turn,row['turn']+1)
+    if phase == 'review':
+        db.execute("UPDATE daily_items SET assessment=json_set(assessment,'$.review_slot',1) WHERE id=?",
+                   (batch[0]['id'],))
+        _places(db,day,now)
     if phase == 'decide':
         ttl = FINAL_LEASE
     if comparison_batch is None and (phase in COMPARISONS or phase == 'decide'):
@@ -302,6 +416,9 @@ def checked(row, phase, value, position):
     changes = dict(tries=0,due=0,brief_state='queued')
     if phase=='pdf':
         _material(row, value, info, changes)
+    elif phase=='review' and value==dict(id=row['id'],outside=True):
+        info['reason'] = CUT
+        changes.update(stage='rejected',brief_state='rejected',body='')
     elif phase=='review':
         info.update(daily_digest.examine(inputs(row),value['manuscript']))
         if info['defect']!='无':
@@ -329,12 +446,16 @@ def checked(row, phase, value, position):
             info.update(defect=defect,reason=_text(value.get('reason'),160,chinese=True))
             changes['grade'] = grade
         info[phase] = dict(grade=grade,reason=_text(value.get('reason'),160,chinese=True))
-        if grade in daily_digest.LEVELS[:2]:
+        if phase=='compare' and position>SLOTS['per_group']:
+            info['reason'] = CUT
+            changes.update(stage='rejected',brief_state='rejected',body='')
+        elif grade in daily_digest.LEVELS[:2]:
             info['reason'] = info[phase]['reason']
             changes.update(stage='rejected',brief_state='rejected',body='')
         else:
             next_stage = {'screen':'compare','compare':'read' if row['kind']=='paper' else 'review','decide':'edit'}
-            changes.update(stage=next_stage[phase],review_order=(0 if grade=='必看' else 1000000)+position)
+            order = position if phase=='compare' or grade=='必看' else 1000000+position
+            changes.update(stage=next_stage[phase],review_order=order)
     changes['assessment'] = daily.encode(info)
     return changes
 

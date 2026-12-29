@@ -22,7 +22,7 @@ GITHUB_FEEDS = ('all', *TOPICS)
 PUBLISHERS = ('openai','google','meta-llama','facebook','Qwen','deepseek-ai','nvidia','allenai')
 RELEASES = {f'{org} {kind}':(org,kind) for org in PUBLISHERS for kind in ('models','datasets')}
 RELEASES.update({f'{org} models': (org, 'models') for org in ('inclusionAI', 'baai-brain')})
-HF_PAPERS = ('HF Papers', *(f'HF-{i}' for i in range(1,14)))
+HF_PAPERS = ('HF Papers', 'HF-1', 'HF-2')
 NEWS = (*BLOGS, *HF_PAPERS, *RELEASES)
 HF_MIRROR = 'hf-mirror.com'
 HOSTS = {'arxiv.org', 'api.github.com', HF_MIRROR, 'api.openalex.org',

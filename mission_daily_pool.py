@@ -23,6 +23,14 @@ class Budget(Exception):
     """No request was sent. Never compensate by silently switching to a cheaper model."""
 
 
+class NoRoom(Budget):
+    """The call alone fits, but would consume money needed by earlier reviews."""
+
+
+EDIT_INPUT = 32768
+EDIT_OUTPUT = 4200
+
+
 class PaidStep(Exception):
     """Only a verified replay or an operator decision can unblock this paid call."""
 
@@ -223,11 +231,11 @@ class Pool:
         used, cap = self._bucket('day', today)
         yield cap-used, 'key'
 
-    def _draft_balances(self, today):
-        """A single Pro request must fit on one available channel."""
+    def _draft_balances(self, today, tier='pro'):
+        """Available channels for one model tier."""
         used = dict(self.db.execute('SELECT alias,SUM(cost) FROM calls WHERE day=? GROUP BY alias', (today,)))
         return {name: cap-used.get(name,0) for name,_,cap in self.keys
-                if (today,name,self.models['pro']) not in self.blocked}
+                if (today,name,self.models[tier]) not in self.blocked}
 
     def balance(self, *, issue, demand=False, paper=''):
         """Return the tightest balance and the scope to report if the draft cannot fit."""
@@ -260,7 +268,17 @@ class Pool:
         size = len(encode(dict(draft,model=model,store=False))) + 1536
         return price(self.rates,model,size,0,output,1)
 
-    def _reserve(self, name, cap, model, cost, issue, demand, paper, step='', minimum=0):
+    def finish_room(self, pending, voting=True):
+        """Price a grounded draft and its correction, plus up to three full ballots."""
+        if not pending:
+            return 0
+        model = self.models['standard']
+        drafts = 2*pending*price(self.rates,model,EDIT_INPUT,0,EDIT_OUTPUT,0)
+        # The ballot contains bounded title, reasons and quotes, never article text.
+        votes = 3*price(self.rates,model,8192+5120*pending,0,1200+175*pending,0) if voting else 0
+        return drafts+votes
+
+    def _reserve(self, name, cap, model, cost, issue, demand, paper, step='', minimum=0, keep=0, early_room=0):
         # A crash leaves the full reservation charged, never an unaccounted request.
         with self.db as db:
             db.execute('BEGIN IMMEDIATE')
@@ -271,8 +289,12 @@ class Pool:
             buckets = {'issue': '' if demand else issue, 'demand': today if demand else '', 'paper': paper}
             self.check_step(step)
             for available, scope in self._balances(today,buckets):
-                if max(cost,minimum) > available:
+                if max(cost,minimum)+(early_room if scope=='issue' else 0) > available:
                     raise Budget(scope)
+                if cost+keep > available:
+                    raise NoRoom(scope)
+            if keep and cost+keep > sum(max(0,v) for v in self._draft_balances(today,'standard').values()):
+                raise NoRoom('key')
             if minimum:
                 # Search and draft can use different channels. Never buy a search
                 # if even the cheapest draft is already impossible under the lock.
@@ -317,7 +339,8 @@ class Pool:
         self.bill.append(dict(model=model, estimated=not usage, usd=cost/NANO,
                               **dict(zip(('input','cached','output','searches'), usage or (None,)*4))))
 
-    def call(self, tier, payload, *, issue, demand=False, paper='', before_charge=None, step='', draft_prefix=None):
+    def call(self, tier, payload, *, issue, demand=False, paper='', before_charge=None, step='', draft_prefix=None,
+             early_room=0):
         if not issue:
             raise ValueError()
         model = self.models[tier]
@@ -346,9 +369,12 @@ class Pool:
             if (day(), name, model) in self.blocked:
                 continue
             for attempt in range(2):
-                if before_charge is not None:
-                    before_charge()  # Also recheck after a rate-limit wait or a key change.
-                hold = self._reserve(name, cap, model, cost, issue, demand, paper, step, minimum)
+                # Recheck the lease and its outstanding work on a key change or after a wait.
+                keep = before_charge() if before_charge is not None else 0
+                if maximum<=EDIT_INPUT and Path(step).name.startswith('edit-'):
+                    # Spend the reserved compact draft even if older work predates the allowance.
+                    keep = 0
+                hold = self._reserve(name, cap, model, cost, issue, demand, paper, step, minimum, keep or 0, early_room)
                 if not hold:
                     exhausted = True
                     break
