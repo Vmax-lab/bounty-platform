@@ -276,10 +276,11 @@ def renew(path, data):
         result = dict(active=True)
         if phase in ('screen','compare','review','edit') and not hold:
             # Recount at charge time. Include concurrent leases, retries and held manuscripts.
-            result['pending'] = db.execute("""SELECT count(*) FROM daily_items WHERE day=? AND
+            result['pending'], result['voting'] = db.execute("""SELECT count(*),count(CASE WHEN stage<>'edit' THEN 1 END)
+                FROM daily_items WHERE day=? AND brief_state IN ('queued','writing') AND
                 (stage IN ('decide','edit') OR (stage='review' AND (tries>0 OR
                 json_extract(assessment,'$.review_slot') OR json_extract(assessment,'$.hold') IS NOT NULL)))""",
-                (day,)).fetchone()[0]
+                (day,)).fetchone()
         return result
 
 

@@ -113,63 +113,79 @@ def signals(row):
     return data
 
 
+RECHECK = 8  # One small correction per omitted ID, never a third fast pass.
+
+
 def compare(pool, rows, budget, root, policy, *, coarse=False, checkpoints=None, on_hold=None):
-    """Relative ordering within one group, with absolute thresholds across groups. No top-k truncation."""
+    """Reuse the first judgement and the same correction groups after an interrupted delivery."""
     root.mkdir(mode=0o700,exist_ok=True)
-    pending = {row['id']:row for row in rows}
-    result = (checkpoints.read('compared') if checkpoints else None) or []
-    for item in result:
-        pending.pop(item['id'])
-    if not pending:
-        return result
     prompt = '\n'.join((SECURE,policy['principle'], policy['comparison'],COMPARE))
+    fields = dict(id={'type':'integer'}, grade=enum(*LEVELS), reason=STRING)
     if coarse:
-        prompt = SECURE+'\n'+policy['principle']+'\n'+COMPARE.split('严格比较')[0]+'\n这是初筛。先去掉无关、纯拼凑和微小增量。保留有明确价值、值得继续比较的候选。'
-    for attempt in (1,2):
-        one = obj(id={'type':'integer'}, grade=enum(*LEVELS), reason=STRING)
-        schema = strict('screen' if coarse else 'compare', obj(items=array(one,1,len(pending))))
-        try:
-            raw = request(pool, budget, root, f'compare-{attempt}',prompt,schema,
-                          [signals(r) for r in pending.values()], 7600 if attempt==1 else 10400,
-                          'fast' if coarse else 'standard')
-            for item in raw['items']:
-                if not isinstance(item, dict):
-                    continue
-                n = item.get('id')
-                if type(n) is int and n in pending and item.get('grade') in LEVELS:
-                    try:
-                        reason = _text(item.get('reason'),160,chinese=True)
-                    except ValueError:
-                        continue
-                    result.append(dict(id=n,grade=item['grade'],reason=reason))
-                    pending.pop(n)
-        except Budget as exc:
-            if attempt != 2 or not (checkpoints and result) or str(exc) not in ('issue','key'):
-                raise
-            # Send one complete lease. Only verified decisions belong in the
-            # checkpoint: an unpaid correction may fit after a lost reply.
-            return result + [dict(id=n,budget=str(exc)) for n in pending]
-        except PaidStep as exc:
-            if not (checkpoints and result and on_hold):
-                raise
-            # A paid but unusable correction concerns only the remaining IDs.
-            # Do not put the local billing identifier in the server response.
-            on_hold(list(pending),exc)
-            break
-        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-            pass
+        fields['score'] = dict(type='integer',minimum=0,maximum=100)
+        prompt = '\n'.join((SECURE, policy['principle'], COMPARE.split('严格比较')[0],
+            '初筛不要漏掉排在后面的编号。按新意、证据和实际价值独立打整数分 score，跨批用同一标准。'
+            '90–100 必看，70–89 值得看，50–69 一般，0–49 不上。无实质进展、纯拼凑或证据薄弱的不要送审。'))
+
+    def ask(group, key, limit):
+        schema = strict('screen' if coarse else 'compare', obj(items=array(obj(**fields),1,len(group))))
+        raw = request(pool,budget,root,key,prompt,schema,[signals(r) for r in group],limit,
+                      'fast' if coarse else 'standard')
+        ids = {r['id'] for r in group}
+        valid = []
+        for item in raw['items']:
+            if not isinstance(item,dict):
+                continue
+            n, score = item.get('id'), item.get('score')
+            if type(n) is not int or n not in ids or item.get('grade') not in LEVELS:
+                continue
+            if coarse and (type(score) is not int or not 0 <= score <= 100):
+                continue
+            try:
+                reason = _text(item.get('reason'),160,chinese=True)
+            except ValueError:
+                continue
+            decision = dict(id=n,grade=item['grade'],reason=reason)
+            if coarse:
+                decision['score'] = score
+            valid.append(decision)
+            ids.remove(n)
+        return valid
+
+    result = checkpoints.read('compared') if checkpoints else None
+    if result is None:
+        result = ask(rows, 'compare-1', 7600)
         if checkpoints:
-            if result:
-                checkpoints.save('compared', result)
-            else:
-                checkpoints.invalid_replay(root / 'compare-2.json' if attempt == 1 else None)
-        if not pending:
-            return result
-    # Only leased screening/comparison jobs have a per-item hold. Never make up
-    # grades, split a final vote, or give an incomplete result to an offline ranker.
-    if checkpoints and result:
-        return result + [dict(id=n,missing_decision=True) for n in pending]
-    raise ValueError('比较未覆盖全部条目，请检查已保存的回答。')
+            # Keep the original complement stable. Saving partial corrections
+            # here would shift the next group into an already paid file.
+            checkpoints.save('compared', result)
+    seen = {r['id'] for r in result}
+    missing = [r for r in rows if r['id'] not in seen]
+    size = RECHECK if coarse else len(rows)
+    deferred = []
+    for start in range(0,len(missing),size):
+        group = missing[start:start+size]
+        key = f'compare-2-{start}' if start else 'compare-2'
+        try:
+            more = ask(group,key, 600+200*len(group) if coarse else 10400)
+        except Budget as exc:
+            if not (checkpoints and result) or str(exc) not in ('issue','key'):
+                raise
+            deferred.extend(dict(id=r['id'],budget=str(exc)) for r in missing[start:])
+            break
+        except PaidStep as exc:
+            # A missing paid reply needs reconciliation, not another purchase.
+            if not (checkpoints and on_hold):
+                raise
+            on_hold([r['id'] for r in group],exc)
+            deferred.extend(dict(id=r['id'],paid_hold=True) for r in group)
+            continue
+        result.extend(more)
+        seen.update(r['id'] for r in more)
+        deferred.extend(dict(id=r['id'],missing_decision=True) for r in group if r['id'] not in seen)
+    if deferred and not checkpoints:
+        raise ValueError('比较未覆盖全部条目，请检查已保存的回答。')
+    return result + deferred
 
 
 def evaluate(pool, row, budget, root, policy, *, manuscript=False):

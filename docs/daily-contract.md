@@ -44,7 +44,7 @@ python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
 
 - 只有达到「必看」或「值得看」的稿子会进入列表、精选和往期。数量不固定，可以是零。按服务端顺序展示，`picks` 取前五条。卡片的 `grade` 表示档位，`score` 为兼容旧样例保留，正式两遍终审返回 null，旧样例可有数值，界面不按分数排序或过滤，`summary` 是简读第一格，`featured` 仅标精选。每个已写好精读的条目在列表标「已有精读」。`tags` 为方向数组，不限于最初几种。日期、数字未知可为 null。
 - `issue.state` 分为 waiting 等当日来源、writing 正在审稿、partial 部分已发、published 已发布。只统计入选稿件。优先显示非空 `issue.notice`。完整期空类别可写「今天没有特别值得看的」。没有当天新论文也可以有近两周好文章。别把抓取失败当作休刊。未有精选时 `lead` 为空。
-- `paper_state` 为 ready 已取到、none 无新公告、waiting 等更新、failed 有来源失败。正文显示 `entry.notice`，包括余额不足、正在排队和休刊原因。成员操作独立于群通知，界面不自行发送通知。
+- `paper_state` 为 ready 已取到、none 无新公告、waiting 等更新、failed 论文分类均未读到。单个分类暂时读不到时在刊期说明中列出。旧列表等到北京时间中午，仍没有新公告就按 none 收尾。正文显示 `entry.notice`，包括余额不足、正在排队和休刊原因。成员操作独立于群通知，界面不自行发送通知。
 
 ```json
 {

@@ -36,8 +36,9 @@
           {%- elif one.paper_state == 'waiting' %}还在等论文公告
           {%- elif one.state == 'waiting' %}正在收集本期内容
           {%- elif one.state == 'writing' %}简读正在审稿
-          {%- elif one.state != 'published' or one.notice or one.paper_state not in ('ready', 'none') %}本期还没定稿
+          {%- elif one.state != 'published' or one.paper_state not in ('ready', 'none') %}本期还没定稿
           {%- elif one.counts.paper or one.counts.github or one.counts.news %}查看本期内容
+          {%- elif one.notice %}查看本期说明
           {%- else %}没有特别值得看的
           {%- endif -%}
         </strong>

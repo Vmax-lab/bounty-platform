@@ -70,7 +70,7 @@ class Editor(WritingFixture):
         from bounty import daily_review
         daily.ingest(self.path,DAY,[paper(1)])
         self.editor.evidence = Mock()
-        self.model.side_effect = [completion([dict(id=1,grade='值得看',reason='有新证据。')]),
+        self.model.side_effect = [completion([dict(id=1,grade='值得看',reason='有新证据。',score=83)]),
                                   completion([dict(id=1,grade='必看',reason='有强对照。')]),completion(examined()),
                                   completion([answer(1,True)]),completion([answer(1,True)]),completion(review())]
         for model in ('gpt-6-luna','gpt-6.2-sol'):

@@ -93,17 +93,18 @@ class Funnel(TestCase):
             if phase=='compare':
                 for pos, row in enumerate(job['items'],1):
                     groups[row['id']] = (sizes[phase],pos)
-        self.assertEqual(sizes,{'screen':800,'compare':800})
-        self.assertEqual(self.db.execute("SELECT count(*) FROM daily_items WHERE stage='read'").fetchone()[0],200)
+        self.assertEqual(sizes,{'screen':800,'compare':120})
+        self.assertEqual(self.db.execute("SELECT count(*) FROM daily_items WHERE stage='read'").fetchone()[0],30)
         with self.db:
             self.db.execute("UPDATE daily_items SET stage='review' WHERE stage='read'")
             self.db.execute("UPDATE daily_issues SET final_window=1,paper_state='ready'")
         picked = [groups[r['id']] for r in self.reviews()]
         self.assertEqual(len(picked),24)
-        self.assertEqual(len(set(g for g,_ in picked[:20])),20)
-        self.assertEqual(max(i for _,i in picked),2)
+        self.assertEqual(len(set(g for g,_ in picked[:3])),3)
+        self.assertEqual(max(i for _,i in picked),8)
         self.assertEqual(self.db.execute("""SELECT count(*) FROM daily_items WHERE stage='rejected'
-            AND brief_state='rejected' AND json_extract(assessment,'$.reason')=?""",(CUT,)).fetchone()[0],776)
+            AND brief_state='rejected' AND json_extract(assessment,'$.reason')=?""",(CUT,)).fetchone()[0],96)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM daily_items WHERE stage='rejected'").fetchone()[0],776)
         with self.db:
             self.db.execute("UPDATE daily_items SET stage='rejected',brief_state='rejected' WHERE stage='review'")
         daily_run.publish_reviewed(None,DAY,at(9,20),at(),{'feed/paper/test':dict(state='ready')},False,False)

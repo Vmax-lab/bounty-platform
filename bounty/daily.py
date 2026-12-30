@@ -144,7 +144,7 @@ def ingest(path, day, items, *, legacy=False, connection=None):
                             prior['comment'] = info['comment']
                         if info['signals']:
                             prior['signals'] = info['signals']
-                        if old['kind']=='paper' and item.get('source')=='arXiv':
+                        if old['kind']=='paper' and item.get('source')=='arXiv' and not item.get('recent'):
                             prior['recent'] = False
                     db.execute('UPDATE daily_items SET meta=?,assessment=? WHERE id=?',
                                (encode(meta), encode(prior), old['id']))
@@ -188,7 +188,7 @@ def _summary(db, day=None):
             SELECT coalesce(nullif(title_zh,''),original_title) AS title,tags,kind FROM daily_items
             WHERE day=(SELECT day FROM edition) AND featured=1 AND brief_state='ready' AND stage IN ('legacy','selected')
             ORDER BY score DESC,review_order,id LIMIT 1
-        ) SELECT e.*,l.title,l.tags,l.kind,max(i.budget='issue' OR i.budget='key' AND i.brief_state='failed') paused,count(i.id) AS total,count(CASE WHEN i.brief_state='ready' THEN 1 END) completed,
+        ) SELECT e.*,l.title,l.tags,l.kind,max(i.budget IN ('issue','key') AND i.brief_state='failed') paused,count(i.id) AS total,count(CASE WHEN i.brief_state='ready' THEN 1 END) completed,
             count(CASE WHEN i.kind='paper' THEN 1 END) paper,count(CASE WHEN i.kind='github' THEN 1 END) github,
             count(CASE WHEN i.kind='news' THEN 1 END) news
             FROM edition e LEFT JOIN lead l ON 1 LEFT JOIN daily_items i ON i.day=e.day AND {VISIBLE} GROUP BY e.day""",
@@ -203,7 +203,7 @@ def teaser(db):
 
 
 def unfinished_notice(db, day):
-    held = db.execute("""SELECT count(*) FROM daily_items WHERE day=? AND brief_state IN ('queued','writing')
+    held = db.execute("""SELECT count(*) FROM daily_items WHERE day=? AND stage='edit' AND brief_state IN ('queued','writing')
                          AND json_extract(assessment,'$.hold') IS NOT NULL""", (day,)).fetchone()[0]
     return f'{held} 篇还没定稿' if held else ''
 

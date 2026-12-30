@@ -106,10 +106,10 @@ class Reuse(WritingFixture):
             db.execute("UPDATE daily_issues SET final_window=1")
         pool = self.editor.pool
         name, _, cap = pool.keys[0]
-        pool._reserve(name, cap, pool.models['standard'], writer.amount(2.80), DAY, False, '')
+        pool._reserve(name, cap, pool.models['standard'], writer.amount(3.55), DAY, False, '')
         self.model.return_value = completion(examined())
-        with self.assertRaisesRegex(writer.Budget, 'issue'):
-            self.editor.turn()
+        # A new review would spend the existing ballot and edit allowance.
+        self.assertEqual(self.editor.turn(),1)
         self.model.assert_not_called()
         self.assertEqual(pool.limits['issue'], writer.amount(4))
         self.model.side_effect = self.vote
@@ -117,7 +117,7 @@ class Reuse(WritingFixture):
         self.assertEqual(self.charges(), 2)
         with connect(self.path) as db:
             states = db.execute("SELECT stage,budget FROM daily_items ORDER BY id").fetchall()
-            self.assertEqual([tuple(r) for r in states], [('failed','issue'), ('edit','')])
+            self.assertEqual([tuple(r) for r in states], [('rejected',''), ('edit','')])
 
     def test_mismatched_project_evidence_and_bad_reason_do_not_hold_the_issue(self):
         self.stage(count=3)
@@ -306,7 +306,7 @@ class Reuse(WritingFixture):
         self.assertFalse(daily_work.renew(self.path, claim)['active'])
         self.assertEqual(daily_work.next_one(self.path)['items'][0]['id'], 2)
 
-    def test_metered_empty_edit_is_locatable_and_does_not_hold_the_edition(self):
+    def test_metered_empty_edit_is_locatable_and_does_not_hold_the_push(self):
         with connect(self.path, write=True) as db:
             db.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('daily_items',40)")
         self.stage('edit', count=2)
@@ -328,7 +328,7 @@ class Reuse(WritingFixture):
         self.assertIn('账目 1', log.getvalue())
         with connect(self.path) as db:
             report = daily.issue(db, DAY)
-            self.assertEqual(report['state'], 'published')
+            self.assertEqual(report['state'], 'partial')
             self.assertIn('1 篇还没定稿', report['notice'])
             for value in ('41', '账目', 'edit', '核对'):
                 self.assertNotIn(value, report['notice'])
@@ -481,7 +481,7 @@ class Reuse(WritingFixture):
 
     def test_paid_screen_without_usable_rows_does_not_start_a_new_attempt_on_replay(self):
         self.stage('screen')
-        self.model.return_value = completion([])
+        self.model.return_value = 503,dict(usage=dict(prompt_tokens=31,completion_tokens=0))
         def stop(route, data):
             if route == 'renew' and self.charges():
                 raise Interrupted
@@ -499,32 +499,33 @@ class Reuse(WritingFixture):
     def test_partial_screen_keeps_valid_decisions_and_never_buys_missing_rows_again(self):
         self.stage('screen', 36)
         def judged(n):
-            return dict(id=n, grade='值得看', reason='有对照实验。')
+            return dict(id=n, grade='值得看', reason='有对照实验。', score=80)
         # Bad row in the middle, duplicate ID and an omission. Only unresolved IDs go to round two.
         first = [judged(i) for i in range(1, 27)]
         first.insert(5,dict(judged(33),reason='no evidence'))
         first.append(judged(1))
-        self.model.side_effect = [completion(first), completion([judged(i) for i in range(27,31)])]
+        self.model.side_effect = [completion(first), completion([judged(i) for i in range(27,31)]),
+                                  completion([judged(27)])]
         self.interrupt_done()
-        self.assertEqual(self.charges(), 2)
-        self.assertEqual([d['id'] for d in json.loads(self.model.call_args.args[0]['messages'][1]['content'])],
-                         list(range(27,37)))
+        self.assertEqual(self.charges(), 3)
+        self.assertEqual([[d['id'] for d in json.loads(c.args[0]['messages'][1]['content'])]
+                          for c in self.model.call_args_list[1:]], [list(range(27,35)),[35,36]])
         self.reclaim()
         self.restart()
         with patch('sys.stderr', new_callable=io.StringIO) as log:
             self.assertEqual(self.editor.turn(), 30)
         self.assertIn('31,32,33,34,35,36', log.getvalue())
         with connect(self.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='compare'").fetchone()[0],30)
-            self.assertEqual(daily.unfinished_notice(db,DAY),'6 篇还没定稿')
-        self.assertIn('等人核对 screen 条目 31',daily_rehearsal.status(Path(self.path),DAY))
+            self.assertEqual(db.execute("SELECT count(*) FROM daily_items WHERE stage='compare'").fetchone()[0],36)
+            self.assertFalse(daily.unfinished_notice(db,DAY))
+        self.assertNotIn('等人核对',daily_rehearsal.status(Path(self.path),DAY))
         self.now += 3600
         group = daily_work.next_one(self.path)
         self.assertEqual(group['phase'],'compare')
-        self.assertEqual([r['id'] for r in group['items']],list(range(1,31)))
+        self.assertCountEqual([r['id'] for r in group['items']],range(1,37))
         self.assertIsNone(daily_work.next_one(self.path))
-        self.assertEqual(self.charges(), 2)
-        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(self.charges(), 3)
+        self.assertEqual(self.model.call_count, 3)
 
     def test_partial_comparison_does_not_invent_a_grade_or_hold_other_rows(self):
         self.stage('compare', 3)
@@ -533,15 +534,15 @@ class Reuse(WritingFixture):
             self.assertEqual(self.editor.turn(),2)
         with connect(self.path) as db:
             rows = db.execute('SELECT stage FROM daily_items ORDER BY id')
-            self.assertEqual([r[0] for r in rows],['read','compare','read'])
-        self.assertIn('等人核对 compare 条目 2',daily_rehearsal.status(Path(self.path),DAY))
+            self.assertEqual([r[0] for r in rows],['read','rejected','read'])
+        self.assertNotIn('等人核对 compare 条目 2',daily_rehearsal.status(Path(self.path),DAY))
         self.now += 86400
         self.assertIsNone(self.editor.turn())
         self.assertEqual(self.charges(),2)
 
     def test_new_arrivals_and_extra_signals_do_not_rebill_a_lost_screen(self):
         self.stage('screen',2)
-        one = dict(id=1,grade='值得看',reason='实测对照。')
+        one = dict(id=1,grade='值得看',reason='实测对照。',score=80)
         self.model.side_effect = [completion([one]),completion([one])]
         self.interrupt_done()
         self.assertEqual(self.charges(),2)
@@ -559,15 +560,15 @@ class Reuse(WritingFixture):
         self.assertEqual([r['id'] for r in fresh['items']],[3])
         with connect(self.path) as db:
             states = db.execute('SELECT stage,assessment FROM daily_items ORDER BY id').fetchall()
-        self.assertEqual([r[0] for r in states],['compare','screen','screen'])
+        self.assertEqual([r[0] for r in states],['compare','compare','screen'])
         self.assertEqual(json.loads(states[0][1])['hf_upvotes'],18)
         self.assertNotIn('comparison_batch',json.loads(states[0][1]))
         self.assertNotIn('batch_hints',json.loads(states[0][1]))
 
     def test_metered_empty_correction_parks_only_unresolved_item_even_on_redelivery(self):
         self.stage('screen',2)
-        one = dict(id=1,grade='值得看',reason='实测对照。')
-        self.model.side_effect = [completion([one]),completion([])]
+        one = dict(id=1,grade='值得看',reason='实测对照。',score=80)
+        self.model.side_effect = [completion([one]),(503,dict(usage=dict(prompt_tokens=31,completion_tokens=0)))]
         with patch('sys.stderr',new_callable=io.StringIO) as log:
             self.interrupt_done()
         self.assertIn('screen 条目 2 已暂停',log.getvalue())
@@ -963,7 +964,7 @@ class Reuse(WritingFixture):
 
     def test_all_review_stages_reuse_verified_results_after_lost_delivery(self):
         self.stage('screen')
-        for step, reply in enumerate(([dict(id=1, grade='值得看', reason='有强基线。')],
+        for step, reply in enumerate(([dict(id=1, grade='值得看', reason='有强基线。', score=81)],
                                       [dict(id=1, grade='必看', reason='有新数据。')], examined(), review()), 1):
             with self.subTest(step=step):
                 if step in (3,4):

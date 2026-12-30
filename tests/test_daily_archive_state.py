@@ -31,7 +31,7 @@ class DailyArchiveState(unittest.TestCase):
 
     def test_progress_is_reader_facing(self):
         for state, papers, status in [('waiting', 'waiting', '等论文公告'), ('writing', 'ready', '审稿'),
-                                      ('partial', 'failed', '暂时读不到'), ('published', 'ready', '还没定稿')]:
+                                      ('partial', 'failed', '暂时读不到'), ('published', 'ready', '查看本期说明')]:
             with self.subTest(state=state):
                 page = self.archive(state, papers, '内部核对记录')
                 self.assertIn(status, page)
