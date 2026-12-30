@@ -245,10 +245,10 @@ class Edition(Desk):
         daily_run.publish_reviewed(None, DAY, at, at, {'feed/news/test': dict(state='ready')}, True, False)
         return daily_run._bulletin(self.db, DAY, 'https://example.org')['markdown']['text']
 
-    def test_budget_only_is_not_a_failed_source_or_a_rejection(self):
+    def test_admitted_budget_only_is_not_a_failed_source_or_a_rejection(self):
         for scope in ('issue','key'):
             with self.subTest(scope=scope), self.db:
-                self.db.execute("UPDATE daily_items SET stage='failed',brief_state='failed',budget=?", (scope,))
+                self.db.execute("UPDATE daily_items SET stage='failed',brief_state='failed',grade='值得看',budget=?", (scope,))
                 text = self.publish()
                 issue = daily.issue(self.db, DAY)
                 self.assertEqual(issue['state'], 'partial')
@@ -264,7 +264,7 @@ class Edition(Desk):
         with self.db:
             daily.ingest(None, DAY, [dict(kind='paper', title='Other', source='arXiv',
                                          url='https://arxiv.org/abs/2612.00002')], connection=self.db)
-            self.db.execute("UPDATE daily_items SET stage='failed',brief_state='failed'")
+            self.db.execute("UPDATE daily_items SET stage='failed',brief_state='failed',grade='值得看'")
             self.db.execute("UPDATE daily_items SET budget='issue' WHERE id=1")
         text = self.publish()
         issue = daily.issue(self.db, DAY)
@@ -280,7 +280,7 @@ class Edition(Desk):
         self.assertNotIn('今天没有特别值得看的', text)
         self.assertEqual(daily.issue(self.db, DAY)['state'], 'partial')
         with self.db:
-            self.db.execute("UPDATE daily_items SET stage='failed',brief_state='failed'")
+            self.db.execute("UPDATE daily_items SET stage='failed',brief_state='failed',grade='值得看'")
             self.db.execute("UPDATE daily_issues SET push='sent'")
         text = self.publish()
         self.assertIn('未取得', text)
@@ -291,7 +291,7 @@ class Edition(Desk):
     def test_historical_published_flag_cannot_override_visible_work_in_progress(self):
         with self.db:
             self.db.execute("UPDATE daily_issues SET state='published',paper_state='none'")
-            self.db.execute("UPDATE daily_items SET stage='failed',brief_state='failed'")
+            self.db.execute("UPDATE daily_items SET stage='failed',brief_state='failed',grade='值得看'")
         text = self.publish()
         self.assertNotIn('没有特别值得看的', text)
         self.assertIn('未取得', text)
@@ -308,7 +308,7 @@ class Edition(Desk):
         self.assertIn('已完成', text)
         self.assertNotIn('没有特别值得看的', text)
         issue = daily.issue(self.db, DAY)
-        self.assertEqual((issue['state'], issue['completed'], issue['notice']), ('published', 1, '1 篇还没定稿。'))
+        self.assertEqual((issue['state'], issue['completed'], issue['notice']), ('partial', 1, '1 篇还没定稿。'))
 
     def test_held_empty_page_stays_partial_until_a_real_decision(self):
         with self.db:

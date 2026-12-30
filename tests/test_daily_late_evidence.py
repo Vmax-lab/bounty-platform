@@ -42,7 +42,7 @@ class LateEvidence(WritingFixture):
 
     def held(self):
         with connect(self.path) as db:
-            return daily.unfinished_notice(db,DAY)
+            return db.execute("SELECT count(*) FROM daily_items WHERE json_extract(assessment,'$.hold') IS NOT NULL").fetchone()[0]
 
     def metered_error(self, phase):
         self.stage(phase)
@@ -89,7 +89,7 @@ class LateEvidence(WritingFixture):
         self.stage('review')
         daily.ingest(self.path,'2026-12-26',[dict(paper(),hf_upvotes=42)])
         newer = daily_work.next_one(self.path)
-        self.assertEqual(send(self.path,newer,[dict(id=2,grade='一般',reason='改进有限。')]),[2])
+        self.assertEqual(send(self.path,newer,[dict(id=2,grade='一般',reason='改进有限。',score=58)]),[2])
         self.model.return_value = 503,dict(usage=dict(prompt_tokens=1250,completion_tokens=700))
         self.assertEqual(self.editor.turn(),0)
         self.assertTrue(self.held())

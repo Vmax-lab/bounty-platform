@@ -91,6 +91,9 @@ class Sources(Fixture):
         self.assertEqual([r.args[1] for r in read.call_args_list],
                          ['/repos/sample/released/readme','/repos/sample/released/contents'])
         job = daily_work.next_one(self.path)
+        self.assertEqual(job['phase'],'screen')
+        send(self.path,job,review.compare(job))
+        job = daily_work.next_one(self.path)
         self.assertEqual(job['phase'],'compare')
         self.assertEqual(job['items'][0]['files'],['src/'])
         send(self.path,job,review.compare(job,'一般'))

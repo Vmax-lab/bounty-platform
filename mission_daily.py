@@ -217,11 +217,13 @@ class Editor(Writer):
             if reply.get('active') is not True:
                 raise LostLease()
             pending = reply.get('pending',0)
-            if phase in ('screen','compare','review'):
-                return self.pool.finish_room(pending)
-            if phase=='edit' and pending:
-                return self.pool.finish_room(pending, voting=False)-self.pool.finish_room(1, voting=False)//2
-            return 0
+            if not pending:
+                return 0
+            room = self.pool.finish_room(pending, voting=reply['voting'])
+            if phase=='edit':
+                # This request spends one of the current draft's two allowances.
+                room -= self.pool.finish_room(1, voting=0)//2
+            return room
 
         policies = [daily_digest.POLICY, mission_daily_vote.POLICY]
         if phase == 'detail':
@@ -342,9 +344,6 @@ class Editor(Writer):
         folder = self.drafts / f"{day}-{phase}-{first['id']}-{job['turn']}-{time.time_ns()}"
         done, failed, stopped = [], False, ''
         full_cap = self.pool.limits['issue']
-        # A smaller issue cap does not make the final votes or first edits cheaper.
-        if phase in ('screen','compare','review'):
-            budget['early_room'] = min(full_cap//3,amount(1.20))
         try:
             if phase=='pdf':
                 done = [mission_daily_pdf.read(first)]
@@ -371,8 +370,8 @@ class Editor(Writer):
         accepted = self.exchange('done',dict(lease,items=done))['accepted'] if done else []
         incomplete = [str(item['id']) for item in done if item.get('missing_decision')]
         if incomplete and phase in ('screen','compare'):
-            print(f'早报 {day} {phase} 条目 {",".join(incomplete)} 两次未取得有效判断，请核对原回包。',
-                  file=sys.stderr, flush=True)
+            action = '转入标准比较候选' if phase == 'screen' else '本期未入选'
+            print(f'早报 {day} {phase} 条目 {",".join(incomplete)} 未能判断，{action}。', file=sys.stderr, flush=True)
         if pending:
             release = dict(lease,ids=pending,transient=failed)
             if stopped:

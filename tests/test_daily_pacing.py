@@ -102,7 +102,7 @@ class Pacing(TestCase):
         self.assertEqual(tuple(waiting), (5, 5, 0))
         with self.db:
             job = daily_review.lease(self.db, self.now, 600)
-        self.assertEqual((job['phase'], job['items'][0]['kind'], len(job['items'])), ('compare', 'github', 27))
+        self.assertEqual((job['phase'], job['items'][0]['kind'], len(job['items'])), ('screen', 'github', 27))
 
     @patch.dict(daily_review.daily_digest.POLICY, projects=108)
     def test_repositories_progress_across_windows_without_repeating_a_readme(self):
@@ -128,7 +128,7 @@ class Pacing(TestCase):
                 self.assertEqual(row[1], 0)
                 self.assertGreater(row[2], self.now)
                 self.now = row[2]
-        self.assertEqual(self.db.execute("""SELECT count(*) FROM daily_items WHERE stage='compare'
+        self.assertEqual(self.db.execute("""SELECT count(*) FROM daily_items WHERE stage='screen'
                                           AND material='full' AND body LIKE '%src/%'""").fetchone()[0], 108)
         self.assertCountEqual([path for _, path in calls],
                               [f'/repos/example/demo{i}/{part}' for i in range(108) for part in ('readme', 'contents')])

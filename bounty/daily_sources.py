@@ -180,8 +180,10 @@ def announcements(raw, category, day, skip):
     page.close()
     if not page.day:
         raise ValueError('missing arXiv announcement date')
-    if page.day != day:
+    if page.day < day:
         return None, 0
+    if page.day > day:
+        raise ValueError('future arXiv announcement date')
     count = re.search(r'Total of\s+([\d,]+)\s+entr(?:y|ies)', html, re.I)
     total = int(count[1].replace(',', '')) if count else None
     if not page.count and (skip or total or 'No updates today' not in html):

@@ -408,7 +408,7 @@ class Publication(Fixture):
                 payload = [dict(id=row['id'],manuscript=item)]
             else:
                 self.assertIn(job['phase'],('compare','screen'))
-                payload = [dict(id=r['id'],grade='值得看',reason='直接证据。') for r in job['items']]
+                payload = [dict(id=r['id'],grade='值得看',reason='直接证据。',score=81) for r in job['items']]
             self.assertEqual(send(self.path,job,payload),[r['id'] for r in payload])
         self.fail('review queue never drained')
 
@@ -712,13 +712,15 @@ class Publication(Fixture):
         self.assertEqual(self.state()['paper_state'], 'none')
 
     def test_retrying_the_only_failed_brief_selects_the_finished_paper(self):
+        from tests.test_daily_review import examined
         self.collect()
         with connect(self.path, write=True) as db:
-            db.execute("UPDATE daily_items SET brief_state='failed'")
+            db.execute("UPDATE daily_items SET stage='failed',brief_state='failed',grade='值得看',body=?,assessment=?",
+                       (QUOTE,daily.encode(examined())))
         self.collect()
         self.assertEqual(self.post('/daily/item/1/detail').status_code,404)
         with connect(self.path,write=True) as db:
-            db.execute("UPDATE daily_items SET brief_state='queued'")
+            db.execute("UPDATE daily_items SET stage='edit',brief_state='queued'")
         self.submit_all()
         self.collect()
         self.assertTrue(self.card(1)['featured'])

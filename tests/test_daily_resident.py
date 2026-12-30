@@ -38,7 +38,7 @@ else:
             os._exit(12)
         if mode=='term':
             os.kill(os.getpid(),signal.SIGTERM)
-        result = dict(items=[dict(id=1,grade='一般',reason='改进有限。')])
+        result = dict(items=[dict(id=1,grade='一般',reason='改进有限。',score=58)])
         choice = dict(finish_reason='stop',message=dict(content=json.dumps(result)))
         return 200,{},dict(choices=[choice],usage=dict(prompt_tokens=500,completion_tokens=100))
     w.Editor = lambda profile,gate: editor(profile,transport,model,gate)
@@ -143,7 +143,7 @@ class Resident(WritingFixture):
                     stop.set()
             return self.transport(*args)
         self.editor.request = transport
-        self.model.side_effect = [completion([dict(id=n,grade='一般',reason='改进有限。')]) for n in [1,2]]
+        self.model.side_effect = [completion([dict(id=n,grade='一般',reason='改进有限。',score=58)]) for n in [1,2]]
         with patch.object(writer,'Editor',return_value=self.editor),patch.object(stop,'wait') as wait, \
                 patch('mission_daily_pool.day',side_effect=lambda:now[0]):
             writer.serve(self.profile,writer.Gate(),stop)

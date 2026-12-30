@@ -188,7 +188,7 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
         _, kind, name = key.split('/', 2)
         if kind == 'paper' and at < anchor - timedelta(minutes=2):
             continue
-        if (kind == 'paper' and name != 'cs.RO' and feeds['feed/paper/cs.RO']['state'] == 'waiting'
+        if (kind == 'paper' and name != 'cs.RO' and feeds.get('feed/paper/cs.RO',{}).get('state') == 'waiting'
                 and at < anchor + timedelta(minutes=2)):
             continue
         day, skip = feed['day'], feed.get('skip', 0)
@@ -216,7 +216,21 @@ def _collect(path, collector, at, anchor, feeds, *, rehearsal=False):
                 del feed['hf_pending']
             else:
                 rows = collector.headlines(name, at)
-            if rows:
+            if rows and kind=='paper' and not rehearsal:
+                with connect(path, write=True) as db:
+                    closed = db.execute("SELECT 1 FROM daily_issues WHERE day=? AND state='published'",(day,)).fetchone()
+                    if closed or feed.get('late') or (at.hour >= 12 and not feed.get('skip')):
+                        # Do not split an already open listing at noon. A new one belongs to tomorrow.
+                        feed['late'] = True
+                        tomorrow = at + timedelta(days=1)
+                        start = opening(tomorrow,{}) or tomorrow.replace(hour=9,minute=0,second=0,microsecond=0)
+                        ids = daily.ingest(None,tomorrow.date().isoformat(),
+                                           [dict(r,recent=True) for r in rows],connection=db)
+                        due = int((start-timedelta(minutes=45)).timestamp())
+                        db.executemany('UPDATE daily_items SET due=? WHERE id=?', [(due,n) for n in ids])
+                    else:
+                        daily.ingest(None, day, rows, connection=db)
+            elif rows:
                 daily.ingest(path, day, rows)
             state = 'waiting' if rows is None else 'paging' if skip else 'ready'
             feed['skip'] = skip
@@ -319,28 +333,87 @@ def publish(path, at, feeds, notify):
                        (at.isoformat(timespec='seconds'), 'queued' if notify else 'off', day))
 
 
+def _publication(feeds, at, trial, new_papers):
+    """An older, dated listing is positive evidence of a wait, unlike a failed read."""
+    noon = not trial and at.hour >= 12
+    papers = {k.split('/',2)[2]:f['state'] for k,f in feeds.items()
+              if k.startswith('feed/paper/') and not f.get('late')}
+    waiting = 'waiting' in papers.values()
+    failed = [name for name,state in papers.items() if state=='failed']
+    notes = []
+    if waiting and not noon:
+        notes.append('还在等部分分类的公告。' if 'ready' in papers.values() else 'arXiv 今天还没有发布新公告。')
+    elif waiting and noon and not new_papers:
+        notes.append('arXiv 今天没有发布新公告。')
+    if failed:
+        notes.append('、'.join(failed)+' 暂时读不到。')
+    if any(s in ('new','paging') for s in papers.values()) or (waiting and not noon):
+        state = 'waiting'
+    elif failed and len(failed)==len(papers):
+        state = 'failed'
+    else:
+        state = 'ready' if papers and new_papers else 'none'
+    # At noon one unavailable blog or search cannot keep a whole edition
+    # open. A specifically pending HF date still needs its official reply.
+    pending = set()
+    for key, feed in feeds.items():
+        if key.startswith('feed/paper/') or feed['state']=='ready':
+            continue
+        if noon and key not in RECENT_PAPER_FEEDS and feed['state']=='failed':
+            prefix = key.rsplit('/',1)[0]+'/'
+            if any(k.startswith(prefix) and f['state']=='ready' for k,f in feeds.items()):
+                continue
+        pending.add(key)
+    if pending & RECENT_PAPER_FEEDS:
+        notes.append('近期论文还在收集。')
+    if pending - RECENT_PAPER_FEEDS:
+        notes.append('部分项目或资讯来源还在收集。')
+    return state, not pending and state in ('ready','none'), notes
+
+
+def close_old(path, at, day=None, *, apply=True):
+    """Close one past, public edition without touching its articles, accounting or push receipts."""
+    today, now = at.date().isoformat(), int(at.timestamp())
+    if day is not None and (not daily.valid_day(day) or day>=today):
+        raise ValueError('只能收尾已经过去的正式期次。')
+    query = """SELECT day FROM daily_issues d WHERE day<? AND (? IS NULL OR day=?)
+        AND curated=1 AND rehearsal=0 AND state='partial' AND published_at IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM daily_items WHERE day=d.day AND brief_state='writing'
+            AND due>? AND json_extract(assessment,'$.hold') IS NULL) ORDER BY day LIMIT 1"""
+    args = (today,day,day,now)
+    with connect(path) as db:
+        if not db.execute(query,args).fetchone():
+            return ''
+    with connect(path, write=apply) as db:
+        issue = db.execute(query,args).fetchone()
+        if not issue:
+            return ''
+        date = issue['day']
+        stats = daily_review.stats(db,date)
+        if apply:
+            daily_review.settle_candidates(db,date)
+            db.execute("""UPDATE daily_items SET stage='failed',brief_state='failed',due=0,
+                          assessment=CASE WHEN json_extract(assessment,'$.hold') IS NOT NULL
+                            THEN json_set(assessment,'$.held_stage',stage) ELSE assessment END
+                          WHERE day=? AND stage='edit'""",(date,))
+            db.execute("""UPDATE daily_issues SET state='published',selected=1,notice='',
+                paper_state=CASE WHEN paper_state='waiting' THEN 'none' ELSE paper_state END,
+                push=CASE WHEN push IN ('waiting','queued') THEN 'off' ELSE push END WHERE day=?""",(date,))
+        return (f"{date} {'已收尾' if apply else '预览'}，保留 {stats['accepted'] or 0} 篇简读，"
+                f"已入选未写完 {(stats['failed'] or 0)+(stats['editing'] or 0)} 篇，不补发。")
+
+
 def publish_reviewed(path, day, at, start, feeds, notify, trial):
     """Real feeds publish admitted items only. Late evidence may update a page, never re-arm the push."""
-    papers = [f['state'] for k,f in feeds.items() if k.startswith('feed/paper/')]
     checked = all(f['state']!='new' for f in feeds.values())
-    complete_sources = all(f['state']=='ready' for f in feeds.values())
     with connect(path) as db:
         row = db.execute('SELECT * FROM daily_issues WHERE day=?',(day,)).fetchone()
         if row and row['state']=='published':
             return
-        stats = db.execute("""SELECT count(*) n,sum(stage='selected') accepted,
-            sum(brief_state IN ('queued','writing') AND json_extract(assessment,'$.hold') IS NULL) pending,
-            sum(brief_state IN ('queued','writing') AND json_extract(assessment,'$.hold') IS NOT NULL) held,
-            sum(brief_state='failed') failed,
-            sum(budget IN ('issue','key') AND brief_state='failed') stopped,
-            sum(kind='paper' AND NOT coalesce(json_extract(assessment,'$.recent'),0)) new_papers
-            FROM daily_items WHERE day=?""",(day,)).fetchone()
-    if all(s=='ready' for s in papers):
-        paper_state = 'ready' if papers and stats['new_papers'] else 'none'
-    else:
-        paper_state = 'failed' if 'failed' in papers else 'waiting'
+        stats = daily_review.stats(db, day)
+    paper_state, complete_sources, notes = _publication(feeds, at, trial, stats['new_papers'])
     early = row and bool(row['published_at'])
-    done = complete_sources and not stats['pending'] and not stats['failed']
+    done = complete_sources and daily_review.finished(stats)
     # No arXiv release on weekends. If a confirmed empty listing arrived in summer, wait for 09:00.
     cutoff = start+timedelta(minutes=40) if paper_state!='none' else at.replace(hour=9,minute=0,second=0,microsecond=0)
     ready = done and (at>=start if paper_state!='none' else at>=cutoff)
@@ -349,23 +422,10 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
         # A daytime rehearsal has no deadline. Never publish a partial intake just because it is past 09:00.
         grouped_trial = checked and all(f['state']!='paging' for f in feeds.values())
         send = not early and grouped_trial and not stats['pending']
-    # Held work never delays a scheduled push. An empty page must not look like a final rejection.
-    if stats['held'] and not stats['accepted']:
-        done = False
-    notes = []
-    if paper_state=='waiting':
-        notes.append('还在等今天的论文公告。')
-    if paper_state=='failed':
-        notes.append('部分论文来源暂时读不到，正在重试。')
-    pending = {k for k,f in feeds.items() if f['state']!='ready' and not k.startswith('feed/paper/')}
-    if pending & RECENT_PAPER_FEEDS:
-        notes.append('近期论文还在收集。')
-    if pending - RECENT_PAPER_FEEDS:
-        notes.append('部分项目或资讯来源还在收集。')
     if stats['stopped']:
         notes.append('本期写作额度不足，已保留完成的简读。' if stats['accepted'] else '本期写作额度不足。')
     if stats['pending']:
-        notes.append('部分简读还在审稿。')
+        notes.append(daily_review.IN_PROGRESS)
     if stats['failed'] and stats['failed'] > stats['stopped']:
         notes.append('部分原文未取得或简读未通过核对。')
     state = ('published' if done else 'partial') if early or send else 'writing' if stats['n'] else 'waiting'
@@ -381,6 +441,11 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
         return
     with connect(path,write=True) as db:
         db.execute('INSERT OR IGNORE INTO daily_issues(day,curated,rehearsal) VALUES(?,1,?)',(day,bool(trial)))
+        # A just-delivered brief can bring a new repository into this edition.
+        if state == 'published':
+            if not daily_review.finished(daily_review.stats(db,day)):
+                return
+            daily_review.settle_candidates(db, day)
         db.execute("""UPDATE daily_issues SET state=?,paper_state=?,notice=?,sources_ready=?,final_window=?,selected=?
                       WHERE day=? AND state<>'published'""",(*values,done,day))
         if send:
@@ -402,6 +467,8 @@ def step(path, collector, config, channel, at=None):
     else:
         anchor = opening(at,config)
         start = anchor or at.replace(hour=9,minute=0,second=0,microsecond=0)
+    if not trial and close_old(path,at):
+        return True
     if at < start-timedelta(minutes=45):
         return daily_work.prepare_one(path,collector.read) or daily_review.prepare(path,collector)
     feeds = _sources(path,day,anchor is None)
@@ -455,10 +522,8 @@ def _bulletin(db, day, origin):
         notes.append('论文还在补')
     if not rows:
         # Recheck the private queue at delivery. A zero visible count says nothing about review.
-        pending, failed, stopped = db.execute("""SELECT
-            sum(brief_state IN ('queued','writing') AND json_extract(assessment,'$.hold') IS NULL),
-            sum(brief_state='failed'),sum(brief_state='failed' AND budget IN ('issue','key'))
-            FROM daily_items WHERE day=?""", (day,)).fetchone()
+        stats = daily_review.stats(db,day)
+        pending, failed, stopped = stats['pending'], stats['failed'], stats['stopped']
         held = daily.unfinished_notice(db, day)
         if pending:
             notes.append('部分简读还在审稿')
@@ -495,7 +560,7 @@ def deliver(channel):
                     (state='published' OR EXISTS (
                         SELECT 1 FROM daily_items i WHERE i.day=daily_issues.day AND
                         ((i.stage='selected' AND i.brief_state='ready') OR
-                         (i.brief_state IN ('queued','writing') AND json_extract(i.assessment,'$.hold') IS NOT NULL))
+                         (i.stage='edit' AND i.brief_state IN ('queued','writing') AND json_extract(i.assessment,'$.hold') IS NOT NULL))
                     ))))"""
     with connect(channel.path) as db:
         if not db.execute(wanted, (day, now)).fetchone():

@@ -13,7 +13,7 @@ from tests.test_daily_writer import WritingFixture, completion
 
 
 def decision(n):
-    return dict(id=n, grade='必看', reason='贡献明确。')
+    return dict(id=n, grade='必看', reason='贡献明确。',score=94)
 
 
 class ComparisonBudget(WritingFixture):
@@ -61,17 +61,19 @@ class ComparisonBudget(WritingFixture):
 
     def test_compare_only_missing_project_hits_issue_limit(self):
         self.projects()
-        self.spend(issue=2.70)
+        self.spend(issue=3.90)
         self.assertEqual(self.editor.turn(),1)
         self.assertEqual(self.states(),[('review',''),('failed','issue')])
         self.assertEqual(self.actions.count('/api/v1/daily/done'),1)
         self.assertNotIn('/api/v1/daily/release',self.actions)
         self.model.assert_called_once()
-        self.assertEqual(self.editor.pool._bucket('issue',DAY)[0],amount(2.7095))
+        self.assertEqual(self.editor.pool._bucket('issue',DAY)[0],amount(3.9095))
 
     def test_screen_reclaim_next_day_keeps_issue_cap_and_late_arrival_separate(self):
         daily.ingest(self.path,DAY,[paper(1),paper(2)])
-        self.spend(issue=2.795)
+        # A nearly full first response fits. Even the smaller fast correction does not.
+        self.model.return_value[1]['usage'].update(prompt_tokens=3550,completion_tokens=7550)
+        self.spend(issue=3.9953)
         self.interrupt_and_reclaim()
         daily.ingest(self.path,DAY,[paper(3)])
         with patch('mission_daily_pool.day',return_value='2026-12-26'):
@@ -84,7 +86,8 @@ class ComparisonBudget(WritingFixture):
     def test_screen_day_limit_preserves_both_grades_and_only_flags_unresolved_ids(self):
         daily.ingest(self.path,DAY,[paper(n) for n in range(1,5)])
         self.model.return_value = completion([dict(decision(2),grade='不上'),decision(1),dict(decision(3),reason='')])
-        self.spend(channel=4,previous=5.995)
+        self.model.return_value[1]['usage'].update(prompt_tokens=3550,completion_tokens=7550)
+        self.spend(channel=4,previous=5.9953)
         self.assertEqual(self.editor.turn(),2)
         self.assertEqual(self.states(),[('compare',''),('rejected',''),('failed','key'),('failed','key')])
         with connect(self.path) as db:
@@ -106,7 +109,7 @@ class ComparisonBudget(WritingFixture):
 
     def test_budget_without_a_valid_first_pass_keeps_whole_lease_release(self):
         self.projects()
-        self.spend(issue=2.70)
+        self.spend(issue=3.90)
         self.model.return_value = completion([decision(99)])
         with self.assertRaisesRegex(Budget,'issue'):
             self.editor.turn()
@@ -116,8 +119,8 @@ class ComparisonBudget(WritingFixture):
 
     def test_offline_compare_still_requires_a_complete_answer(self):
         self.projects()
-        self.editor.pool.limits['issue'] = amount(2.8)
-        self.spend(issue=2.70)
+        self.editor.pool.limits['issue'] = amount(4)
+        self.spend(issue=3.90)
         job = daily_work.next_one(self.path)
         with self.assertRaisesRegex(Budget,'issue'):
             compare(self.editor.pool,job['items'],dict(issue=DAY),self.root/'standalone',daily_digest.POLICY)
@@ -125,7 +128,7 @@ class ComparisonBudget(WritingFixture):
 
     def test_lost_lease_during_correction_never_submits_old_results(self):
         self.projects()
-        self.spend(issue=2.70)
+        self.spend(issue=3.90)
         def expire(body):
             self.now += 601
             return completion([decision(1)])
@@ -154,10 +157,11 @@ class ComparisonBudget(WritingFixture):
                 self.assertEqual(self.states(),[('screen','')]*4)
         self.assertEqual(finish([decision(1),short]).json['data']['accepted'],[1])
         self.assertEqual(finish([decision(1),short]).json['data']['accepted'],[])
-        # A legacy receipt still reports an unresolved comparison for reconciliation.
+        # An omitted fast judgement joins the shortlist, without a reader warning.
         self.assertEqual(finish([decision(3),dict(id=4,missing_decision=True)]).json['data']['accepted'],[3])
         with connect(self.path) as db:
-            self.assertEqual(daily.unfinished_notice(db,DAY),'1 篇还没定稿')
+            self.assertFalse(daily.unfinished_notice(db,DAY))
+            self.assertEqual(db.execute("SELECT stage FROM daily_items WHERE id=4").fetchone()[0],'compare')
 
     def test_old_turn_cannot_close_a_reclaimed_comparison(self):
         self.projects()
@@ -175,11 +179,11 @@ class ComparisonBudget(WritingFixture):
 
     def test_paid_missing_correction_stays_on_hold_when_reclaimed_with_no_budget(self):
         self.projects()
-        self.model.side_effect = [completion([decision(1)]),completion([])]
+        self.model.side_effect = [completion([decision(1)]),(503,dict(usage=dict(prompt_tokens=31,completion_tokens=0)))]
         self.interrupt_and_reclaim()
-        self.spend(issue=2.79)
+        self.spend(issue=3.99)
         self.assertEqual(self.editor.turn(),1)
         self.assertEqual(self.model.call_count,2)
         self.assertEqual(self.states(),[('review',''),('compare','')])
         with connect(self.path) as db:
-            self.assertEqual(daily.unfinished_notice(db,DAY),'1 篇还没定稿')
+            self.assertFalse(daily.unfinished_notice(db,DAY))

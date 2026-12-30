@@ -128,7 +128,12 @@ def usable_result(reply, search, body):
             return False
         from mission_daily_schema import complete
         draft = json.loads(message['content'])
-        schema = body.get('response_format', {}).get('json_schema', {}).get('schema')
+        spec = body.get('response_format', {}).get('json_schema', {})
+        if spec.get('name') in ('screen','compare'):
+            # A saved list, including an empty one, has a known complement.
+            # Validate individual votes in compare() so one bad ID cannot park a whole batch.
+            return isinstance(draft,dict) and isinstance(draft.get('items'),list)
+        schema = spec.get('schema')
         return isinstance(draft, dict) and bool(draft) and (not schema or complete(draft, schema))
     except (ValueError, TypeError, IndexError, KeyError, AttributeError, RecursionError):
         return False
@@ -268,17 +273,18 @@ class Pool:
         size = len(encode(dict(draft,model=model,store=False))) + 1536
         return price(self.rates,model,size,0,output,1)
 
-    def finish_room(self, pending, voting=True):
+    def finish_room(self, pending, voting=None):
         """Price a grounded draft and its correction, plus up to three full ballots."""
         if not pending:
             return 0
         model = self.models['standard']
         drafts = 2*pending*price(self.rates,model,EDIT_INPUT,0,EDIT_OUTPUT,0)
         # The ballot contains bounded title, reasons and quotes, never article text.
-        votes = 3*price(self.rates,model,8192+5120*pending,0,1200+175*pending,0) if voting else 0
+        voting = pending if voting is None else voting
+        votes = 3*price(self.rates,model,8192+5120*voting,0,1200+175*voting,0) if voting else 0
         return drafts+votes
 
-    def _reserve(self, name, cap, model, cost, issue, demand, paper, step='', minimum=0, keep=0, early_room=0):
+    def _reserve(self, name, cap, model, cost, issue, demand, paper, step='', minimum=0, keep=0):
         # A crash leaves the full reservation charged, never an unaccounted request.
         with self.db as db:
             db.execute('BEGIN IMMEDIATE')
@@ -289,7 +295,7 @@ class Pool:
             buckets = {'issue': '' if demand else issue, 'demand': today if demand else '', 'paper': paper}
             self.check_step(step)
             for available, scope in self._balances(today,buckets):
-                if max(cost,minimum)+(early_room if scope=='issue' else 0) > available:
+                if max(cost,minimum) > available:
                     raise Budget(scope)
                 if cost+keep > available:
                     raise NoRoom(scope)
@@ -339,8 +345,7 @@ class Pool:
         self.bill.append(dict(model=model, estimated=not usage, usd=cost/NANO,
                               **dict(zip(('input','cached','output','searches'), usage or (None,)*4))))
 
-    def call(self, tier, payload, *, issue, demand=False, paper='', before_charge=None, step='', draft_prefix=None,
-             early_room=0):
+    def call(self, tier, payload, *, issue, demand=False, paper='', before_charge=None, step='', draft_prefix=None):
         if not issue:
             raise ValueError()
         model = self.models[tier]
@@ -374,7 +379,7 @@ class Pool:
                 if maximum<=EDIT_INPUT and Path(step).name.startswith('edit-'):
                     # Spend the reserved compact draft even if older work predates the allowance.
                     keep = 0
-                hold = self._reserve(name, cap, model, cost, issue, demand, paper, step, minimum, keep or 0, early_room)
+                hold = self._reserve(name, cap, model, cost, issue, demand, paper, step, minimum, keep or 0)
                 if not hold:
                     exhausted = True
                     break

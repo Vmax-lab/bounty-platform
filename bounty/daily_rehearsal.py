@@ -1,12 +1,13 @@
-"""Local operations for the explicitly marked pre-launch edition. No sender or web endpoint."""
+"""Local daily status, old issue closure and rehearsal tools. No sender or web endpoint."""
 import argparse
 from contextlib import closing
+from datetime import datetime
 import os
 from pathlib import Path
 import sqlite3
 
 from . import daily
-from .daily_run import _bulletin
+from .daily_run import _bulletin, close_old
 from .db import connect
 
 
@@ -27,9 +28,10 @@ def status(path, day):
                                 AND library_state<>'' GROUP BY library_state ORDER BY library_state""",(day,))
         feeds = db.execute("""SELECT json_extract(value,'$.state'),count(*) FROM daily_sources
                               WHERE name LIKE 'feed/%' AND json_extract(value,'$.day')=? GROUP BY 1 ORDER BY 1""",(day,))
-        held = db.execute("""SELECT id,CASE WHEN detail_state IN ('queued','writing') THEN 'detail' ELSE stage END
+        held = db.execute("""SELECT id,CASE WHEN detail_state IN ('queued','writing') THEN 'detail'
+                             ELSE coalesce(json_extract(assessment,'$.held_stage'),stage) END
                              FROM daily_items WHERE day=? AND json_extract(assessment,'$.hold') IS NOT NULL
-                             AND (brief_state IN ('queued','writing') OR detail_state IN ('queued','writing'))
+                             AND (brief_state IN ('queued','writing','failed','rejected') OR detail_state IN ('queued','writing'))
                              ORDER BY id""", (day,))
         def counts(rows):
             return '，'.join('/'.join(str(k) for k in row[:-1])+' '+str(row[-1]) for row in rows) or '无'
@@ -71,13 +73,25 @@ def inspect(path, day, origin, *, discard=False):
         return f'已撤下演练刊 {day}，共 {n} 条。'
 
 
+def close(path, day, *, apply=False):
+    if not path.is_file():
+        raise ValueError('请核对业务库。')
+    return close_old(path,datetime.now(daily.BEIJING),day,apply=apply) or '本期无需收尾或还有写作任务在途。'
+
+
 def main():
-    parser = argparse.ArgumentParser(description='只读查看一期的计数。预览和撤下仅限明确标记的演练刊。')
-    parser.add_argument('action',choices=('status','preview','discard'))
+    parser = argparse.ArgumentParser(description='查看计数、收尾往期或核对演练刊。')
+    parser.add_argument('action',choices=('status','preview','discard','close'))
+    parser.add_argument('--apply',action='store_true',help='收尾往期，省略时仅预览。')
     parser.add_argument('--day',required=True)
     args = parser.parse_args()
     try:
         root = Path(os.environ['BOUNTY_DATA_DIR'])
+        if args.action=='close':
+            print(close(root/'bounty.sqlite3',args.day,apply=args.apply))
+            return
+        if args.apply:
+            parser.error('--apply 只用于 close。')
         if args.action=='status':
             print(status(root/'bounty.sqlite3',args.day))
             return

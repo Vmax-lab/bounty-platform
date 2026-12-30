@@ -13,7 +13,7 @@ from tests.test_daily_sources import at, listing
 
 
 def compare(job,grade='值得看'):
-    return [dict(id=r['id'],grade=grade,reason='有明确实验。') for r in job['items']]
+    return [dict(id=r['id'],grade=grade,reason='有明确实验。',score=84) for r in job['items']]
 
 
 def prepare(item):
@@ -416,7 +416,8 @@ class Publication(Fixture):
         daily_run.publish_reviewed(self.path,DAY,at(9,40),at(),{},True,False)
         with connect(self.path) as db:
             result = daily.edition(db,1,DAY)
-            self.assertIn('额度',result['issue']['notice'])
+            self.assertNotIn('额度',result['issue']['notice'])
+            self.assertEqual(result['issue']['state'],'published')
             self.assertEqual([x['id'] for x in result['entries']],[1])
         self.assertIsNone(daily_work.next_one(self.path))
 
