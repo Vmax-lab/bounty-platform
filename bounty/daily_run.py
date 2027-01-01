@@ -333,7 +333,7 @@ def publish(path, at, feeds, notify):
                        (at.isoformat(timespec='seconds'), 'queued' if notify else 'off', day))
 
 
-def _publication(feeds, at, trial, new_papers):
+def _publication(feeds, at, trial, new_papers, held_over):
     """An older, dated listing is positive evidence of a wait, unlike a failed read."""
     noon = not trial and at.hour >= 12
     papers = {k.split('/',2)[2]:f['state'] for k,f in feeds.items()
@@ -341,9 +341,15 @@ def _publication(feeds, at, trial, new_papers):
     waiting = 'waiting' in papers.values()
     failed = [name for name,state in papers.items() if state=='failed']
     notes = []
-    if waiting and not noon:
-        notes.append('还在等部分分类的公告。' if 'ready' in papers.values() else 'arXiv 今天还没有发布新公告。')
-    elif waiting and noon and not new_papers:
+    # arXiv's feed rolls over at 13:00 in Beijing, so an edition usually runs on
+    # papers held over from the day before. Those readers are not missing anything.
+    if waiting and not noon and 'ready' in papers.values():
+        notes.append('还在等部分分类的公告。')
+    elif held_over:
+        pass
+    elif waiting and not noon:
+        notes.append('arXiv 今天还没有发布新公告。')
+    elif waiting and not new_papers:
         notes.append('arXiv 今天没有发布新公告。')
     if failed:
         notes.append('、'.join(failed)+' 暂时读不到。')
@@ -411,7 +417,8 @@ def publish_reviewed(path, day, at, start, feeds, notify, trial):
         if row and row['state']=='published':
             return
         stats = daily_review.stats(db, day)
-    paper_state, complete_sources, notes = _publication(feeds, at, trial, stats['new_papers'])
+    paper_state, complete_sources, notes = _publication(feeds, at, trial, stats['new_papers'],
+                                                         (stats['papers'] or 0)>(stats['new_papers'] or 0))
     early = row and bool(row['published_at'])
     done = complete_sources and daily_review.finished(stats)
     # No arXiv release on weekends. If a confirmed empty listing arrived in summer, wait for 09:00.
@@ -516,7 +523,7 @@ def _bulletin(db, day, origin):
     if issue['paper_state'] == 'none':
         if rows and not counts['paper'] and issue['state'] == 'published':
             notes.append('今天没有新论文')
-        else:
+        elif not counts['paper']:
             notes.append('arXiv 今天没有新论文公告')
     elif issue['paper_state'] != 'ready':
         notes.append('论文还在补')

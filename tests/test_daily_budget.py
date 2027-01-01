@@ -291,6 +291,16 @@ class Publication(Fixture):
             self.assertGreaterEqual(row['due'], at(0,0,row['day']).timestamp())
             self.assertEqual(db.execute('SELECT push FROM daily_issues WHERE day=?',(DAY,)).fetchone()[0],'sent')
 
+    def test_papers_held_over_from_yesterday_are_not_announced_as_a_quiet_day(self):
+        feeds = {'feed/paper/cs.CV':dict(day=DAY,state='waiting')}
+        daily.ingest(self.path, DAY, [dict(paper(), recent=True)])
+        with connect(self.path,write=True) as db:
+            db.execute("UPDATE daily_items SET stage='selected',brief_state='ready'")
+        for when in (at(9,41), at(12)):
+            self.assertEqual(self.publish(feeds, when)['notice'], '')
+        with connect(self.path) as db:
+            self.assertNotIn('没有新论文', daily_run._bulletin(db, DAY, 'https://example.test')['markdown']['text'])
+
     def test_one_failure_cannot_mask_today_or_announce_a_total_outage_as_empty(self):
         feeds = {'feed/paper/cs.CV':dict(state='failed'), 'feed/paper/cs.RO':dict(state='ready')}
         daily.ingest(self.path, DAY, [paper()])
