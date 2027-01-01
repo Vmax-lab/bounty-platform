@@ -684,7 +684,8 @@ def stats(db, day):
             AND json_extract(assessment,'$.hold') IS NOT NULL) held,
         sum(brief_state='failed' AND grade IN ('必看','值得看')) failed,
         sum(brief_state='failed' AND grade IN ('必看','值得看') AND budget IN ('issue','key')) stopped,
-        sum(kind='paper' AND NOT coalesce(json_extract(assessment,'$.recent'),0)) new_papers
+        sum(kind='paper' AND NOT coalesce(json_extract(assessment,'$.recent'),0)) new_papers,
+        sum(kind='paper') papers
         FROM daily_items WHERE day=?""", (day,)).fetchone()
 
 
