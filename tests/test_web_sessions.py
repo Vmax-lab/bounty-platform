@@ -197,8 +197,8 @@ class MissionWebSessionsTest(unittest.TestCase):
                 resp, _ = self.callback(client=c, sid=f'sid-off-{flag}')
                 self.assertEqual(resp.status_code, 302)
                 page = c.get('/mine').text
-                self.assertIn('只退出 Mission，其他网站已有的登录不受影响。', page)
-                self.assertNotIn('主站、STARGATE 和 Mission 会一起退出。', page)
+                self.assertIn('只退出 STARMAP，其他网站已有的登录不受影响。', page)
+                self.assertNotIn('STARBASE、STARGATE 和 STARMAP 会一起退出。', page)
                 out = self.post_logout(c)
                 self.assertEqual(out.status_code, 302)
                 self.assertEqual(out.location, '/signed-out')
@@ -226,7 +226,7 @@ class MissionWebSessionsTest(unittest.TestCase):
 
         page = browser_a.get('/mine').text
         self.assertIn('退出登录', page)
-        self.assertIn('主站、STARGATE 和 Mission 会一起退出。其他设备、命令行和正在跑的任务不受影响。', page)
+        self.assertIn('STARBASE、STARGATE 和 STARMAP 会一起退出。其他设备、命令行和正在跑的任务不受影响。', page)
         self.assertNotIn('sid-browser-a', page)
         self.assertNotIn(digest('sid-browser-a'), page)
 
@@ -266,8 +266,8 @@ class MissionWebSessionsTest(unittest.TestCase):
         c = self.app.test_client()
         c.set_cookie('mission_session', legacy_tok)
         page = c.get('/mine').text
-        self.assertIn('只退出 Mission，其他网站已有的登录不受影响。', page)
-        self.assertNotIn('主站、STARGATE 和 Mission 会一起退出。', page)
+        self.assertIn('只退出 STARMAP，其他网站已有的登录不受影响。', page)
+        self.assertNotIn('STARBASE、STARGATE 和 STARMAP 会一起退出。', page)
         out = self.post_logout(c)
         self.assertEqual(out.status_code, 302)
         self.assertEqual(out.location, '/signed-out')
@@ -579,7 +579,7 @@ class MissionWebSessionsTest(unittest.TestCase):
         })
         self.assertEqual(reg.status_code, 302)
         mine = lc.get('/mine').text
-        self.assertNotIn('主站、STARGATE 和 Mission 会一起退出。', mine)
+        self.assertNotIn('STARBASE、STARGATE 和 STARMAP 会一起退出。', mine)
         with lc.session_transaction() as state:
             lcsrf = state['csrf']
         self.assertEqual(lc.post('/logout', data={'csrf': lcsrf}).status_code, 302)

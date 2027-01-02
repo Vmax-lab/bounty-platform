@@ -8,21 +8,21 @@ href="{{ portal_home }}account?from=mission{{ fragment }}" data-portal-return re
 
 {% macro site_windows() %}
 <nav class="places" aria-label="站点">
-  <a class="place" data-view="home" href="{{ portal_home }}?from=mission" referrerpolicy="no-referrer">{{ scene('home') }}<span class="place-words"><b>J4RV1S 主站</b><small>账号和其他服务</small></span></a>
-  <a class="place" data-view="orbit" {% if stargate_home %}href="{{ stargate_home }}" referrerpolicy="no-referrer"{% else %}{{ account_target('#amax') }}{% endif %}>{{ scene('orbit') }}<span class="place-words"><b>STARGATE</b><small>算力与任务{% if not stargate_home %} · 经主站{% endif %}</small></span></a>
-  <button type="button" class="place" data-view="house" aria-current="page" data-close>{{ scene('house') }}<em>当前</em><span class="place-words"><b>Mission</b><small>团队协作</small></span></button>
+  <a class="place" data-view="home" href="{{ portal_home }}?from=mission" referrerpolicy="no-referrer">{{ scene('home') }}<span class="place-words"><b>STARBASE</b><small>账号和其他服务</small></span></a>
+  <a class="place" data-view="orbit" {% if stargate_home %}href="{{ stargate_home }}" referrerpolicy="no-referrer"{% else %}{{ account_target('#amax') }}{% endif %}>{{ scene('orbit') }}<span class="place-words"><b>STARGATE</b><small>算力与任务{% if not stargate_home %} · 经 STARBASE{% endif %}</small></span></a>
+  <button type="button" class="place" data-view="house" aria-current="page" data-close>{{ scene('house') }}<em>当前</em><span class="place-words"><b>STARMAP</b><small>团队协作</small></span></button>
 </nav>
 {% endmacro %}
 
-{% macro site_logo() %}<a class="logo" href="{{ url_for('index') }}" aria-label="{{ 'Mission' if config.CENTRAL_LOGIN else '結 YUI' }} · 发现">{{ logo() }}{{ wordmark() }}</a>{% endmacro %}
+{% macro site_logo() %}<a class="logo" href="{{ url_for('index') }}" aria-label="{{ 'STARMAP' if config.CENTRAL_LOGIN else '結 YUI' }} · 发现">{{ logo() }}{{ wordmark() }}</a>{% endmacro %}
 
-{# 没登录的页面：左边只有标志，右边是回主站和登录；正文里已经有「回主站」按钮的页面不重复 #}
+{# 没登录的页面：左边只有标志，右边是回主站和登录；正文里已经有「回 STARBASE」按钮的页面不重复 #}
 {% macro top_out(label='登录', href=none, home=true) %}
 <header class="top">
   <div class="top-in">
     {{ site_logo() }}
     <div class="top-right">
-      {% if portal_home and home %}<a class="top-home" href="{{ portal_home }}" referrerpolicy="no-referrer">回主站</a>{% endif %}
+      {% if portal_home and home %}<a class="top-home" href="{{ portal_home }}" referrerpolicy="no-referrer">回 STARBASE</a>{% endif %}
       <a class="top-login" href="{{ href or url_for('auth', mode='login') }}">{{ label }}</a>
     </div>
   </div>
@@ -36,7 +36,7 @@ href="{{ portal_home }}account?from=mission{{ fragment }}" data-portal-return re
     <p>{{ text }}</p>
     <p class="state-act">
       {% if action %}<a class="btn" href="{{ href }}"{% if href == '' and request.method == 'GET' %} data-retry-read{% endif %} referrerpolicy="no-referrer">{{ action }}</a>{% endif %}
-      {% if portal_home %}<a class="btn btn-line" href="{{ portal_home }}" referrerpolicy="no-referrer">回主站</a>{% endif %}
+      {% if portal_home %}<a class="btn btn-line" href="{{ portal_home }}" referrerpolicy="no-referrer">回 STARBASE</a>{% endif %}
     </p>
   </div>
   <span class="shop" data-state="{{ door }}" aria-hidden="true"></span>

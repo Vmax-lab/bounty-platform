@@ -139,7 +139,7 @@ class LoginReturnTest(unittest.TestCase):
         self.assertNotIn('class="empty login-return"', page.text)
         self.assertNotIn('data-return="login"', page.text)
         self.assertIn('href="https://portal.example.test/?from=mission"', page.text)
-        self.assertIn('J4RV1S 主站', page.text)
+        self.assertIn('STARBASE', page.text)
         self.assertIn('href="/"', page.text)
         # The transition page carries no read permission for the original task.
         self.assertEqual(self.client.get('/tasks/42').status_code, 404)
@@ -176,7 +176,7 @@ class LoginReturnTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             demo = create_app(dict(TESTING=True, DATA_DIR=tmp, SECRET_KEY='fixture')).test_client()
             self.assertEqual(demo.get('/mine').location, '/auth/login')
-            self.assertNotIn('回主站', demo.get('/auth/login').text)
+            self.assertNotIn('回 STARBASE', demo.get('/auth/login').text)
 
     def test_another_tab_cannot_cancel_return_or_reuse_a_finished_login(self):
         def start(path):
@@ -209,14 +209,14 @@ class LoginReturnTest(unittest.TestCase):
     def test_site_switcher_and_account_menu_keep_local_actions_and_do_not_guess_addresses(self):
         self.login()
         page = self.client.get('/mine').text
-        self.assertIn('我的任务 · Mission</title>', page)
+        self.assertIn('我的任务 · STARMAP</title>', page)
         # 左上角只有标志；三个站都在右上角头像里。
         left = page.split('class="top-in"', 1)[1].split('<nav class="nav"', 1)[0]
         self.assertIn('class="logo" href="/"', left)
         self.assertNotIn('portal.example.test', left)
         self.assertIn('aria-label="站点与账号，Alice，', page)
         menu = page.split('class="places"', 1)[1].split('</nav>', 1)[0]
-        names = ['J4RV1S 主站', 'STARGATE', 'Mission']
+        names = ['STARBASE', 'STARGATE', 'STARMAP']
         positions = [menu.index(name) for name in names]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('aria-current="page" data-close', menu)
@@ -228,8 +228,8 @@ class LoginReturnTest(unittest.TestCase):
         self.assertEqual(account.count('data-portal-return'), 2)
         self.assertIn('href="https://portal.example.test/account?from=mission"', account)
         self.assertNotIn('/manage', account)
-        for text in ('Alice', 'Mission', '账号与安全', '标签管理', '命令行与 AI',
-                     'data-sound-toggle', 'data-motion-toggle', '只退出 Mission，其他网站已有的登录不受影响。'):
+        for text in ('Alice', 'STARMAP', '账号与安全', '标签管理', '命令行与 AI',
+                     'data-sound-toggle', 'data-motion-toggle', '只退出 STARMAP，其他网站已有的登录不受影响。'):
             self.assertIn(text, account)
         self.assertEqual(account.count('action="/logout"'), 1)
 
@@ -247,7 +247,7 @@ class LoginReturnTest(unittest.TestCase):
         for path in ('/cli', '/auth/return', '/mine'):
             with self.subTest(path=path):
                 page = self.client.get(path).text
-                self.assertIn('回主站', page)
+                self.assertIn('回 STARBASE', page)
                 self.assertIn('class="top-login"', page)
                 for private in ('Alice', 'class="places"', 'me-menu', 'compute.example.test'):
                     self.assertNotIn(private, page)
@@ -306,7 +306,7 @@ class LoginReturnTest(unittest.TestCase):
             page = self.client.get(response.location)
             self.assertEqual(page.status_code, 200)
             self.assertTrue(page.cache_control.no_store)
-            for label in ('已退出 Mission', '其他网站已有的登录不受影响。', '重新登录', '回主站',
+            for label in ('已退出 STARMAP', '其他网站已有的登录不受影响。', '重新登录', '回 STARBASE',
                           'href="/auth/login"', 'href="https://portal.example.test/"'):
                 self.assertIn(label, page.text)
             for private in ('login-return.js', 'Alice', 'class="places"', 'alerts.js'):
@@ -325,7 +325,7 @@ class LoginReturnTest(unittest.TestCase):
             failure = self.logout()
         self.assertEqual(failure.status_code, 503)
         self.assertIn('暂时无法退出，请稍后再试', failure.text)
-        self.assertNotIn('已退出 Mission', failure.text)
+        self.assertNotIn('已退出 STARMAP', failure.text)
         self.assertNotIn('data-retry-read', failure.text)
         self.assertIn('class="me-menu"', self.client.get('/').text)
         self.assertEqual(self.client.get('/signed-out').location, '/')
@@ -382,7 +382,7 @@ class LoginReturnTest(unittest.TestCase):
             db.execute('UPDATE identity_access SET allowed=0')
         denied = self.login()
         self.assertEqual(denied.status_code, 403)
-        self.assertIn('此账号暂不能使用 Mission', denied.text)
+        self.assertIn('此账号暂不能使用 STARMAP', denied.text)
         self.assertIn('https://portal.example.test/account#mission', denied.text)
         self.assertNotIn('重新登录', denied.text)
         self.assertIsNone(self.client.get_cookie('mission_session'))
