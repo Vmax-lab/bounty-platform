@@ -8,9 +8,9 @@ from unittest.mock import Mock
 
 from bounty import daily_digest as digest
 from bounty.daily_evidence import technical
-import mission_daily_judge as judge
-from mission_daily_schema import complete
-import mission_daily_vote as vote
+from daily_writer import judge as judge
+from daily_writer.schema import complete
+from daily_writer import vote as vote
 from tests.test_daily_reading import QUOTE, response, review
 
 

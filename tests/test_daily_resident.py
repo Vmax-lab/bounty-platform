@@ -6,7 +6,7 @@ import sys
 from threading import Event
 from unittest.mock import Mock, patch
 
-import mission_daily as writer
+from daily_writer import writer
 from bounty import daily, daily_work
 from bounty.db import connect
 from tests.test_daily import DAY, paper
@@ -15,7 +15,7 @@ from tests.test_daily_writer import WritingFixture, completion
 
 CHILD = """
 import json, os, signal, sys
-import mission_daily as w
+from daily_writer import writer as w
 mode = sys.argv.pop(1)
 if mode == 'idle':
     def serve(profile, gate, stop, demand_only=False, once=False):
@@ -145,7 +145,7 @@ class Resident(WritingFixture):
         self.editor.request = transport
         self.model.side_effect = [completion([dict(id=n,grade='一般',reason='改进有限。',score=58)]) for n in [1,2]]
         with patch.object(writer,'Editor',return_value=self.editor),patch.object(stop,'wait') as wait, \
-                patch('mission_daily_pool.day',side_effect=lambda:now[0]):
+                patch('daily_writer.pool.day',side_effect=lambda:now[0]):
             writer.serve(self.profile,writer.Gate(),stop)
         self.assertEqual(wait.call_count,3)
         self.assertEqual(self.model.call_count,2)

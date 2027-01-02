@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mission-team-cli"
-version = "0.12.0"
+version = "0.12.1"
 description = "Mission team task CLI for people and AI agents"
 requires-python = ">=3.10"
 
@@ -12,4 +12,5 @@ requires-python = ">=3.10"
 mission = "mission_cli:main"
 
 [tool.setuptools]
+package-dir = { "" = "client" }
 py-modules = ["mission_cli", "mission_find", "mission_job", "mission_keeper", "mission_librarian", "mission_priority", "mission_recap", "mission_tidy", "mission_update", "mission_vault"]

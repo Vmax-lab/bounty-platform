@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-VERSION = '0.12.0'
+VERSION = '0.12.1'
 READS = ('/docs/read', '/vault/list', '/vault/read')   # 用 POST 问、其实只是读的：断了可以再问一次
 
 

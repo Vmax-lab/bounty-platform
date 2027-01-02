@@ -5,9 +5,9 @@ from bounty import daily_figures
 from bounty.daily_copy import _text
 from bounty.daily_digest import BASIS, QUALITY, CELLS, DEFECTS, FACT_CELLS, LEVELS, RUBRIC, assess, examine
 from bounty.daily_text import excerpt
-from mission_daily_paper import write_json
-from mission_daily_pool import Budget, EDIT_INPUT, EDIT_OUTPUT, PaidStep, encode, for_reply
-from mission_daily_schema import NUMBER, STRING, array, enum, obj, strict
+from daily_writer.paper import write_json
+from daily_writer.pool import Budget, EDIT_INPUT, EDIT_OUTPUT, PaidStep, encode, for_reply
+from daily_writer.schema import NUMBER, STRING, array, enum, obj, strict
 
 PUBLIC = ('id','kind','title','abstract','stars','stars_per_day','growth_basis','license','comment','hf_upvotes',
           'code_urls','previous_work','signals','tags','source','published_at','coverage')

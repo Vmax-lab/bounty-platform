@@ -4,9 +4,9 @@ from unittest.mock import Mock, patch
 
 from bounty import daily, daily_digest, daily_work
 from bounty.db import connect
-from mission_daily import Editor
-from mission_daily_judge import compare
-from mission_daily_pool import Budget, amount
+from daily_writer.writer import Editor
+from daily_writer.judge import compare
+from daily_writer.pool import Budget, amount
 from tests.test_daily import DAY, paper
 from tests.test_daily_reading import QUOTE
 from tests.test_daily_writer import WritingFixture, completion
@@ -21,7 +21,7 @@ class ComparisonBudget(WritingFixture):
         super().setUp()
         self.now = 1000
         for clock in (patch('bounty.daily_work.time', Mock(time=lambda: self.now)),
-                      patch('mission_daily_pool.day', return_value=DAY)):
+                      patch('daily_writer.pool.day', return_value=DAY)):
             clock.start()
             self.addCleanup(clock.stop)
         self.model.return_value = completion([decision(1)])
@@ -76,7 +76,7 @@ class ComparisonBudget(WritingFixture):
         self.spend(issue=3.9953)
         self.interrupt_and_reclaim()
         daily.ingest(self.path,DAY,[paper(3)])
-        with patch('mission_daily_pool.day',return_value='2026-12-26'):
+        with patch('daily_writer.pool.day',return_value='2026-12-26'):
             self.assertEqual(self.editor.turn(),1)
         self.model.assert_called_once()
         self.assertEqual(self.editor.pool._bucket('day','2026-12-26')[0],0)
@@ -99,7 +99,7 @@ class ComparisonBudget(WritingFixture):
         self.spend(channel=4.90)
         self.interrupt_and_reclaim()
         self.model.return_value = completion([decision(2)])
-        with patch('mission_daily_pool.day',return_value='2026-12-26'):
+        with patch('daily_writer.pool.day',return_value='2026-12-26'):
             self.assertEqual(self.editor.turn(),2)
         batches = [json.loads(c.args[0]['messages'][1]['content']) for c in self.model.call_args_list]
         self.assertEqual([[r['id'] for r in batch] for batch in batches],[[1,2],[2]])

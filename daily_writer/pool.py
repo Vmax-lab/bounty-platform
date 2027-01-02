@@ -13,7 +13,7 @@ import stat
 import sys
 import time
 
-PRICES = Path(__file__).parent / 'scripts' / 'daily-prices.json'
+PRICES = Path(__file__).with_name('prices.json')
 CST = timezone(timedelta(hours=8))
 NANO = 10**9
 CEILINGS = dict(day=10, key=5, issue=4, demand=6, paper=1, trial=5)
@@ -126,7 +126,7 @@ def usable_result(reply, search, body):
         if (choice.get('finish_reason') != 'stop' or message.get('refusal')
                 or message.get('tool_calls') or message.get('function_call')):
             return False
-        from mission_daily_schema import complete
+        from daily_writer.schema import complete
         draft = json.loads(message['content'])
         spec = body.get('response_format', {}).get('json_schema', {})
         if spec.get('name') in ('screen','compare'):
@@ -265,7 +265,7 @@ class Pool:
     def _paper_floor(self, prompt='', context=None):
         # Include the known draft prefix and one mandatory search. The returned
         # citations and final text size are unknown. Only the search is reserved.
-        from mission_daily_paper import _request
+        from daily_writer.paper import _request
         cfg = self.rates['paper']
         output = min(8000, cfg['max_completion_tokens'])
         draft = _request(prompt,dict(context or {},text=''),dict(cfg,max_completion_tokens=output))

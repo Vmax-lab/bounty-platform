@@ -25,7 +25,7 @@ def build(source, temporary):
         book = read(source/'daily-real.json')
         fixtures = None
     else:
-        docs = Path(__file__).parent/'docs'/'daily-contract.md'
+        docs = Path(__file__).resolve().parent.parent/'docs'/'daily-contract.md'
         book,*details = [json.loads(s) for s in re.findall(r'\x60\x60\x60json\n(.*?)\n\x60\x60\x60',
                                                           docs.read_text(encoding='utf8'), re.S)]
         fixtures = {item['entry']['id']:item['entry'] for item in details}

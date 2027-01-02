@@ -11,7 +11,7 @@ pipx install git+https://github.com/Vmax-lab/bounty-platform.git
 mission --version
 ```
 
-也可在克隆的仓库里用虚拟环境执行 `python -m pip install .`，或直接运行 `python mission_cli.py`。Windows 使用对应虚拟环境的 `Scripts\python.exe`；下列命令除 shell 的多行语法外相同。
+也可在克隆的仓库里用虚拟环境执行 `python -m pip install .`，或直接运行 `python client/mission_cli.py`。Windows 使用对应虚拟环境的 `Scripts\python.exe`；下列命令除 shell 的多行语法外相同。
 
 ## 自动更新
 
@@ -35,7 +35,7 @@ mission update --auto off  # 关闭自动更新
 
 仅支持官方仓库的 pipx 或 uv tool 独立安装，需要 Git 和 GitHub 网络。开发源码、普通 pip
 环境和自定义安装继续由使用者维护。给 CLI 发布新版本时，同步增加 pyproject.toml 的 version
-和 mission_cli.py 的 VERSION。仅改网页时无需增加 CLI 版本。
+和 `client/mission_cli.py` 的 VERSION。仅改网页时无需增加 CLI 版本。
 
 ## 登录与撤销
 
@@ -494,7 +494,7 @@ mission --server https://mission.example.test keeper --key-file librarian.key --
 - 一个文件夹只给一个网站用，同时只能跑一个保管员，靠里面的 `.网站` 认。换了网站或数据库就换个空文件夹。附件早就取来过、文件夹却是空的，多半是硬盘没挂上，会停下来不动；确定要从头来，就照提示自己建 `.网站`。
 - 从 0.6.0 升级：`--dir` 还写原来那个文件夹，`归档/` 和 `暂存/` 里的原件会自己挪到位，不用搬。
 - `--interval` 是多久看一次附件，默认 10 秒；`--once` 只看一次就退出。
-- 没装 pipx 的机器，把 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_recap.py`、`mission_vault.py`、`mission_find.py`、`mission_tidy.py`、`mission_priority.py`、`mission_job.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
+- 没装 pipx 的机器，把 `client/` 里的 `mission_cli.py`、`mission_keeper.py`、`mission_librarian.py`、`mission_recap.py`、`mission_vault.py`、`mission_find.py`、`mission_tidy.py`、`mission_priority.py`、`mission_job.py` 拷到同一个文件夹，用 `python3 mission_cli.py keeper …` 也能跑。
 
 图书管理员也会整理附件、编纂学期绘卷和整理长的资料：先答问题，再整理附件，再算编码，再做成员交来的活（不想接加 `--no-jobs`），再走一步学期绘卷编纂（不想编绘卷加 `--no-recap`），都没有了才走一步长文的整理（不想理长文加 `--no-tidy`），走完一步马上回头看有没有人提问。
 

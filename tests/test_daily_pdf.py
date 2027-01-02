@@ -9,7 +9,7 @@ from bounty.db import connect
 from tests.test_daily import Fixture, DAY, paper, send
 from tests.test_daily_review import compare
 from tests.test_daily_reading import QUOTE
-import mission_daily_pdf as pdf
+from daily_writer import pdf as pdf
 
 
 def sample():

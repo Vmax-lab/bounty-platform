@@ -5,7 +5,7 @@ import unittest
 
 from bounty import daily
 from bounty.db import connect
-from mission_daily_demo import build
+from daily_writer.demo import build
 
 
 def figure(n):

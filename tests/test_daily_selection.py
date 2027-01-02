@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 
 from tests import test_daily_final as earlier
 from tests.test_daily_reading import QUOTE, response
-import mission_daily_selection as selection
-import mission_daily_vote as vote
+from daily_writer import selection as selection
+from daily_writer import vote as vote
 
 
 def answer(n, elected):

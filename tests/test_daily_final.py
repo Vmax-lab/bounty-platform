@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from bounty.daily_digest import _quote
 from tests import test_daily_reading as source
-import mission_daily_final as final
+from daily_writer import final as final
 
 
 class Final(unittest.TestCase):

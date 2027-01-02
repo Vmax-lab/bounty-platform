@@ -13,8 +13,8 @@ from unittest.mock import Mock, patch
 from bounty import daily, daily_rehearsal, daily_run, daily_work
 from tests.test_daily_sources import at
 from bounty.db import connect
-import mission_daily as writer
-import mission_daily_cache as checkpoints
+from daily_writer import writer
+from daily_writer import cache as checkpoints
 from tests.test_daily import DAY, brief, paper
 from tests.test_daily_paper import sample
 from tests.test_daily_reading import QUOTE, review
@@ -371,7 +371,7 @@ class Reuse(WritingFixture):
     def test_no_raw_file_after_paid_response_stops_even_with_a_new_draft_directory(self):
         self.stage(count=5)
         self.model.side_effect = self.vote
-        with patch('mission_daily_judge.write_json', side_effect=OSError('disk full')), self.assertRaises(OSError):
+        with patch('daily_writer.judge.write_json', side_effect=OSError('disk full')), self.assertRaises(OSError):
             self.editor.turn()
         self.assertFalse(list(self.editor.drafts.rglob('vote.json')))
         self.profile['draft_dir'] = str(self.root/'replacement')
@@ -606,7 +606,7 @@ class Reuse(WritingFixture):
         return status, reply
 
     def test_daily_limit_on_third_vote_keeps_completed_group(self):
-        with patch('mission_daily_pool.day',return_value=DAY):
+        with patch('daily_writer.pool.day',return_value=DAY):
             self.close_to_daily_limit()
             self.assertEqual(self.editor.turn(),21)
             self.assertEqual(self.editor.pool._bucket('day',DAY)[0],writer.amount(9.94))
@@ -648,13 +648,13 @@ class Reuse(WritingFixture):
         self.assertEqual(daily_rehearsal.status(Path(self.path),DAY).count('等人核对 decide 条目 '),27)
 
     def test_lost_mixed_vote_before_commit_reclaims_only_unpaid_pass_next_day(self):
-        with patch('mission_daily_pool.day',return_value=DAY):
+        with patch('daily_writer.pool.day',return_value=DAY):
             self.close_to_daily_limit()
             self.interrupt_done()
         self.assertEqual(self.charges(),4)
         self.restart()
         self.now += 86400
-        with patch('mission_daily_pool.day',return_value='2026-12-26'):
+        with patch('daily_writer.pool.day',return_value='2026-12-26'):
             self.assertIsNone(self.editor.turn())
             self.now += 61
             self.assertEqual(self.editor.turn(),41)
@@ -664,7 +664,7 @@ class Reuse(WritingFixture):
             self.assertEqual(self.editor.pool._bucket('issue',DAY)[0],writer.amount(2.86))
 
     def test_reclaimed_budget_group_does_not_rebuy_votes_or_include_late_arrival(self):
-        with patch('mission_daily_pool.day',return_value=DAY):
+        with patch('daily_writer.pool.day',return_value=DAY):
             self.close_to_daily_limit()
             self.interrupt_done()
             self.restart_with_late_candidate(42)
@@ -705,7 +705,7 @@ class Reuse(WritingFixture):
     def test_all_groups_stopped_keep_their_actual_limits(self):
         # The 21-item request exceeds the issue balance. The 20-item request
         # fits the issue but exceeds the daily balance shared with older issues.
-        with patch('mission_daily_pool.day',return_value=DAY):
+        with patch('daily_writer.pool.day',return_value=DAY):
             self.close_to_daily_limit(issue=3.927,earlier=.013)
             self.assertEqual(self.editor.turn(),0)
         self.model.assert_not_called()
@@ -1075,7 +1075,7 @@ class ReviewRoom(WritingFixture):
         with connect(self.path,write=True) as db:
             db.execute("UPDATE daily_items SET stage='review',material='full',body=?",(QUOTE,))
         pool = self.editor.pool
-        with pool.db as ledger, patch('mission_daily_pool.day',return_value=DAY):
+        with pool.db as ledger, patch('daily_writer.pool.day',return_value=DAY):
             ledger.executemany('INSERT INTO calls(day,alias,issue,cost) VALUES(?,?,?,?)',
                 [(DAY,'other','old',writer.amount(5)),(DAY,'fixture','earlier',writer.amount(4.8))])
             ledger.commit()

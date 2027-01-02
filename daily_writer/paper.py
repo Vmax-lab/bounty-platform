@@ -13,9 +13,9 @@ import tempfile
 from bounty.daily_links import SITES
 from bounty.daily_paper import reference
 from bounty.daily_text import extract, excerpt
-from mission_daily_pool import Budget, Pool, Unavailable, encode, for_reply, price
-from mission_daily_edit import relevant_text, review
-from mission_daily_schema import paper_schema, strict
+from daily_writer.pool import Budget, Pool, Unavailable, encode, for_reply, price
+from daily_writer.edit import relevant_text, review
+from daily_writer.schema import paper_schema, strict
 
 RESEARCH = """请实际检索已有的研究，在学术站点找直接讨论这个问题的前作，优先原论文。
 请用简短中文说明各自做法、证据和局限，每个判断都用网页搜索内置引文标出出处。缺证据则说明不确定。
@@ -274,7 +274,7 @@ def compose(pool, prompt, paper, budget, issue_day, directory=None):
 
 
 def pilot(args, factory=Pool, fetch=read_html):
-    from mission_daily_preview import render
+    from daily_writer.preview import render
 
     args.out.mkdir(mode=0o700, parents=True, exist_ok=True)
     if any((args.out/n).exists() for n in ('paper.json','preview.html','draft-1.json','draft-2.json','reader.html','search.json')):
@@ -310,7 +310,7 @@ def pilot(args, factory=Pool, fetch=read_html):
 
 
 def main():
-    from mission_daily_pool import PRICES
+    from daily_writer.pool import PRICES
     parser = argparse.ArgumentParser(description='从已采集的公开论文中选一篇，生成精读与离线预览')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--paper', type=int, help='论文 id，不是数组下标')

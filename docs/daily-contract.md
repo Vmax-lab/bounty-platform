@@ -7,8 +7,8 @@
 使用本仓库开发环境。在有后端代码的分支根目录执行，要求 Python 3.12 和项目已有依赖。
 
 ```sh
-python3 -B mission_daily_demo.py
-python3 -B mission_daily_demo.py /path/to/reading-sample --port 5178
+python3 -B -m daily_writer.demo
+python3 -B -m daily_writer.demo /path/to/reading-sample --port 5178
 ```
 
 两行任选一行。第一行自带下文三类样例及一篇已完成的精读，第二行加载一份真实样刊。目录只需 `daily-real.json` 与 `daily-items-real/<id>.json`。不要把写作配置、原稿或账本放进去。若提供者还没交样刊，用第一行就可开发。

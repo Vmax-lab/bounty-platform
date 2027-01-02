@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from bounty import daily, daily_review, daily_run, daily_sources, daily_work, db
 from bounty.service import InvalidAction
-import mission_daily_pdf as mini
+from daily_writer import pdf as mini
 
 DAY = '2026-12-27'
 URL = 'https://arxiv.org/abs/2612.00001v3'

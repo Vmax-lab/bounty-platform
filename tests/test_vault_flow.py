@@ -23,7 +23,8 @@ from bounty import vault
 from bounty.db import connect
 from tests import test_api_cli
 
-CODE = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent
+CODE = ROOT / 'client'
 QING, MAN, ZHOU = 1, 2, 3
 NAMES = {QING: '阿青', MAN: '小满', ZHOU: '老周'}
 SHUT, TASK = '夜航灯塔七七四', '深井回声九零二'      # 只给主负责人的资料里、私密任务里，每一段字都带着
@@ -140,7 +141,7 @@ class Fixture(test_api_cli.Fixture):
         for uid in NAMES:
             self.cli(uid, 'login', '--token-stdin', feed=self.tokens[uid])
         self.assertIn('还没有主负责人', self.cli(QING, 'librarian-key', '--out', self.key, code=4)['message'])
-        done = subprocess.run([sys.executable, str(CODE / 'manage.py'), '--data-dir', str(Path(self.path).parent), 'leads', '阿青'], capture_output=True, text=True, encoding='utf-8', env=self.env('网站'))
+        done = subprocess.run([sys.executable, str(ROOT / 'manage.py'), '--data-dir', str(Path(self.path).parent), 'leads', '阿青'], capture_output=True, text=True, encoding='utf-8', env=self.env('网站'))
         self.assertIn('主负责人：阿青', done.stdout, done.stderr)
         self.cli(QING, 'librarian-key', '--out', self.key)
 
