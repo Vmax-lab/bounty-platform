@@ -11,7 +11,7 @@ from unittest.mock import patch
 from bounty.daily_copy import _numbers
 from bounty.daily_digest import CELLS, assess
 from bounty.daily_evidence import Evidence, technical
-import mission_daily_reading as reading
+from daily_writer import reading as reading
 
 QUOTE = 'We measured 72% with control and 88% with joint training.'
 DAY = '2026-12-25'

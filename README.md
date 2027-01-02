@@ -234,7 +234,8 @@ python manage.py --data-dir my-data backup backups/my-data.sqlite3
 - `bounty/recap.py`、`bounty/recap_story.py`：学期划分、全项目贡献聚合，以及学期绘卷的图书管理员分治编纂队列、套话/权限校验与公开分享脱敏。
 - `bounty/demo.py`：独立演示数据生成器。
 - `templates/`、`static/`：完整界面。`ui.js` 管手感、音效和颁奖；`board.js` 管入场、海报展开、方向格、重新发牌、找任务的筛选和发布页预览；`work.js` 管任务页的折叠；`case.js` 管勋章柜和拿起来看；`iso.js` 把积木画成立体的（作品缩略图、零件小图和编辑器共用），`blocks.js` 是积木编辑器；`games.js` 是两个小游戏；`share.js` 管存成图片和学期绘卷的翻页。
-- `mission_*.py`：命令行。`mission_vault.py` 管同步，`mission_keeper.py` 在存文件的机器上跑，`mission_librarian.py` 和 `mission_find.py` 在跑模型的机器上查和答，`mission_recap.py` 管学期绘卷分治编纂，`mission_tidy.py` 管怎么拆长文，`mission_job.py` 管交来的活。
+- `client/`：成员和各台机器装的命令行 `mission`。`mission_vault.py` 管同步，`mission_keeper.py` 在存文件的机器上跑，`mission_librarian.py` 和 `mission_find.py` 在跑模型的机器上查和答，`mission_recap.py` 管学期绘卷分治编纂，`mission_tidy.py` 管怎么拆长文，`mission_job.py` 管交来的活。
+- `daily_writer/`：早报的写作端，在仓库根目录用 `python3 -m daily_writer` 启动，见 [docs/DAILY.md](docs/DAILY.md)。
 - `manage.py`：数据库初始化、演示导入、定主负责人、旧数据清理和备份。
 - `vendor/`：发布包内附的运行依赖及其许可证。
 - `tests/`：后端流程、权限、冲突、持久化、推荐、经验和颁奖测试。
@@ -250,6 +251,6 @@ python manage.py --data-dir my-data backup backups/my-data.sqlite3
 python -c "import run,unittest; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover('tests')); raise SystemExit(not result.wasSuccessful())"
 ```
 
-基础本地演示可安装 `requirements.txt`；完整后端及身份接入测试需要 `python -m pip install -r requirements-cloud.txt`。
+基础本地演示可安装 `requirements.txt`；完整后端及身份接入测试需要 `python -m pip install -r requirements-cloud.txt -e .`。
 可选浏览器测试 `python scripts/check_motion.py` 需要额外安装 `websocket-client` 和 Chromium；与普通使用无关。
 验证范围及发布信息见 `RELEASE_NOTES.txt`。Windows 启动脚本已提供，尚未在原生 Windows Python 环境实机执行。

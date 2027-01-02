@@ -10,9 +10,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import mission_daily_issue as issue
+from daily_writer import issue as issue
 from bounty.daily_sources import keep_news, keep_repository
-from mission_daily_pool import PRICES, Unavailable
+from daily_writer.pool import PRICES, Unavailable
 
 
 class Sample(unittest.TestCase):

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from bounty import daily
 from bounty.db import connect
-import mission_daily_demo as demo
+from daily_writer import demo as demo
 
 
 class LocalPreview(unittest.TestCase):

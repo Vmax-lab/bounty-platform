@@ -6,8 +6,8 @@ from unittest.mock import Mock
 from bounty import daily, daily_digest, daily_figures, daily_links, daily_review, daily_work
 from bounty.daily_evidence import Evidence
 from bounty.daily_text import PaperHTML
-from mission_daily_judge import review_prompt
-from mission_daily_schema import complete
+from daily_writer.judge import review_prompt
+from daily_writer.schema import complete
 from tests.test_daily import DAY, paper, send
 from tests.test_daily_reading import QUOTE, review
 from tests.test_daily_review import begin_vote, compare, examined, verdict

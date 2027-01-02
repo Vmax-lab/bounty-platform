@@ -2,7 +2,7 @@
 import json
 from unittest.mock import Mock, patch
 
-import mission_daily as writer
+from daily_writer import writer
 from bounty import daily, daily_copy, daily_work
 from bounty.db import connect
 from tests.test_daily import DAY, Fixture, brief, detail, paper

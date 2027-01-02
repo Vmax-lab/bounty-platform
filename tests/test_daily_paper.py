@@ -14,10 +14,10 @@ from unittest.mock import patch
 from bounty.daily_links import SITES
 from bounty.daily_math import mathml
 from bounty.daily_paper import validate
-from mission_daily_cache import Checkpoints
-from mission_daily_edit import review
-from mission_daily_paper import compose, pilot, research
-from mission_daily_pool import Budget, PaidStep, Pool, PRICES, Unavailable, amount, day, encode, price, retry_after
+from daily_writer.cache import Checkpoints
+from daily_writer.edit import review
+from daily_writer.paper import compose, pilot, research
+from daily_writer.pool import Budget, PaidStep, Pool, PRICES, Unavailable, amount, day, encode, price, retry_after
 
 
 def sample():
@@ -245,7 +245,7 @@ class Review(unittest.TestCase):
         with self.assertRaisesRegex(Budget,'key'):
             pool.call('fast',payload,issue='other')
         self.assertEqual(len(self.sent),1)
-        with patch('mission_daily_pool.day',return_value='next'):
+        with patch('daily_writer.pool.day',return_value='next'):
             with self.assertRaisesRegex(Budget,'demand'):
                 pool.call('pro',payload,issue='issue',demand=today,paper='one')
             pool.call('pro',payload,issue='issue',demand='next',paper='next/one')
@@ -323,7 +323,7 @@ class Review(unittest.TestCase):
                         db.commit()
                 pool.db.set_trace_callback(lambda sql: waiting.set() if sql=='BEGIN IMMEDIATE' else None)
                 self.addCleanup(pool.db.set_trace_callback,None)
-                with patch('mission_daily_pool.day',return_value=old) as clock, ThreadPoolExecutor(1) as workers:
+                with patch('daily_writer.pool.day',return_value=old) as clock, ThreadPoolExecutor(1) as workers:
                     lock = workers.submit(hold_until_writer_waits)
                     self.assertTrue(locked.wait(5))
                     with self.assertRaisesRegex(Budget,'demand') if demand else contextlib.nullcontext():
@@ -477,7 +477,7 @@ class Review(unittest.TestCase):
             self.assertNotEqual(_numbers(a),_numbers(b))
 
     def test_local_shortening_keeps_only_complete_sentences_with_evidence(self):
-        from mission_daily_edit import review
+        from daily_writer.edit import review
         draft = sample()
         quote = 'First sentence. ' + 'b'*430 + '. ' + 'c'*100
         paragraph = draft['detail']['sections'][0]['blocks'][0]
@@ -491,7 +491,7 @@ class Review(unittest.TestCase):
         self.assertTrue(review(source,[ref],draft)[1])
 
     def test_nested_strict_schema(self):
-        from mission_daily_schema import paper_schema
+        from daily_writer.schema import paper_schema
         found = set()
         def check(schema, depth=0):
             self.assertLessEqual(depth,10)

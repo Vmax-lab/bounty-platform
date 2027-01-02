@@ -69,7 +69,7 @@ def changed(revision):
         return False
     for name in ('mission_cli.py', 'mission_find.py', 'mission_job.py', 'mission_keeper.py', 'mission_librarian.py', 'mission_priority.py', 'mission_recap.py', 'mission_tidy.py', 'mission_update.py', 'mission_vault.py'):
         local = Path(__file__).with_name(name).read_text(encoding='utf-8')
-        if fetch(f'https://raw.githubusercontent.com/{REPO}/{revision}/{name}').replace('\r\n', '\n') != local:
+        if fetch(f'https://raw.githubusercontent.com/{REPO}/{revision}/client/{name}').replace('\r\n', '\n') != local:
             return True
     return False
 

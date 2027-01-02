@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 from bounty import daily, daily_work
 from bounty.db import connect
-from mission_daily import Editor
+from daily_writer.writer import Editor
 from tests.test_daily import DAY, paper, send
 from tests.test_daily_paper import sample
 from tests.test_daily_reading import QUOTE, review
@@ -99,7 +99,7 @@ class LateEvidence(WritingFixture):
         self.stage('review')
         self.model.return_value = completion(examined())
         # The reply was charged, but saving it failed before the site got it.
-        with patch('mission_daily_judge.write_json',side_effect=OSError()), self.assertRaises(OSError):
+        with patch('daily_writer.judge.write_json',side_effect=OSError()), self.assertRaises(OSError):
             self.editor.turn()
         daily.ingest(self.path,DAY,[dict(paper(),hf_upvotes=13,signals='新信号')])
         self.now += 61

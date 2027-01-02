@@ -4,11 +4,11 @@ from pathlib import Path
 
 from bounty.daily_copy import _text
 from bounty.daily_digest import DEFECTS, LEVELS
-from mission_daily_cache import digest
-from mission_daily_judge import SECURE, request, write_json
-from mission_daily_schema import STRING, array, enum, obj, strict
+from daily_writer.cache import digest
+from daily_writer.judge import SECURE, request, write_json
+from daily_writer.schema import STRING, array, enum, obj, strict
 
-RULES = Path(__file__).with_name('bounty')/'daily-selection.json'
+RULES = Path(__file__).resolve().parent.parent/'bounty'/'daily-selection.json'
 POLICY = json.loads(RULES.read_text(encoding='utf8'))
 
 

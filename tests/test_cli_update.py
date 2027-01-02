@@ -20,7 +20,7 @@ class Updates(unittest.TestCase):
             self.addCleanup(mock.stop)
 
     def test_versions_match(self):
-        project = Path(mission_cli.__file__).with_name('pyproject.toml').read_text()
+        project = (Path(mission_cli.__file__).parent.parent / 'pyproject.toml').read_text()
         self.assertIn(f'version = "{mission_cli.VERSION}"', project)
 
     @patch('mission_update.subprocess.Popen')

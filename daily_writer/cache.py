@@ -7,8 +7,8 @@ import json
 import os
 from pathlib import Path
 
-from mission_daily_paper import write_json
-from mission_daily_pool import Unavailable
+from daily_writer.paper import write_json
+from daily_writer.pool import Unavailable
 
 
 class LostLease(Exception):
@@ -23,11 +23,11 @@ def digest(data):
 @lru_cache(maxsize=1)
 def program():
     # Use the running editorial code as a cache namespace, even in an unpacked release.
-    root = Path(__file__).resolve().parent
-    modules = ('mission_daily', 'mission_daily_cache', 'mission_daily_vote', 'mission_daily_judge',
-               'mission_daily_schema', 'mission_daily_paper', 'mission_daily_pool', 'bounty/daily_review',
+    root = Path(__file__).resolve().parent.parent
+    modules = ('daily_writer/writer', 'daily_writer/cache', 'daily_writer/vote', 'daily_writer/judge',
+               'daily_writer/schema', 'daily_writer/paper', 'daily_writer/pool', 'bounty/daily_review',
                'bounty/daily_copy', 'bounty/daily_digest', 'bounty/daily_text', 'bounty/daily_links', 'bounty/daily_figures',
-               'bounty/daily_evidence', 'mission_daily_edit', 'bounty/daily_paper', 'bounty/daily_math')
+               'bounty/daily_evidence', 'daily_writer/edit', 'bounty/daily_paper', 'bounty/daily_math')
     return digest({name: (root / (name+'.py')).read_text(encoding='utf8') for name in modules})
 
 
