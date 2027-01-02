@@ -17,8 +17,8 @@
   <meta name="color-scheme" content="light">
   <meta name="csrf-token" content="{{ session.csrf }}">
   {% set mission_page_title %}{% block title %}結 YUI{% endblock %}{% endset %}
-  <title>{% if alerts.total %}({{ alerts.total }}) {% endif %}{% if config.CENTRAL_LOGIN and mission_page_title.endswith(' · 結 YUI') %}{{ mission_page_title.removesuffix(' · 結 YUI') }} · Mission{% else %}{{ mission_page_title }}{% endif %}</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='15' cy='20' r='8' fill='none' stroke='%23E54465' stroke-width='4'/%3E%3Ccircle cx='25' cy='20' r='8' fill='none' stroke='%232866B1' stroke-width='4'/%3E%3Cpath d='M17.07 12.27A8 8 0 0 1 21.93 16' fill='none' stroke='%23E54465' stroke-width='4'/%3E%3C/svg%3E">
+  <title>{% if alerts.total %}({{ alerts.total }}) {% endif %}{% if config.CENTRAL_LOGIN and mission_page_title.endswith(' · 結 YUI') %}{{ mission_page_title.removesuffix(' · 結 YUI') }} · STARMAP{% else %}{{ mission_page_title }}{% endif %}</title>
+  <link rel="icon" href="{% if config.CENTRAL_LOGIN %}data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cg transform='scale(2.5)' fill='none' stroke='%23F4F4F2'%3E%3Crect width='16' height='16' rx='3' fill='%23060607' stroke='none'/%3E%3Cpath d='M2.4 8a5.6 5.6 0 1 1 11.2 0a5.6 5.6 0 1 1 -11.2 0Z' stroke-width='1.15'/%3E%3Cpath d='M11.81 6.78L10.38 9.22L8.34 7.46L6.47 8.34L4.19 6.78' stroke-width='0.8'/%3E%3Cpath d='M10.91 6.78a0.9 0.9 0 1 1 1.8 0a0.9 0.9 0 1 1 -1.8 0ZM9.48 9.22a0.9 0.9 0 1 1 1.8 0a0.9 0.9 0 1 1 -1.8 0ZM7.44 7.46a0.9 0.9 0 1 1 1.8 0a0.9 0.9 0 1 1 -1.8 0ZM5.57 8.34a0.9 0.9 0 1 1 1.8 0a0.9 0.9 0 1 1 -1.8 0ZM3.29 6.78a0.9 0.9 0 1 1 1.8 0a0.9 0.9 0 1 1 -1.8 0Z' fill='%23F4F4F2' stroke='none'/%3E%3C/g%3E%3C/svg%3E{% else %}data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Ccircle cx='15' cy='20' r='8' fill='none' stroke='%23E54465' stroke-width='4'/%3E%3Ccircle cx='25' cy='20' r='8' fill='none' stroke='%232866B1' stroke-width='4'/%3E%3Cpath d='M17.07 12.27A8 8 0 0 1 21.93 16' fill='none' stroke='%23E54465' stroke-width='4'/%3E%3C/svg%3E{% endif %}">
   <script>
     // 在样式生效前定下动效开关，避免先动一下再停
     try { if (localStorage.getItem('bounty-motion') === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches) document.documentElement.dataset.motion = 'off'; } catch (e) {}
@@ -84,7 +84,7 @@
           <summary class="me-btn" aria-label="{{ '站点与账号' if portal_home else '账号菜单' }}，{{ account_name }}，Lv.{{ me.level }}" title="{{ account_name }} · Lv.{{ me.level }}"><span class="me-ava"><i class="halo"></i>{{ ava(account_name, g.user.id) }}</span><span class="me-who"><b class="name">{{ account_name }}</b><small>Lv.{{ me.level }}</small></span></summary>
           <div class="me-menu">
             {% if portal_home %}{{ site_windows() }}{% endif %}
-            <a class="me-head" href="{{ url_for('honors') }}">{{ ava(account_name, g.user.id) }}<span><b>{{ account_name }}{% if config.CENTRAL_LOGIN %}<i>Mission</i>{% endif %}</b><small>Lv.{{ me.level }} {{ me.name }} · 再 {{ me.to_next }} 经验升级</small></span></a>
+            <a class="me-head" href="{{ url_for('honors') }}">{{ ava(account_name, g.user.id) }}<span><b>{{ account_name }}{% if config.CENTRAL_LOGIN %}<i>STARMAP</i>{% endif %}</b><small>Lv.{{ me.level }} {{ me.name }} · 再 {{ me.to_next }} 经验升级</small></span></a>
             {% if portal_home %}
             <a class="me-two" {{ account_target() }}>{{ icon('person') }}<span>账号与安全<small>资料、密码和我的服务</small></span></a>
             <p class="me-group">本站</p>
@@ -94,7 +94,7 @@
             {{ dingtalk_row() }}
             <button type="button" class="me-row" data-sound-toggle aria-pressed="false" title="音效：关"><span data-icon>{{ icon('mute') }}</span>音效<span class="sw" aria-hidden="true"><i></i></span></button>
             <button type="button" class="me-row motion-row" data-motion-toggle aria-pressed="false" title="动效：开">{{ icon('motion') }}动效<span class="sw" aria-hidden="true"><i></i></span></button>
-            <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="me-out">{% if g.get('logout_together') %}退出登录<small>主站、STARGATE 和 Mission 会一起退出。其他设备、命令行和正在跑的任务不受影响。</small>{% else %}退出{% if config.CENTRAL_LOGIN %}<small>只退出 Mission，其他网站已有的登录不受影响。</small>{% endif %}{% endif %}</button></form>
+            <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="me-out">{% if g.get('logout_together') %}退出登录<small>STARBASE、STARGATE 和 STARMAP 会一起退出。其他设备、命令行和正在跑的任务不受影响。</small>{% else %}退出{% if config.CENTRAL_LOGIN %}<small>只退出 STARMAP，其他网站已有的登录不受影响。</small>{% endif %}{% endif %}</button></form>
           </div>
         </details>
       </div>

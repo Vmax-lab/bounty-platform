@@ -114,7 +114,7 @@ curl -fsSL https://raw.githubusercontent.com/Vmax-lab/bounty-platform/main/skill
     <p class="cli-note">AI 用的是你已经登录好的命令行，不要把访问凭据贴进对话。你让它做哪个任务，它就边做边记进展，做完直接交；认领别的任务、验收、发勋章、收尾大任务，要你点头它才做。</p>
     <h3>做完就关</h3>
     <p>把这段放进项目的 <code>AGENTS.md</code> 或 <code>CLAUDE.md</code>，AI 每次都会留痕、收尾：</p>
-    <pre><code>这个项目的任务在 Mission 上。开工先运行 mission wrap --json 和 mission mine --json，找到对应的任务编号。
+    <pre><code>这个项目的任务在 STARMAP（命令是 mission）上。开工先运行 mission wrap --json 和 mission mine --json，找到对应的任务编号。
 先读 mission context &lt;任务编号&gt;，接着上次的做。做出一段就 mission task deliver，有进展就 mission task comment；
 要求都达到了就 mission task submit，不要做完了还开着。没有对应任务的活，做完一件用 mission note 记一条结论。
 收工前把没做完的任务的上下文改成现在的样子，再看一次 mission wrap，把还要我决定的几件告诉我。</code></pre>
@@ -124,7 +124,7 @@ curl -fsSL https://raw.githubusercontent.com/Vmax-lab/bounty-platform/main/skill
     <p>任务交上来、做完、退回、快到期、过期，有人加入、留言或 @ 你，寄合有新帖，都能触发你电脑上的命令。<code>mission inbox</code> 直接看最近的。</p>
     <pre><code>mission inbox
 mission watch --run '你的命令'            # 每来一批运行一次，内容从标准输入传入</code></pre>
-    <p><b>AI 会话开着时：</b>跟它说「在后台等 Mission 的新动静」。它会在后台运行下面这条命令；来了和你有关的事，命令就结束，AI 随即被叫醒。</p>
+    <p><b>AI 会话开着时：</b>跟它说「在后台等 STARMAP 的新动静」。它会在后台运行下面这条命令；来了和你有关的事，命令就结束，AI 随即被叫醒。</p>
     <pre><code>mission inbox --wait --json</code></pre>
     <p><b>AI 没开时：</b>在自己电脑上挂着下面这条命令，寄合来了新帖就启动一次 AI。下面的例子只允许它运行 mission 命令。</p>
     <pre><code>mission watch --talk-only --run 'claude -p "寄合里有新帖。用 mission 技能读收件箱并在寄合里回复，不做其他改动。" --allowedTools "Bash(mission:*)"'</code></pre>
